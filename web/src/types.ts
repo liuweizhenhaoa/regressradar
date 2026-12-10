@@ -3,7 +3,8 @@ export type StringMap = Record<string, string>;
 export interface System { id: string; name: string; code: string; owner: string; description: string; dependencies: string[] }
 export interface Domain { id: string; name: string; systemId: string; description: string }
 export interface Module { id: string; name: string; systemId: string; domainId?: string; paths: string[]; dependencies: string[] }
-export interface Environment { id: string; name: string; systemId?: string | null; baseUrl: string; variables: StringMap; secretKeys: string[] }
+export interface ChangeLogEntry { at: string; actor: string; action: string; fields: string[] }
+export interface Environment { id: string; name: string; systemId?: string | null; baseUrl: string; variables: StringMap; secretKeys: string[]; changeLog?: ChangeLogEntry[] }
 export interface Assertion { type: 'status' | 'json' | 'contains'; path?: string; expected: unknown }
 export interface Extract { name: string; path: string }
 export interface BrowserStep { action: 'goto' | 'click' | 'fill' | 'expect_text' | 'expect_url'; selector?: string; value?: string; sensitive?: boolean }
@@ -29,6 +30,16 @@ export type RunSummary = Pick<Run, 'id' | 'name' | 'status' | 'environmentId' | 
 export interface RunPage { items: RunSummary[]; total: number; limit: number; offset: number; activeTotal: number }
 export interface RunInput { name: string; changeId?: string; environmentId: string; caseIds: string[]; scenarioIds: string[]; parallel: number; retries: number; failFast: boolean }
 export interface Settings { ai: { enabled: boolean; baseUrl: string; model: string; hasKey: boolean } }
+export interface QuickRequestResult {
+  executionStatus: 'passed' | 'failed' | 'blocked' | 'error' | 'cancelled';
+  httpStatus: number | null;
+  durationMs: number;
+  request: { method?: string; url?: string };
+  response: { status: number; headers: Record<string, string>; body: string } | null;
+  assertions: { name: string; passed: boolean; error?: string }[];
+  logs: string[];
+  error?: string;
+}
 export interface Bootstrap { mode: 'local' | 'standalone'; enterprise: { identity: 'reserved'; authorization: 'reserved'; audit: 'reserved' }; systems: System[]; domains: Domain[]; modules: Module[]; environments: Environment[]; cases: TestCase[]; scenarios: Scenario[]; changes: Change[]; runs: RunSummary[]; runCounts: { total: number; active: number }; settings: Settings }
 export interface EntityMap { systems: System; domains: Domain; modules: Module; environments: Environment; cases: TestCase; scenarios: Scenario; changes: Change }
 export type EntityName = keyof EntityMap;

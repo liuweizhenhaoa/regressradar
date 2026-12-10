@@ -26,9 +26,11 @@ from backend.openapi import (OpenApiError, PENDING_TAG, VARIANT_LABELS, build_pl
 from backend.postman import prepare_import
 from backend.report import is_scope_metadata
 from backend.case_import import CaseImportError, parse_cases
-from backend.schemas import (AnalyzeInput, CaseImportInput, CaseInput, ENTITY_SCHEMAS, EnvironmentInput,
-                             OpenApiImportInput, PostmanImportInput, PruneInput, RunInput, ScenarioInput,
+from backend.schemas import (AnalyzeInput, CaseImportInput, CaseInput, CleanupInput, ENTITY_SCHEMAS,
+                             EnvironmentBulkUpdateInput, EnvironmentInput, OpenApiImportInput,
+                             PostmanImportInput, PruneInput, QuickRequestInput, RunInput, ScenarioInput,
                              SECRET_REFERENCE, SettingsInput, SystemInput, sensitive_browser_step)
+from backend.maintenance import apply_plan, build_plan as plan_cleanup
 from backend.store import Store, timestamp
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -564,6 +566,35 @@ def _validate_environment_secrets(environment):
         raise HTTPException(400, 'baseUrl is reserved and cannot be an environment secret')
 
 
+def _operator(request, payload_actor=None):
+    """Best-effort operator label for the change log; never an auth decision."""
+    value = (request.headers.get('x-radar-actor') or payload_actor or '').strip()
+    return value[:100] or '未记录操作人'
+
+
+def _environment_changed_fields(existing, data):
+    fields = []
+    for key in ('name', 'systemId', 'baseUrl'):
+        if key in data and data.get(key) != existing.get(key):
+            fields.append(key)
+    for prefix, field in (('variables', 'variables'), ('secrets', 'secrets')):
+        before = existing.get(field) or {}
+        after = data.get(field) or {}
+        for key in sorted(set(before) | set(after)):
+            if before.get(key) != after.get(key):
+                fields.append('%s.%s' % (prefix, key))
+    return fields
+
+
+def _append_environment_log(existing, data, actor, action):
+    changes = _environment_changed_fields(existing, data)
+    if not changes:
+        return existing.get('changeLog') or []
+    log = list(existing.get('changeLog') or [])
+    log.append({'at': timestamp(), 'actor': actor, 'action': action, 'fields': changes})
+    return log[-30:]
+
+
 def _snapshot_payload(store, payload):
     data = payload.model_dump()
     if data.get('changeId'):
@@ -1074,6 +1105,100 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
         return Response(render_report(run, format, case_index=_case_capability_index(store, raw)), media_type={'html': 'text/html', 'md': 'text/markdown', 'json': 'application/json'}[format],
                         headers={'Content-Disposition': 'attachment; filename="run-report.{}"'.format(format)})
 
+    @application.post('/api/quick-requests')
+    async def quick_request(payload: QuickRequestInput, request: Request):
+        store = request.app.state.store
+        environment = _required(store, 'environments', payload.environmentId, 404)
+        _validate_environment_secrets(environment)
+        from backend.runner import execute_case
+        request_data = payload.model_dump(exclude={'environmentId'}, exclude_none=True)
+        case = {'id': 'quick-request', 'title': '快速请求', 'type': 'API', 'automation': 'http',
+                'request': request_data, 'assertions': [], 'extract': []}
+        result = await execute_case(case, environment)
+        public = _public(store, result, secrets=_known_secrets(store))
+        response = public.get('response') or {}
+        return {'executionStatus': public.get('status'),
+                'httpStatus': response.get('status'),
+                'durationMs': public.get('durationMs', 0),
+                'request': {'method': (public.get('request') or {}).get('method'),
+                            'url': (public.get('request') or {}).get('url')},
+                'response': {'status': response.get('status'),
+                             'headers': response.get('headers') or {},
+                             'body': response.get('body') or ''} if response else None,
+                'assertions': public.get('assertions') or [],
+                'logs': public.get('logs') or [],
+                'error': public.get('error')}
+
+    @application.post('/api/environments/bulk-update')
+    async def bulk_update_environments(payload: EnvironmentBulkUpdateInput, request: Request):
+        store = request.app.state.store
+        actor = _operator(request, payload.actor)
+        selected = set(payload.environmentIds)
+
+        def rewrite(base_url):
+            if payload.match not in (base_url or ''):
+                return None
+            return base_url.replace(payload.match, payload.replace)
+
+        def validate(base_url):
+            if any(character.isspace() for character in base_url or ''):
+                return False
+            try:
+                parsed = urlsplit(base_url or '')
+                parsed.port
+            except ValueError:
+                return False
+            return (parsed.scheme in ('http', 'https') and bool(parsed.hostname)
+                    and not parsed.username and not parsed.password
+                    and bool(re.fullmatch(r'[A-Za-z0-9._-]+|\[?[0-9A-Fa-f:.]+\]?', parsed.hostname)))
+
+        items, invalid = [], []
+        for environment in store.list('environments'):
+            if selected and environment['id'] not in selected:
+                continue
+            updated = rewrite(environment.get('baseUrl', ''))
+            if updated is None:
+                continue
+            entry = {'id': environment['id'], 'name': environment.get('name') or environment['id'],
+                     'from': environment.get('baseUrl', ''), 'to': updated}
+            if validate(updated):
+                items.append(entry)
+            else:
+                invalid.append(dict(entry, reason='替换后的地址不是合法的 HTTP(S) URL，已跳过'))
+        warning = None
+        if config.mode == 'standalone' and re.search(r'\b(?:localhost|127\.0\.0\.1)\b', payload.replace):
+            warning = ('独立容器内 127.0.0.1 / localhost 指向容器自身，不能访问宿主机服务；'
+                       'macOS Docker 请保留 host.docker.internal，Linux 可用 host-gateway 映射。')
+        if not payload.apply:
+            return {'apply': False, 'count': len(items), 'items': items, 'invalid': invalid,
+                    'warning': warning, 'actor': actor}
+        applied = 0
+        async with request.app.state.mutation_lock:
+            for entry in items:
+                current = store.get('environments', entry['id'])
+                if not current:
+                    continue
+                updated = rewrite(current.get('baseUrl', ''))
+                if updated is None or not validate(updated):
+                    continue
+                current['baseUrl'] = updated
+                log = list(current.get('changeLog') or [])
+                log.append({'at': timestamp(), 'actor': actor, 'action': 'bulk-base-url',
+                            'fields': ['baseUrl']})
+                current['changeLog'] = log[-30:]
+                store.put('environments', current)
+                applied += 1
+        return {'apply': True, 'count': len(items), 'applied': applied, 'items': items,
+                'invalid': invalid, 'warning': warning, 'actor': actor}
+
+    @application.post('/api/maintenance/cleanup')
+    async def cleanup_residue(payload: CleanupInput, request: Request):
+        store = request.app.state.store
+        if not payload.apply:
+            return plan_cleanup(store, payload.prefix)
+        async with request.app.state.mutation_lock:
+            return apply_plan(store, payload.prefix)
+
     def register_entities(kind, schema):
         async def list_entities(request: Request):
             store = request.app.state.store
@@ -1090,6 +1215,7 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
         async def create_entity(payload: schema, request: Request):
             store = request.app.state.store
             data = _restore_masks(payload.model_dump(exclude_none=True))
+            actor = _operator(request, data.pop('actor', None))
             async with request.app.state.mutation_lock:
                 if data.get('id') and store.get(kind, data['id']):
                     raise HTTPException(409, 'Entity ID already exists')
@@ -1103,6 +1229,7 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
                     for key in data.pop('deleteSecretKeys', []):
                         data['secrets'].pop(key, None)
                     _validate_environment_secrets(data)
+                    data['changeLog'] = _append_environment_log({}, data, actor, 'create')
                 result = store.put(kind, data)
                 if kind == 'systems':
                     _default_domain(store, result['id'])
@@ -1115,6 +1242,7 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
                 if payload.id is not None and payload.id != identifier:
                     raise HTTPException(400, 'Body ID does not match URL ID')
                 data = payload.model_dump(exclude_none=True)
+                actor = _operator(request, data.pop('actor', None))
                 # Omission of an entire credential-bearing editor retains it. Inside
                 # a supplied editor, deleting a key explicitly removes that field.
                 for field in {'cases': ('request', 'browserSteps'), 'scenarios': ('steps',),
@@ -1131,6 +1259,7 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
                     for key in data.pop('deleteSecretKeys', []):
                         data['secrets'].pop(key, None)
                     _validate_environment_secrets(data)
+                    data['changeLog'] = _append_environment_log(existing, data, actor, 'update')
                 result = store.put(kind, data)
             return _public(store, result, kind)
 

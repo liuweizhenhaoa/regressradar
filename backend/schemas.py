@@ -58,6 +58,9 @@ class EnvironmentInput(Entity):
     variables: Dict[str, str] = Field(default_factory=dict)
     secrets: Optional[Dict[str, str]] = None
     deleteSecretKeys: List[str] = Field(default_factory=list)
+    # Operator label for the environment change log. This is not authentication.
+    actor: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)]] = None
+    changeLog: List[Any] = Field(default_factory=list, exclude=True)
     secretKeys: List[str] = Field(default_factory=list, exclude=True)
 
     @field_validator('secrets')
@@ -263,6 +266,38 @@ class AnalysisResult(Input):
     risks: List[str] = Field(max_length=100)
     summary: Annotated[str, StringConstraints(min_length=1, max_length=5000)]
     fileMatches: List[FileMatch] = Field(default_factory=list, max_length=500)
+
+
+class QuickRequestInput(RequestInput):
+    environmentId: Identifier
+    body: Annotated[str, StringConstraints(max_length=200_000)] = ''
+
+    @field_validator('url')
+    @classmethod
+    def required_url(cls, value):
+        if not value.strip():
+            raise ValueError('url is required')
+        return value.strip()
+
+
+class EnvironmentBulkUpdateInput(Input):
+    match: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    replace: Annotated[str, StringConstraints(max_length=500)] = ''
+    environmentIds: List[Identifier] = Field(default_factory=list, max_length=500)
+    apply: bool = False
+    actor: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)]] = None
+
+
+class CleanupInput(Input):
+    prefix: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50)] = 'radar-verify-'
+    apply: bool = False
+
+    @field_validator('prefix')
+    @classmethod
+    def safe_prefix(cls, value):
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', value):
+            raise ValueError('prefix only allows letters, numbers, dot, underscore and dash')
+        return value
 
 
 ENTITY_SCHEMAS = {'systems': SystemInput, 'domains': DomainInput, 'modules': ModuleInput, 'environments': EnvironmentInput,

@@ -43,6 +43,14 @@ curl http://127.0.0.1:8767/api/health # {"status":"ok","mode":"standalone","work
 - `scripts/seed_acceptance.py`：向工作区幂等填充带前缀的验收样例（系统/能力/用例/场景），重复运行不重复建资产。
 - `examples/shop.postman_collection.json`：导入页「载入商城示例」使用的真实 Collection。
 
+## 日常运维能力
+
+- **接口快速测**：左侧导航「接口快速测」（`/quick`）选择一个环境，填方法、路径、请求头与请求体即可发送单次 HTTP 请求，查看 HTTP 状态、执行状态、耗时、响应头/响应体与日志；结果可「另存为用例」进入正式建模。请求头/请求体支持 `{{变量}}` 与 `{{密钥名}}`，执行时解析，界面与结果中的密钥值统一 `[REDACTED]`。
+- **批量改环境地址**：环境页「批量改地址」（或 `POST /api/environments/bulk-update`）按字面量预览/替换所有环境的 `baseUrl`，先预览命中清单再应用，变更写入环境变更记录。命令行等价脚本：`scripts/migrate_baseurl.py`（默认预览 `host.docker.internal` → `127.0.0.1`，`--apply` 执行；`--force` 才允许在独立部署内改成回环地址）。
+- **环境变更记录**：环境详情显示最近一次变更的操作人、时间与字段（如 `secrets.token`），可展开历史；只记录字段名，从不回显密钥值。操作人可来自请求头 `X-Radar-Actor` 或界面「本次操作人」。
+- **验收残留清理**：设置页「运维与企业集成 → 验收残留清理」（或 `POST /api/maintenance/cleanup`）按系统 code 前缀识别 `scripts/verify_compose.py` 留下的验收资产，先预览将删除的清单，再执行；被真实资产或历史执行引用的对象会保留并说明原因，执行记录永不删除。
+- **容器内访问宿主机**：macOS Docker Desktop 下容器内 `127.0.0.1` 指向容器自身，访问宿主机服务必须用 `host.docker.internal`。独立部署环境不要盲目把 baseUrl 改成 `127.0.0.1`；`migrate_baseurl.py` 默认只预览，且在独立部署下拒绝无 `--force` 的回环迁移。
+
 ## 备份与恢复
 
 ```bash
