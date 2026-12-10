@@ -3,6 +3,7 @@ export interface OpenApiAssertion {
   type: string;
   path?: string;
   expected?: unknown;
+  op?: 'eq' | 'ne';
 }
 export interface OpenApiPreviewCase {
   key: string;

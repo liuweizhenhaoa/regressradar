@@ -129,6 +129,19 @@ async def test_http_assertions_extraction_and_precedence(server):
 
 
 @pytest.mark.asyncio
+async def test_http_json_ne_operator(server):
+    base, _ = server
+    passed = await execute(http_case(assertions=[{'type': 'json', 'path': 'nested.items[0].id', 'op': 'ne', 'expected': 8}]),
+                           {'baseUrl': base, 'variables': {}, 'secrets': {}})
+    assert passed['status'] == 'passed', passed
+    assert passed['assertions'][0]['name'] == 'json≠: nested.items[0].id'
+    failed = await execute(http_case(assertions=[{'type': 'json', 'path': 'nested.items[0].id', 'op': 'ne', 'expected': 7}]),
+                           {'baseUrl': base, 'variables': {}, 'secrets': {}})
+    assert failed['status'] == 'failed'
+    assert '期望不等于 7，实际 7' in failed['assertions'][0]['error']
+
+
+@pytest.mark.asyncio
 async def test_http_captures_resolved_request_and_response_headers(server):
     case = http_case()
     case['request'].update(method='POST', headers={'X-Choice': '{{choice}}'}, body='value={{choice}}')

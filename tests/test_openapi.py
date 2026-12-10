@@ -164,33 +164,55 @@ def test_200_only_envelope_never_fabricates_400():
                 'responses': {'200': {'content': {'application/json': {'schema': {
                     'type': 'object', 'properties': {'code': {'type': 'integer'}}}}}},
                     '401': {'description': '认证失败（code=40100）'}}}},
+            '/agent': {'post': {
+                'summary': 'Agent 对话',
+                'parameters': [{'name': 'X-User-Id', 'in': 'header', 'required': True,
+                                'schema': {'type': 'string'}}],
+                'responses': {'200': {'content': {'application/json': {'schema': {
+                    'type': 'object', 'properties': {'code': {'type': 'integer'}}}}}}}}},
         },
     }
     plan = build_plan(document)
+    normal = next(c for c in plan['cases'] if c['variant'] == 'normal' and c['method'] == 'POST')
+    assert normal['assertions'][1] == {'type': 'json', 'path': 'code', 'expected': 0}
     missing = next(c for c in plan['cases'] if c['variant'] == 'missing' and c['method'] == 'POST')
     assert missing['assertions'] == [
         {'type': 'status', 'expected': 200},
-        {'type': 'json', 'path': 'code', 'expected': 40000}]
+        {'type': 'json', 'path': 'code', 'op': 'ne', 'expected': 0},
+        {'type': 'contains', 'expected': missing['title'].rsplit(' ', 1)[-1]}]
     boundary = next(c for c in plan['cases'] if c['variant'] == 'boundary')
-    assert boundary['assertions'][-1] == {'type': 'json', 'path': 'code', 'expected': 40000}
+    assert {'type': 'json', 'path': 'code', 'op': 'ne', 'expected': 0} in boundary['assertions']
+    assert boundary['assertions'][-1]['type'] == 'contains'
     probe = next(c for c in plan['cases'] if c['variant'] == 'error')
     assert probe['assertions'] == [
         {'type': 'status', 'expected': 200},
-        {'type': 'json', 'path': 'code', 'expected': 50000}]
+        {'type': 'json', 'path': 'code', 'op': 'ne', 'expected': 0}]
     auth_missing = next(c for c in plan['cases'] if c['variant'] == 'missing' and c['path'] == '/secure')
     assert auth_missing['assertions'] == [
         {'type': 'status', 'expected': 401},
         {'type': 'json', 'path': 'code', 'expected': 40100}]
+    # 200-only envelope + required header: auth rejection never echoes the header
+    # name, so the contains check must not apply to header fields.
+    header_missing = next(c for c in plan['cases'] if c['variant'] == 'missing' and c['path'] == '/agent')
+    assert header_missing['assertions'] == [
+        {'type': 'status', 'expected': 200},
+        {'type': 'json', 'path': 'code', 'op': 'ne', 'expected': 0}]
+    assert 'X-User-Id' not in header_missing['request']['headers']
+    assert any('统一响应包装' in w for w in plan['warnings'])
 
     spec_mode = build_plan(document, error_mode='spec')
     spec_missing = next(c for c in spec_mode['cases'] if c['variant'] == 'missing' and c['method'] == 'POST')
     assert spec_missing['assertions'] == [{'type': 'status', 'expected': 400}]
 
-    forced = build_plan(document, error_mode='envelope', error_code=41000, path_error_code=59000, auth_error_code=40101)
+    forced = build_plan(document, error_mode='envelope', auth_error_code=40101, success_code=200)
     forced_missing = next(c for c in forced['cases'] if c['variant'] == 'missing' and c['method'] == 'POST')
-    assert forced_missing['assertions'][-1]['expected'] == 41000
-    forced_probe = next(c for c in forced['cases'] if c['variant'] == 'error')
-    assert forced_probe['assertions'][-1]['expected'] == 59000
+    assert {'type': 'json', 'path': 'code', 'op': 'ne', 'expected': 200} in forced_missing['assertions']
+    forced_normal = next(c for c in forced['cases'] if c['variant'] == 'normal' and c['method'] == 'POST')
+    assert forced_normal['assertions'][1] == {'type': 'json', 'path': 'code', 'expected': 200}
+    forced_auth = next(c for c in forced['cases'] if c['variant'] == 'missing' and c['path'] == '/secure')
+    assert forced_auth['assertions'][-1]['expected'] == 40101
+    with pytest.raises(OpenApiError):
+        build_plan(document, success_code=-1)
 
 
 def test_swagger2_body_formdata_and_environment():
@@ -375,3 +397,110 @@ def test_generated_cases_execute_against_real_target(tmp_path, target):
         assert run['stats']['total'] == 10 and run['stats']['passed'] == 10
         report = client.get('/api/runs/%s/report?format=md' % created['id'])
         assert report.status_code == 200 and '能力汇总' in report.text
+
+
+def envelope_spec(port):
+    """200-only envelope contract: /orders validates quantity but NOT env (server defect),
+    /sloppy rejects a missing field with the WRONG field name in the message."""
+    envelope = {'type': 'object', 'required': ['code', 'message'],
+                'properties': {'code': {'type': 'integer'}, 'message': {'type': 'string'}}}
+    return {
+        'openapi': '3.0.3', 'info': {'title': 'Envelope API', 'version': '1.0'},
+        'servers': [{'url': 'http://127.0.0.1:%d' % port}],
+        'paths': {
+            '/orders': {'post': {'summary': '创建订单',
+                'requestBody': {'required': True, 'content': {'application/json': {'schema': {
+                    'type': 'object', 'required': ['env', 'quantity'],
+                    'properties': {'env': {'type': 'string'},
+                                   'quantity': {'type': 'integer', 'minimum': 1}}}}}},
+                'responses': {'200': {'content': {'application/json': {'schema': envelope}}}}}},
+            '/sloppy': {'post': {'summary': ' sloppy 校验',
+                'requestBody': {'required': True, 'content': {'application/json': {'schema': {
+                    'type': 'object', 'required': ['alpha', 'beta'],
+                    'properties': {'alpha': {'type': 'string'}, 'beta': {'type': 'string'}}}}}},
+                'responses': {'200': {'content': {'application/json': {'schema': envelope}}}}}},
+        },
+    }
+
+
+class EnvelopeStub(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        data = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))))
+        if self.path == '/orders':
+            if 'quantity' not in data:
+                payload = {'code': 40000, 'message': 'quantity:不能为空'}
+            elif data['quantity'] < 1:
+                payload = {'code': 40000, 'message': 'quantity:必须为正数'}
+            elif 'env' not in data:
+                payload = {'code': 0, 'message': 'success'}  # 服务端未校验必填 env
+            else:
+                payload = {'code': 0, 'message': 'success'}
+        elif self.path == '/sloppy':
+            if 'alpha' not in data or 'beta' not in data:
+                payload = {'code': 40000, 'message': 'beta:不能为空'}  # 报错字段张冠李戴
+            else:
+                payload = {'code': 0, 'message': 'success'}
+        else:
+            payload = {'code': 40401, 'message': '未知路径'}
+        body = json.dumps(payload).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def test_envelope_missing_cases_fail_on_unvalidated_or_wrong_field(tmp_path):
+    from backend.app import create_app
+    server = ThreadingHTTPServer(('127.0.0.1', 0), EnvelopeStub)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        config = make_config(tmp_path, worker=True)
+        with TestClient(create_app(config), base_url='http://127.0.0.1') as client:
+            result = client.post('/api/import/openapi',
+                                 json={'text': json.dumps(envelope_spec(server.server_port))}).json()
+            created = client.post('/api/runs', json={
+                'name': '包装契约负向校验', 'environmentId': result['environmentId'],
+                'caseIds': [c['id'] for c in result['cases']], 'parallel': 2}).json()
+            deadline = time.monotonic() + 40
+            while time.monotonic() < deadline:
+                run = client.get('/api/runs/' + created['id']).json()
+                if run['status'] not in ('queued', 'running'):
+                    break
+                time.sleep(0.1)
+            by_title = {r['name']: r for r in run['results']}
+            # 服务端未校验必填 env（返回成功码）→ 必须失败，不能因 HTTP 200 通过
+            unvalidated = by_title['创建订单 · 缺少必填 env']
+            assert unvalidated['status'] == 'failed'
+            assert any('期望不等于' in (a.get('error') or '') for a in unvalidated['assertions'])
+            # 报错提及错误字段 → 必须失败（通用业务码相同也不放行）
+            wrong_field = by_title['sloppy 校验 · 缺少必填 alpha']
+            assert wrong_field['status'] == 'failed'
+            # 正确拒绝目标字段 → 通过
+            assert by_title['创建订单 · 缺少必填 quantity']['status'] == 'passed'
+            assert by_title['sloppy 校验 · 缺少必填 beta']['status'] == 'passed'
+            # 正常请求断言业务成功码
+            assert by_title['创建订单 · 正常请求']['status'] == 'passed'
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_interior_numeric_sample_avoids_bound_contamination():
+    plan = build_plan(spec())
+    normal_post = next(c for c in plan['cases'] if c['variant'] == 'normal' and c['method'] == 'POST')
+    assert json.loads(normal_post['request']['body'])['quantity'] == 2  # minimum 1 的内部值，而非边界 1
+
+
+def test_assertion_op_validation(client):
+    system = client.post('/api/systems', json={'name': '断言校验', 'code': 'op-check'}).json()
+    bad = client.post('/api/cases', json={'title': '非法 op', 'systemId': system['id'],
+                                          'assertions': [{'type': 'status', 'expected': 200, 'op': 'ne'}]})
+    assert bad.status_code == 422 and '只有 JSON 断言支持 ne' in bad.text
+    ok = client.post('/api/cases', json={'title': '合法 ne', 'systemId': system['id'],
+                                         'assertions': [{'type': 'json', 'path': 'code', 'expected': 0, 'op': 'ne'}]})
+    assert ok.status_code == 200, ok.text
+    assert ok.json()['assertions'][0]['op'] == 'ne'

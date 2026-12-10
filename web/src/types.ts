@@ -41,6 +41,7 @@ export interface Assertion {
   type: 'status' | 'json' | 'contains';
   path?: string;
   expected: unknown;
+  op?: 'eq' | 'ne';
 }
 export interface Extract {
   name: string;

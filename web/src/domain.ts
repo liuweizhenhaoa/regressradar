@@ -278,6 +278,8 @@ export function validateCase(value: unknown): string[] {
         if (!isRecord(a) || !['status', 'json', 'contains'].includes(String(a.type)) || !('expected' in a))
           errors.push('每条断言需要 type（status/json/contains）和 expected。');
         else if (a.type === 'json' && !a.path) errors.push('JSON 断言需要 path。');
+        else if (a.op !== undefined && !['eq', 'ne'].includes(String(a.op))) errors.push('断言 op 仅支持 eq / ne。');
+        else if (a.op === 'ne' && a.type !== 'json') errors.push('只有 JSON 断言支持 ne（不等于）比较。');
       }
   }
   if (value.extract !== undefined && (!Array.isArray(value.extract) || !value.extract.every(validExtract)))
@@ -346,9 +348,12 @@ const AUTOMATION_LABELS: Record<string, string> = { http: 'HTTP', browser: '浏�
 export function automationLabel(value: string): string {
   return AUTOMATION_LABELS[value] || value;
 }
-const ASSERTION_LABELS: Record<string, string> = { status: '状态码', json: 'JSON 字段', contains: '内容包含' };
+const ASSERTION_LABELS: Record<string, string> = { status: '状态码', json: 'JSON 字段', 'json≠': 'JSON 字段≠', contains: '内容包含' };
 export function assertionLabel(value: string): string {
-  return ASSERTION_LABELS[value] || value;
+  if (ASSERTION_LABELS[value]) return ASSERTION_LABELS[value];
+  const split = value.indexOf(': ');
+  if (split > 0 && ASSERTION_LABELS[value.slice(0, split)]) return `${ASSERTION_LABELS[value.slice(0, split)]}: ${value.slice(split + 2)}`;
+  return value;
 }
 export function displayResultError(text: string): string {
   if (text === 'Manual, UNIT, or unconfigured automation cannot execute')

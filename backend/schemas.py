@@ -100,6 +100,13 @@ class AssertionInput(Input):
     type: Literal['status', 'json', 'contains']
     path: Optional[str] = None
     expected: Any = None
+    op: Literal['eq', 'ne'] = 'eq'
+
+    @model_validator(mode='after')
+    def op_only_for_json(self):
+        if self.op != 'eq' and self.type != 'json':
+            raise ValueError('只有 JSON 断言支持 ne（不等于）比较。')
+        return self
 
 
 class ExtractInput(Input):
@@ -243,6 +250,7 @@ class OpenApiImportInput(Input):
     errorCode: int = Field(default=40000, ge=1, le=99999)
     pathErrorCode: int = Field(default=50000, ge=1, le=99999)
     authErrorCode: int = Field(default=40100, ge=1, le=99999)
+    successCode: int = Field(default=0, ge=0, le=99999)
 
     @model_validator(mode='after')
     def exactly_one_source(self):

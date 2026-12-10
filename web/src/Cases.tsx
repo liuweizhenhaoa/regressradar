@@ -815,10 +815,10 @@ export function CaseDetail() {
                 <div className="stack">
                   {item.assertions.map((a, i) => (
                     <div className="assertion" key={i}>
-                      <Badge>{assertionLabel(a.type)}</Badge>
+                      <Badge>{assertionLabel(a.type === 'json' && a.op === 'ne' ? 'json≠' : a.type)}</Badge>
                       <div className="wrap">
                         <span className="mono">{a.path || '响应整体'}</span>
-                        <span className="muted"> 期望 </span>
+                        <span className="muted">{a.op === 'ne' ? ' 期望不等于 ' : ' 期望 '}</span>
                         <span className="mono">{typeof a.expected === 'string' ? a.expected : JSON.stringify(a.expected)}</span>
                       </div>
                     </div>

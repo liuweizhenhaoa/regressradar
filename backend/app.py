@@ -711,6 +711,7 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
             'UNIT / MANUAL 尚不支持自动执行，请选择手动验证。',
             '代码路径不能是 URL：请填代码文件路径或前缀（如 services/orders/create.py 或 src/orders/），变更分析按代码路径匹配，URL 无法命中。',
             '请提供文档内容（text）或文档 URL 之一，且只能提供一个。',
+            '只有 JSON 断言支持 ne（不等于）比较。',
         )}
         return JSONResponse(status_code=422, content={'detail': [
             {'loc': list(item['loc']), 'type': item['type'],
@@ -850,7 +851,7 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
             else:
                 text, source = payload.text, 'file'
             return build_plan(parse_document(text), source, payload.errorMode, payload.errorCode,
-                              payload.pathErrorCode, payload.authErrorCode)
+                              payload.pathErrorCode, payload.authErrorCode, payload.successCode)
         except OpenApiError as error:
             raise HTTPException(400, '导入失败：' + str(error)) from None
 

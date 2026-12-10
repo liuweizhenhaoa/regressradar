@@ -110,6 +110,16 @@ function AssertionRows({
                   onChange={(e) => patchRow(i, { ...a, path: e.target.value })}
                 />
               )}
+              {a.type === 'json' && (
+                <select
+                  aria-label={`断言 ${i + 1} 比较`}
+                  value={a.op || 'eq'}
+                  onChange={(e) => patchRow(i, { ...a, op: e.target.value as 'eq' | 'ne' })}
+                >
+                  <option value="eq">等于</option>
+                  <option value="ne">不等于</option>
+                </select>
+              )}
               <input
                 aria-label={`断言 ${i + 1} 期望值`}
                 aria-invalid={invalidInputs[i] !== undefined}

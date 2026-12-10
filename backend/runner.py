@@ -150,7 +150,8 @@ def _assert_response(result, assertions, scope, default=True):
         result['assertions'].append(assertion)
     for assertion in assertions or []:
         kind = assertion.get('type', '')
-        name = kind + (': ' + str(assertion['path']) if assertion.get('path') else '')
+        operator = assertion.get('op', 'eq')
+        name = kind + ('≠' if kind == 'json' and operator == 'ne' else '') + (': ' + str(assertion['path']) if assertion.get('path') else '')
         entry = {'name': name, 'passed': False}
         try:
             expected = _resolve(assertion.get('expected'), scope)
@@ -162,12 +163,13 @@ def _assert_response(result, assertions, scope, default=True):
                 passed = str(expected) in actual
             elif kind == 'json':
                 actual = _json_path(json.loads(response['body']), assertion.get('path', '$'))
-                passed = actual == expected
+                passed = actual != expected if operator == 'ne' else actual == expected
             else:
                 raise ValueError('不支持的断言类型：' + str(kind))
             entry['passed'] = passed
             if not passed:
-                entry['error'] = ('期望 %r，实际 %r' % (expected, actual))[:MAX_LOG_LENGTH]
+                template = '期望不等于 %r，实际 %r' if kind == 'json' and operator == 'ne' else '期望 %r，实际 %r'
+                entry['error'] = (template % (expected, actual))[:MAX_LOG_LENGTH]
         except Exception as exc:
             entry['error'] = str(exc)[:MAX_LOG_LENGTH]
         result['assertions'].append(entry)

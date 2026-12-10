@@ -397,6 +397,16 @@ describe('presentation labels and diff rendering', () => {
     assert.equal(assertionLabel('json'), 'JSON 字段');
     assert.equal(assertionLabel('contains'), '内容包含');
     assert.equal(assertionLabel('自定义断言'), '自定义断言');
+    assert.equal(assertionLabel('json: code'), 'JSON 字段: code');
+    assert.equal(assertionLabel('json≠: code'), 'JSON 字段≠: code');
+  });
+  it('validateCase accepts json ne and rejects op on other types', () => {
+    const base = { title: 'API', systemId: 's', automation: 'http', request: { url: '/health', timeout: 10 } };
+    assert.deepEqual(validateCase({ ...base, assertions: [{ type: 'json', path: 'code', expected: 0, op: 'ne' }] }), []);
+    assert.ok(validateCase({ ...base, assertions: [{ type: 'status', expected: 200, op: 'ne' }] })
+      .some(e => e.includes('只有 JSON 断言支持 ne')));
+    assert.ok(validateCase({ ...base, assertions: [{ type: 'json', path: 'code', expected: 0, op: 'gt' }] })
+      .some(e => e.includes('op 仅支持 eq / ne')));
   });
   it('displayResultError localizes executor messages without touching user text', () => {
     assert.equal(

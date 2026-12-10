@@ -211,7 +211,10 @@ def _sample(schema, depth=0):
         return [_sample(schema.get('items') or {}, depth + 1)]
     if kind in ('integer', 'number'):
         minimum, maximum = schema.get('minimum'), schema.get('maximum')
-        value = minimum if isinstance(minimum, (int, float)) else (1 if kind == 'integer' else 1.0)
+        # Prefer an interior value: a sample sitting exactly on a bound (e.g. 0 for
+        # minimum 0) is often rejected by stricter server rules (@Positive), which
+        # would contaminate missing-required variants with unrelated field errors.
+        value = minimum + 1 if isinstance(minimum, (int, float)) else (1 if kind == 'integer' else 1.0)
         if isinstance(maximum, (int, float)) and value > maximum:
             value = maximum
         return int(value) if kind == 'integer' else float(value)
@@ -271,7 +274,7 @@ def _uses_envelope(operation, error_mode):
     return error_mode == 'envelope' or (error_mode == 'auto' and _envelope_contract(operation))
 
 
-def _missing_error(operation, required, error_mode, error_code, auth_error_code):
+def _missing_error(operation, required, error_mode, error_code, auth_error_code, success_code=0):
     declared = _declared_error_codes(operation)
     if required['in'] == 'header' and AUTH_HEADER.match(required['name']) and 401 in declared:
         # Auth is enforced before validation and keeps its dedicated HTTP 401 handler.
@@ -279,18 +282,25 @@ def _missing_error(operation, required, error_mode, error_code, auth_error_code)
                      {'type': 'json', 'path': 'code', 'expected': auth_error_code}]
     success = _success_code(operation['responses'])
     if _uses_envelope(operation, error_mode):
-        code = auth_error_code if (required['in'] == 'header' and AUTH_HEADER.match(required['name'])) else error_code
-        return success, [{'type': 'status', 'expected': success},
-                         {'type': 'json', 'path': 'code', 'expected': code}]
+        # A generic business code alone cannot prove the *target* field was rejected:
+        # another invalid field (or a crash) yields the same code. Require the error
+        # to mention the field, and never accept the success code as a valid outcome.
+        # Header fields are exempt: auth/gateway layers reject them without echoing
+        # the header name, so only the business-failure check applies there.
+        assertions = [{'type': 'status', 'expected': success},
+                      {'type': 'json', 'path': 'code', 'op': 'ne', 'expected': success_code}]
+        if required['in'] != 'header':
+            assertions.append({'type': 'contains', 'expected': required['name']})
+        return success, assertions
     status = _client_error_code(operation['responses'])
     return status, [{'type': 'status', 'expected': status}]
 
 
-def _probe_error(operation, error_mode, path_error_code):
+def _probe_error(operation, error_mode, path_error_code, success_code=0):
     success = _success_code(operation['responses'])
     if _uses_envelope(operation, error_mode):
         return success, [{'type': 'status', 'expected': success},
-                         {'type': 'json', 'path': 'code', 'expected': path_error_code}]
+                         {'type': 'json', 'path': 'code', 'op': 'ne', 'expected': success_code}]
     if 404 in _declared_error_codes(operation):
         return 404, [{'type': 'status', 'expected': 404}]
     status = _client_error_code(operation['responses'])
@@ -370,16 +380,22 @@ def _case_skeleton(operation, key, variant, title_suffix, request, status, respo
             'expected': PENDING_NOTE}
 
 
-def build_plan(doc, source='file', error_mode='auto', error_code=40000, path_error_code=50000, auth_error_code=40100):
+def build_plan(doc, source='file', error_mode='auto', error_code=40000, path_error_code=50000, auth_error_code=40100,
+               success_code=0):
     """Return a fully validated import plan; assertions are skeletons marked 待校验.
 
     ``error_mode`` picks negative-case expectations: ``auto`` follows the document
     (200-only envelope contracts become HTTP 200 + body ``code``), ``spec`` keeps
     the legacy 400 fallback, ``envelope`` forces HTTP 200 + ``code``.
+    Envelope negatives assert ``code != success_code`` plus the target field name in
+    the error body, so a success response or an unrelated validation failure can
+    never pass a missing-required case. ``error_code``/``path_error_code`` are kept
+    for API compatibility; envelope assertions no longer pin a specific error code.
     """
     _check(error_mode in ERROR_MODES, 'error_mode 仅支持 auto / spec / envelope。')
     for name, value in (('error_code', error_code), ('path_error_code', path_error_code), ('auth_error_code', auth_error_code)):
         _check(isinstance(value, int) and 1 <= value <= 99999, '%s 必须是 1-99999 的整数。' % name)
+    _check(isinstance(success_code, int) and 0 <= success_code <= 99999, 'success_code 必须是 0-99999 的整数。')
     kind = spec_type(doc)
     info = doc.get('info') if isinstance(doc.get('info'), dict) else {}
     name = str(info.get('title') or '').strip() or '未命名 API 文档'
@@ -399,6 +415,9 @@ def build_plan(doc, source='file', error_mode='auto', error_code=40000, path_err
         response_fields = [f for f in (response_schema.get('required') or []) if isinstance(f, str)][:5]
         normal = _case_skeleton(operation, base + ':normal', 'normal', '正常请求',
                                 _request_for(operation, body, query, path_values, headers), success, response_fields)
+        if _uses_envelope(operation, error_mode):
+            # HTTP 200 alone cannot prove business success under a unified envelope.
+            normal['assertions'].insert(1, {'type': 'json', 'path': 'code', 'expected': success_code})
         normal['capability'] = capability
         cases.append(normal)
         entry = capabilities.setdefault(capability, {'name': capability, 'caseCount': 0, 'normalCount': 0})
@@ -415,7 +434,7 @@ def build_plan(doc, source='file', error_mode='auto', error_code=40000, path_err
                 missing_query.pop(required['name'], None)
             else:
                 missing_headers.pop(required['name'], None)
-            status, missing_assertions = _missing_error(operation, required, error_mode, error_code, auth_error_code)
+            status, missing_assertions = _missing_error(operation, required, error_mode, error_code, auth_error_code, success_code)
             case = _case_skeleton(operation, '%s:missing:%s:%s' % (base, required['in'], required['name']),
                                   'missing', '缺少必填 %s' % required['name'],
                                   _request_for(operation, missing_body, missing_query, path_values, missing_headers),
@@ -440,7 +459,7 @@ def build_plan(doc, source='file', error_mode='auto', error_code=40000, path_err
                 bound_body[field_name] = value
             else:
                 bound_query[field_name] = value
-            status, boundary_assertions = _missing_error(operation, {'name': field_name, 'in': location}, error_mode, error_code, auth_error_code)
+            status, boundary_assertions = _missing_error(operation, {'name': field_name, 'in': location}, error_mode, error_code, auth_error_code, success_code)
             case = _case_skeleton(operation, '%s:boundary:%s:%s' % (base, location, field_name),
                                   'boundary', '边界值 %s 超出 %s=%s' % (field_name, constraint[0], constraint[1]),
                                   _request_for(operation, bound_body, bound_query, path_values, headers),
@@ -451,7 +470,7 @@ def build_plan(doc, source='file', error_mode='auto', error_code=40000, path_err
         if _path_params(operation) and operation['method'].lower() in ('get', 'put', 'delete', 'patch') and len(cases) < MAX_CASES:
             probe_values = dict(path_values)
             probe_values[_path_params(operation)[-1]['name']] = 'radar-nonexistent-404'
-            status, probe_assertions = _probe_error(operation, error_mode, path_error_code)
+            status, probe_assertions = _probe_error(operation, error_mode, path_error_code, success_code)
             case = _case_skeleton(operation, base + ':error:404', 'error', '不存在的资源（404 探测）',
                                   _request_for(operation, body, query, probe_values, headers), status,
                                   assertions=probe_assertions)
@@ -475,6 +494,9 @@ def build_plan(doc, source='file', error_mode='auto', error_code=40000, path_err
         base_url = ''
     if not any(op.get('bodySchema') is not None for op in operations) and any(op['method'] in ('POST', 'PUT', 'PATCH') for op in operations):
         warnings.append('部分写接口未声明 JSON 请求体 schema，正常请求用例可能缺少请求体；请人工补充。')
+    if any(_uses_envelope(op, error_mode) for op in operations):
+        warnings.append('检测到统一响应包装（HTTP 200 + 业务 code）：正常请求断言 code=%s，负向用例断言 code≠%s 且报错须提及目标字段（请求头字段除外）。'
+                        '成功码与报错格式是约定假设（标记待校验），请实测确认；服务端未校验必填或崩溃时负向用例会如实失败。' % (success_code, success_code))
     warnings.append('所有断言均为生成骨架（标记「%s」），请执行后按真实响应人工校验。' % PENDING_TAG)
     return {'name': name, 'specType': kind, 'source': source, 'sourceTag': source_tag,
             'fingerprint': hashlib.sha256(json.dumps(doc, sort_keys=True, ensure_ascii=False).encode()).hexdigest(),
