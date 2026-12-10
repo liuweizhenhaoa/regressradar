@@ -137,6 +137,62 @@ def test_plan_variants_and_pending_markers():
     assert plan['capabilities'] == [{'name': 'items', 'caseCount': len(plan['cases']), 'normalCount': 3}]
 
 
+def test_200_only_envelope_never_fabricates_400():
+    document = {
+        'openapi': '3.0.3', 'info': {'title': 'Trade API', 'version': '1.0'},
+        'paths': {
+            '/orders': {'post': {
+                'summary': '创建订单',
+                'requestBody': {'required': True, 'content': {'application/json': {'schema': {
+                    'type': 'object', 'required': ['env', 'quantity'],
+                    'properties': {'env': {'type': 'string'},
+                                   'quantity': {'type': 'integer', 'minimum': 1}}}}}},
+                'responses': {'200': {'content': {'application/json': {'schema': {
+                    'type': 'object', 'required': ['code', 'message'],
+                    'properties': {'code': {'type': 'integer'},
+                                   'message': {'type': 'string'}}}}}}}}},
+            '/orders/{orderNo}': {'get': {
+                'summary': '查询订单',
+                'parameters': [{'name': 'orderNo', 'in': 'path', 'required': True,
+                                'schema': {'type': 'integer'}}],
+                'responses': {'200': {'content': {'application/json': {'schema': {
+                    'type': 'object', 'properties': {'code': {'type': 'integer'}}}}}}}}},
+            '/secure': {'get': {
+                'summary': '鉴权查询',
+                'parameters': [{'name': 'X-Agent-Auth', 'in': 'header', 'required': True,
+                                'schema': {'type': 'string'}}],
+                'responses': {'200': {'content': {'application/json': {'schema': {
+                    'type': 'object', 'properties': {'code': {'type': 'integer'}}}}}},
+                    '401': {'description': '认证失败（code=40100）'}}}},
+        },
+    }
+    plan = build_plan(document)
+    missing = next(c for c in plan['cases'] if c['variant'] == 'missing' and c['method'] == 'POST')
+    assert missing['assertions'] == [
+        {'type': 'status', 'expected': 200},
+        {'type': 'json', 'path': 'code', 'expected': 40000}]
+    boundary = next(c for c in plan['cases'] if c['variant'] == 'boundary')
+    assert boundary['assertions'][-1] == {'type': 'json', 'path': 'code', 'expected': 40000}
+    probe = next(c for c in plan['cases'] if c['variant'] == 'error')
+    assert probe['assertions'] == [
+        {'type': 'status', 'expected': 200},
+        {'type': 'json', 'path': 'code', 'expected': 50000}]
+    auth_missing = next(c for c in plan['cases'] if c['variant'] == 'missing' and c['path'] == '/secure')
+    assert auth_missing['assertions'] == [
+        {'type': 'status', 'expected': 401},
+        {'type': 'json', 'path': 'code', 'expected': 40100}]
+
+    spec_mode = build_plan(document, error_mode='spec')
+    spec_missing = next(c for c in spec_mode['cases'] if c['variant'] == 'missing' and c['method'] == 'POST')
+    assert spec_missing['assertions'] == [{'type': 'status', 'expected': 400}]
+
+    forced = build_plan(document, error_mode='envelope', error_code=41000, path_error_code=59000, auth_error_code=40101)
+    forced_missing = next(c for c in forced['cases'] if c['variant'] == 'missing' and c['method'] == 'POST')
+    assert forced_missing['assertions'][-1]['expected'] == 41000
+    forced_probe = next(c for c in forced['cases'] if c['variant'] == 'error')
+    assert forced_probe['assertions'][-1]['expected'] == 59000
+
+
 def test_swagger2_body_formdata_and_environment():
     plan = build_plan(swagger2())
     assert plan['specType'] == 'swagger2'

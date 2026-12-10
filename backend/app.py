@@ -849,7 +849,8 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
                 text, source = await fetch_document(payload.url), 'url'
             else:
                 text, source = payload.text, 'file'
-            return build_plan(parse_document(text), source)
+            return build_plan(parse_document(text), source, payload.errorMode, payload.errorCode,
+                              payload.pathErrorCode, payload.authErrorCode)
         except OpenApiError as error:
             raise HTTPException(400, '导入失败：' + str(error)) from None
 

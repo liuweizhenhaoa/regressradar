@@ -239,6 +239,10 @@ class OpenApiImportInput(Input):
     url: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]] = None
     systemId: OptionalIdentifier = None
     keys: Optional[List[Annotated[str, StringConstraints(max_length=500)]]] = Field(default=None, max_length=500)
+    errorMode: Literal['auto', 'spec', 'envelope'] = 'auto'
+    errorCode: int = Field(default=40000, ge=1, le=99999)
+    pathErrorCode: int = Field(default=50000, ge=1, le=99999)
+    authErrorCode: int = Field(default=40100, ge=1, le=99999)
 
     @model_validator(mode='after')
     def exactly_one_source(self):
