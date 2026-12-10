@@ -41,7 +41,7 @@ export function QuickRequestPage() {
     });
   const openSave = () => {
     setTitle(`${method} ${url}`.slice(0, 120));
-    setSystemId(environment?.systemId || data.systems[0]?.id || '');
+    setSystemId(environment?.systemId || data.systems.filter((s) => !s.archived)[0]?.id || '');
     setSaving(true);
   };
   const saveCase = () =>
@@ -247,7 +247,7 @@ export function QuickRequestPage() {
               引用。
             </Alert>
             <TextField label="用例标题 *" value={title} onChange={setTitle} required />
-            <SelectField label="所属系统 *" value={systemId} onChange={setSystemId} options={data.systems} required />
+            <SelectField label="所属系统 *" value={systemId} onChange={setSystemId} options={data.systems.filter((s) => !s.archived)} required />
             <div className="modal-footer">
               <Button onClick={() => setSaving(false)} disabled={saveAction.busy}>
                 取消

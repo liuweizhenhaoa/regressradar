@@ -36,6 +36,7 @@ export function SystemEditor({ item, onClose }: { item?: System; onClose: () => 
     owner: item?.owner || '',
     description: item?.description || '',
     dependencies: item?.dependencies || [],
+    archived: item?.archived || false,
   });
   const patch = (key: string, value: unknown) => setForm((f) => ({ ...f, [key]: value }));
   return (
@@ -93,7 +94,7 @@ export function SystemEditor({ item, onClose }: { item?: System; onClose: () => 
                 <TextArea label="系统描述" value={form.description} onChange={(v) => patch('description', v)} />
                 <MultiSelect
                   label="依赖系统"
-                  options={data.systems.filter((s) => s.id !== item?.id)}
+                  options={data.systems.filter((s) => !s.archived && s.id !== item?.id)}
                   value={form.dependencies}
                   onChange={(v) => patch('dependencies', v)}
                   hint="当前系统依赖的上游系统；用于表达跨系统影响关系。"
@@ -134,7 +135,7 @@ export function DomainEditor({ item, systemId, onClose }: { item?: Domain; syste
         <Alert>{action.error}</Alert>
         <fieldset className="form-section" disabled={action.busy}>
           <div className="stack">
-            <SelectField label="所属系统 *" value={system} onChange={setSystem} options={data.systems} required />
+            <SelectField label="所属系统 *" value={system} onChange={setSystem} options={data.systems.filter((s) => !s.archived)} required />
             <TextArea
               label="域描述"
               value={description}
@@ -198,7 +199,7 @@ export function CapabilityEditor({
                   setSystem(v);
                   setDomain('');
                 }}
-                options={data.systems}
+                options={data.systems.filter((s) => !s.archived)}
                 required
               />
               <SelectField
@@ -250,6 +251,8 @@ export function CapabilityEditor({
 }
 export function SystemsPage() {
   const data = useData();
+  const { save } = useStore();
+  const action = useAction();
   const [systemEdit, setSystemEdit] = useState<System | 'new' | null>(null);
   const [domainEdit, setDomainEdit] = useState<Domain | 'new' | null>(null);
   const [capabilityEdit, setCapabilityEdit] = useState<Module | 'new' | null>(null);
@@ -258,7 +261,12 @@ export function SystemsPage() {
   const [capSel, selectCap] = useSelection();
   const capFocus = capSel ? data.modules.find((m) => m.id === capSel) : undefined;
   const [query, setQuery] = useState('');
-  const systems = data.systems.filter((s) => `${s.name} ${s.code} ${s.owner}`.toLowerCase().includes(query.trim().toLowerCase()));
+  const [showArchived, setShowArchived] = useState(false);
+  const activeSystems = data.systems.filter((s) => !s.archived);
+  const archivedSystems = data.systems.length - activeSystems.length;
+  const systems = (showArchived ? data.systems : activeSystems).filter((s) =>
+    `${s.name} ${s.code} ${s.owner}`.toLowerCase().includes(query.trim().toLowerCase()),
+  );
   const scopedSystems = systems.filter((s) => !selected || s.id === selected);
   const domains = data.domains.filter((d) => scopedSystems.some((s) => s.id === d.systemId));
   const capabilities = data.modules.filter(
@@ -271,6 +279,21 @@ export function SystemsPage() {
     setDomainSelected(domainId);
     document.getElementById('capability-directory')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
+  const toggleArchive = (s: System) =>
+    void action.act(() =>
+      save(
+        'systems',
+        {
+          name: s.name,
+          code: s.code,
+          owner: s.owner,
+          description: s.description,
+          dependencies: s.dependencies,
+          archived: !s.archived,
+        },
+        s.id,
+      ),
+    );
   return (
     <>
       <PageHeader
@@ -279,11 +302,11 @@ export function SystemsPage() {
         description="按「系统 → 域 → 能力」登记资产：域划分业务边界，能力登记代码路径，分支用例挂在能力下，场景再把能力组合成业务链路。"
         actions={
           <>
-            <Button onClick={() => setDomainEdit('new')} disabled={!data.systems.length}>
+            <Button onClick={() => setDomainEdit('new')} disabled={!activeSystems.length}>
               <Plus size={14} />
               新建域
             </Button>
-            <Button onClick={() => setCapabilityEdit('new')} disabled={!data.systems.length}>
+            <Button onClick={() => setCapabilityEdit('new')} disabled={!activeSystems.length}>
               <Plus size={14} />
               新建能力
             </Button>
@@ -306,6 +329,11 @@ export function SystemsPage() {
             }}
             placeholder="系统名称、标识、负责人"
           />
+          {archivedSystems > 0 && (
+            <Button variant="ghost small" onClick={() => setShowArchived((v) => !v)} aria-pressed={showArchived}>
+              {showArchived ? '隐藏已归档' : `显示已归档（${archivedSystems}）`}
+            </Button>
+          )}
         </div>
         {systems.length ? (
           <div className="grid three">
@@ -318,7 +346,12 @@ export function SystemsPage() {
                     {s.name}
                   </span>
                 }
-                extra={<Badge>{s.code}</Badge>}
+                extra={
+                  <span className="inline">
+                    {s.archived && <Badge>已归档</Badge>}
+                    <Badge>{s.code}</Badge>
+                  </span>
+                }
               >
                 <div className="stack">
                   <p className="muted text-sm wrap">{s.description || '尚未添加系统描述'}</p>
@@ -340,6 +373,14 @@ export function SystemsPage() {
                       <Pencil size={13} />
                       编辑
                     </Button>
+                    <Button
+                      variant="ghost small"
+                      disabled={action.busy}
+                      onClick={() => toggleArchive(s)}
+                      aria-label={`${s.archived ? '恢复' : '归档'}系统 ${s.name}`}
+                    >
+                      {s.archived ? '恢复' : '归档'}
+                    </Button>
                     <DeleteButton entity="systems" id={s.id} name={s.name} />
                   </div>
                 </div>
@@ -349,9 +390,22 @@ export function SystemsPage() {
         ) : (
           <Panel padded={false}>
             <Empty
-              title={query ? '没有匹配的系统' : '从第一个系统开始'}
-              description="创建系统后，可按域 → 能力建立资产结构，再导入用例并开展回归测试。"
-              action={!query && <Button onClick={() => setSystemEdit('new')}>新建系统</Button>}
+              title={query ? '没有匹配的系统' : archivedSystems ? '当前没有在用系统' : '从第一个系统开始'}
+              description={
+                query
+                  ? '创建系统后，可按域 → 能力建立资产结构，再导入用例并开展回归测试。'
+                  : archivedSystems
+                    ? '演示/历史系统已归档并从默认列表移出；归档保留用例与运行记录，可随时恢复。'
+                    : '创建系统后，可按域 → 能力建立资产结构，再导入用例并开展回归测试。'
+              }
+              action={
+                !query &&
+                (archivedSystems && !showArchived ? (
+                  <Button onClick={() => setShowArchived(true)}>显示已归档（{archivedSystems}）</Button>
+                ) : (
+                  <Button onClick={() => setSystemEdit('new')}>新建系统</Button>
+                ))
+              }
             />
           </Panel>
         )}
@@ -430,7 +484,7 @@ export function SystemsPage() {
                   >
                     清除筛选
                   </Button>
-                ) : data.systems.length ? (
+                ) : activeSystems.length ? (
                   <Button onClick={() => setDomainEdit('new')}>新建域</Button>
                 ) : undefined
               }

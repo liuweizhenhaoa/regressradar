@@ -27,6 +27,10 @@ class SystemInput(Entity):
     owner: str = ''
     description: str = ''
     dependencies: List[Identifier] = Field(default_factory=list)
+    # Archived systems keep their domains, capabilities, cases, scenarios and run
+    # history, but are hidden from default lists/selectors. Existing records
+    # without the field are treated as active.
+    archived: bool = False
 
 
 class DomainInput(Entity):

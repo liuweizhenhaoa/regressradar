@@ -7,6 +7,7 @@ export interface System {
   owner: string;
   description: string;
   dependencies: string[];
+  archived?: boolean;
 }
 export interface Domain {
   id: string;

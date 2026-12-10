@@ -500,7 +500,7 @@ export function RegressionPage() {
           <>
             <div className="toolbar">
               <TextField label="搜索回归资产" value={query} onChange={setQuery} placeholder="用例标题、标签或场景名称" />
-              <SelectField label="所属系统" value={systemId} onChange={setSystemId} options={data.systems} placeholder="全部系统" />
+              <SelectField label="所属系统" value={systemId} onChange={setSystemId} options={data.systems.filter((s) => !s.archived)} placeholder="全部系统" />
               <SelectField
                 label="优先级"
                 value={priority}

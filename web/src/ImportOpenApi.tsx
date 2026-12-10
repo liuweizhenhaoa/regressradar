@@ -36,7 +36,9 @@ export function OpenApiImport({ active }: { active: boolean }) {
   const systemOptions = preview
     ? [
         ...(preview.system.existingId ? [] : [{ id: 'new', name: `新建系统：${preview.system.name}` }]),
-        ...data.systems.map((s) => ({ id: s.id, name: s.id === preview.system.existingId ? `${s.name}（复用，文档同名）` : s.name })),
+        ...data.systems
+          .filter((s) => !s.archived || s.id === preview.system.existingId)
+          .map((s) => ({ id: s.id, name: s.id === preview.system.existingId ? `${s.name}（复用，文档同名）` : s.name })),
       ]
     : [];
   function invalidate() {

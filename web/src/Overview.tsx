@@ -47,15 +47,16 @@ export function OverviewPage() {
   const recent = [...data.runs].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()).slice(0, 5);
   const pendingChanges = data.changes.filter((c) => c.validation?.status !== 'passed');
   const latestCompleted = trendRuns.find((r) => ['passed', 'failed', 'error'].includes(r.status));
+  const activeSystems = data.systems.filter((s) => !s.archived);
   const setup = [
-    { title: '建立系统边界', done: !!data.systems.length, text: '维护系统、域、能力与代码路径', to: '/systems' },
+    { title: '建立系统边界', done: !!activeSystems.length, text: '维护系统、域、能力与代码路径', to: '/systems' },
     { title: '准备测试资产', done: !!data.cases.length, text: '创建用例或导入测试资产', to: '/cases' },
     { title: '配置执行环境', done: !!data.environments.length, text: '设置目标地址、变量与密钥', to: '/environments' },
     { title: '启动真实回归', done: !!data.runCounts.total, text: '确认范围后启动第一次验证', to: '/regression' },
   ];
   const doneCount = setup.filter((s) => s.done).length;
   const step = nextStep({
-    systems: data.systems.length,
+    systems: activeSystems.length,
     cases: data.cases.length,
     environments: data.environments.length,
     runs: data.runCounts.total,
@@ -104,7 +105,7 @@ export function OverviewPage() {
             <strong>{data.scenarios.length}</strong> 场景
           </Link>
           <Link to="/systems">
-            <strong>{data.modules.length}</strong> 能力 · {data.systems.length} 系统
+            <strong>{data.modules.length}</strong> 能力 · {activeSystems.length} 系统
           </Link>
           <Link to="/runs">
             <strong>{data.runCounts.total}</strong> 历史任务

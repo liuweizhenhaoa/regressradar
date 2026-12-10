@@ -42,6 +42,20 @@ def test_empty_bootstrap_health_and_unknown_api(client):
     assert client.get('/api/bootstrap').headers['x-content-type-options'] == 'nosniff'
 
 
+def test_archived_systems_leave_default_lists_but_keep_data(client):
+    system, _, _, case = setup_data(client)
+    archived = post(client, 'systems', {'name': 'Acceptance', 'code': 'ACC', 'archived': True})
+    assert archived['archived'] is True
+    assert [item['id'] for item in client.get('/api/systems').json()] == [system['id']]
+    assert {item['id'] for item in client.get('/api/systems?includeArchived=1').json()} == {system['id'], archived['id']}
+    assert {item['id'] for item in client.get('/api/bootstrap').json()['systems']} == {system['id'], archived['id']}
+    assert client.get('/api/systems/' + archived['id']).json()['archived'] is True
+    assert client.get('/api/cases/' + case['id']).status_code == 200
+    restored = client.put('/api/systems/' + archived['id'], json={'name': 'Acceptance', 'code': 'ACC'}).json()
+    assert restored['archived'] is False
+    assert len(client.get('/api/systems').json()) == 2
+
+
 def test_entity_validation_and_referential_guards(client):
     system, module, env, case = setup_data(client)
     assert client.post('/api/systems', json={'name': 'Duplicate', 'code': 'SHOP'}).status_code == 409

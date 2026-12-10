@@ -139,7 +139,7 @@ function CaseTextImport({ format, active, action }: { format: 'json' | 'csv'; ac
               setSystemId(v);
               setCount(null);
             }}
-            options={data.systems}
+            options={data.systems.filter((s) => !s.archived)}
             required
           />
           <Field label={`${formatLabel} 文件`}>
@@ -403,7 +403,7 @@ export function ImportPostmanPage() {
                     setSystemId(v);
                     setModuleId('');
                   }}
-                  options={data.systems}
+                  options={data.systems.filter((s) => !s.archived)}
                   required
                 />
                 <SelectField
@@ -416,7 +416,7 @@ export function ImportPostmanPage() {
                   }))}
                   placeholder="不指定能力"
                 />
-                {!data.systems.length && (
+                {!data.systems.some((s) => !s.archived) && (
                   <Alert type="warning">
                     导入前需要<Link to="/systems">创建系统</Link>。
                   </Alert>

@@ -139,7 +139,7 @@ export function EnvironmentEditor({
               label="所属系统"
               value={systemId}
               onChange={setSystemId}
-              options={data.systems}
+              options={data.systems.filter((s) => !s.archived)}
               placeholder="共享环境 · 所有系统可用"
             />
             <TextField

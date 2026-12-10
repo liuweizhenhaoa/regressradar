@@ -1218,7 +1218,12 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
     def register_entities(kind, schema):
         async def list_entities(request: Request):
             store = request.app.state.store
-            return _public_list(store, store.list(kind), kind)
+            values = store.list(kind)
+            # Archived systems stay retrievable by id and remain in bootstrap for
+            # name resolution, but disappear from the default system list.
+            if kind == 'systems' and request.query_params.get('includeArchived', '').lower() not in ('1', 'true', 'yes'):
+                values = [value for value in values if not value.get('archived')]
+            return _public_list(store, values, kind)
 
         async def get_entity(identifier: str, request: Request):
             store = request.app.state.store

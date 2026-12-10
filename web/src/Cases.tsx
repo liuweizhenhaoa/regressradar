@@ -138,7 +138,7 @@ export function CasesPage() {
           label="所属系统"
           value={filter.systemId}
           onChange={(v) => update('system', v)}
-          options={data.systems}
+          options={data.systems.filter((s) => !s.archived)}
           placeholder="全部系统"
         />
         <SelectField

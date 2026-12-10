@@ -156,7 +156,7 @@ function ScenarioEditor({ item, onClose }: { item?: Scenario; onClose: () => voi
         )}
         <fieldset className="form-section" disabled={action.busy}>
           <div className="stack">
-            <SelectField label="所属系统（可选）" value={systemId} onChange={setSystemId} options={data.systems} placeholder="跨系统场景" />
+            <SelectField label="所属系统（可选）" value={systemId} onChange={setSystemId} options={data.systems.filter((s) => !s.archived)} placeholder="跨系统场景" />
             <details className="details">
               <summary>
                 选填：描述与优先级

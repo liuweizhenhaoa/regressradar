@@ -56,7 +56,7 @@ export function CoveragePage() {
   const modules = data.modules.filter((m) => (!systemId || m.systemId === systemId) && (!domainId || m.domainId === domainId));
   const rollup = coverage
     ? coverageRollup({
-        systems: data.systems.filter((s) => !systemId || s.id === systemId),
+        systems: data.systems.filter((s) => !s.archived).filter((s) => !systemId || s.id === systemId),
         domains: data.domains.filter((d) => (!systemId || d.systemId === systemId) && (!domainId || d.id === domainId)),
         modules,
         cases: data.cases,
@@ -101,7 +101,7 @@ export function CoveragePage() {
             label="所属系统"
             value={systemId}
             onChange={(v) => update({ system: v, domain: '' })}
-            options={data.systems}
+            options={data.systems.filter((s) => !s.archived)}
             placeholder="全部系统"
           />
           <SelectField

@@ -466,7 +466,7 @@ export function CaseEditor({
                       setDomainId('');
                       patch('moduleId', '');
                     }}
-                    options={data.systems}
+                    options={data.systems.filter((s) => !s.archived)}
                     required
                     hint="要测试哪个系统；环境与能力按它过滤。"
                   />
