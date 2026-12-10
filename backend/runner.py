@@ -347,7 +347,6 @@ async def _browser(case, environment, variables, result, timeout):
         if action == 'goto':
             step['value'] = _url(step.get('value', ''), scope)
     result['browserSteps'] = steps
-    started = time.monotonic()
     async with async_playwright() as playwright:
         executable = Path(playwright.chromium.executable_path)
         options = {'headless': True}
@@ -359,6 +358,10 @@ async def _browser(case, environment, variables, result, timeout):
                 raise Blocked('未找到 Chromium 或 Chrome，请先安装浏览器')
             options['executable_path'] = str(chrome)
         browser = await playwright.chromium.launch(**options)
+        # Browser startup is setup, not action time: a cold launch must not eat
+        # the caller's per-case budget and turn a real assertion failure into a
+        # goto timeout. The controller grants a matching startup allowance.
+        started = time.monotonic()
         try:
             context = await browser.new_context()
             page = await context.new_page()
@@ -421,7 +424,7 @@ async def _browser(case, environment, variables, result, timeout):
                 await asyncio.wait_for(browser.close(), 1)
 
 
-async def _controlled(operation, timeout, cancel_event):
+async def _controlled(operation, timeout, cancel_event, grace=0):
     task = asyncio.create_task(operation)
     cancellation = asyncio.create_task(cancel_event.wait()) if cancel_event is not None else None
     try:
@@ -430,7 +433,15 @@ async def _controlled(operation, timeout, cancel_event):
         if cancellation and cancellation in done:
             raise ExecutionCancelled('执行已取消')
         if task not in done:
-            raise asyncio.TimeoutError('执行超时')
+            # Browser resource cleanup can finish just past the action budget.
+            # Only callers that opt in get the grace; protocol executors such as
+            # HTTP must surface the controller timeout at the exact deadline.
+            done, _ = await asyncio.wait([task] + ([cancellation] if cancellation else []),
+                                         timeout=grace, return_when=asyncio.FIRST_COMPLETED)
+            if cancellation and cancellation in done:
+                raise ExecutionCancelled('执行已取消')
+            if task not in done:
+                raise asyncio.TimeoutError('执行超时')
         return await task
     finally:
         for pending in (task, cancellation):
@@ -469,7 +480,12 @@ async def execute_case(case: dict, environment: dict, collection: Optional[dict]
             operation = _postman(case, environment, variables, collection, result, timeout, variable_overrides)
         else:
             operation = _browser(case, environment, variables, result, timeout)
-        await _controlled(operation, timeout, cancel_event)
+        # Browsers need a cold-start allowance outside the action budget, plus a
+        # short cleanup grace so an assertion failure is not reported as timeout.
+        if automation == 'browser':
+            await _controlled(operation, timeout + 5, cancel_event, 1.5)
+        else:
+            await _controlled(operation, timeout, cancel_event)
     except Blocked as exc:
         result.update(status='blocked', error=str(exc))
     except (ExecutionCancelled, asyncio.CancelledError) as exc:
