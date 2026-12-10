@@ -2,46 +2,41 @@
 
 以「能力」为枢纽的回归测试平台：系统 → 域 → 能力 → 分支用例建模，场景是能力的有序组合；代码变更经影响分析推荐回归范围，真实执行（HTTP / Postman-Newman / Chromium）后按能力聚合报告。
 
-## 先读这里：两种部署形态，数据互不相通
+## 唯一入口：独立容器（8767）
 
-| 形态 | 入口 | 启动方式 | 存储 | 执行器 | 适用 |
-|---|---|---|---|---|---|
-| 本地开发 | `http://127.0.0.1:8765` | `bash scripts/dev.sh` | SQLite `.data/radar.db` | 内置于 API 进程 | 开发调试、跑验收套件 |
-| 独立容器（推荐日常使用） | `http://127.0.0.1:8767`（本机 `.env` 设定） | Docker Compose | PostgreSQL（`postgres_data` 卷） | 独立 worker 容器 | 日常使用，`restart: unless-stopped` 常驻 |
+RegressRadar 自 2026-12-10 起只保留一个维护入口：`http://127.0.0.1:8767`（Docker Compose + PostgreSQL，`restart: unless-stopped` 常驻）。**8765 的本地开发形态已弃用：不再维护、不再作为推荐入口，也不要再启动。** 相关内容仅作历史回溯保留，见「历史入口 8765（deprecated）」。
 
-- **本地 dev 进程不是常驻服务**：终端/会话结束即退出，「昨天还好好的今天打不开」多半是它停了；重新 `bash scripts/dev.sh` 即可。需要开机常驻请自行配置 launchd/systemd（属系统级变更，仓库不默认安装）。
-- **两套环境各自一套库**：8765 建的用例/环境/执行记录在 8767 看不到，反之亦然。请固定在一个入口工作。
-- **端口以 `.env` 为准**：compose 的 `RADAR_PORT` 默认 8765，本机 `.env` 覆盖为 8767。新环境先跑 `scripts/setup.sh` 生成 `.env`，再按需改 `RADAR_PORT`（参考 `.env.example`）。
-- **页头横幅常驻显示连接信息**：每个页面顶部都会标明当前是「本地工作区」还是「独立部署工作区」、存储是本地 SQLite 还是容器 PostgreSQL，以及浏览器实际访问的入口端口（本机为 8765 / 8767）；以横幅为准确认自己正在操作哪一套库。
+| 项 | 值 |
+|---|---|
+| 入口 | `http://127.0.0.1:8767`（宿主机端口由本机 `.env` 的 `RADAR_PORT` 决定） |
+| 启动 | `docker compose up -d`（首次或改代码后先 `docker compose build api`） |
+| 存储 | PostgreSQL（compose `postgres_data` 卷） |
+| 执行器 | 独立 `worker` 容器 |
+| 适用 | 日常使用、验收、真实执行；数据只有这一套 |
+
+- **只维护这一套数据**：8765 的 SQLite 库与 8767 的 PostgreSQL 互不相通，旧本地库不再同步、不再提供迁移入口。
+- **端口以 `.env` 为准**：`scripts/setup.sh` 现在生成 `RADAR_PORT=8767`；compose 在未设置时也回退到 8767。容器内部监听端口仍为 8765，由 compose 映射到宿主机 8767（内部端口不是入口，不要直接访问）。
+- **页头横幅常驻显示连接信息**：每个页面顶部都会标明当前是「独立部署工作区」、存储为容器 PostgreSQL，以及浏览器实际访问的入口端口；以横幅为准确认自己正在操作哪一套库。
+- **本地前端热更新**：`npm --prefix web run dev` 的 `/api` 代理默认指向 `http://127.0.0.1:8767`，直接对接唯一入口即可。
 
 ## 快速开始
 
-### 形态一：本地开发（8765）
+### 独立容器部署（唯一入口）
 
 ```bash
-bash scripts/dev.sh
-# 自动完成：venv + Python 依赖 + Playwright Chromium + npm ci + 前端构建 + uvicorn
-# 服务地址 http://127.0.0.1:8765（RADAR_MODE=local，worker 内置）
-```
-
-依赖：Python 3.9+、Node.js 18+（开发机为 Node 24）、Docker（仅独立形态需要）。
-
-### 形态二：独立容器部署（standalone + PostgreSQL）
-
-```bash
-bash scripts/setup.sh                 # 生成 .env（随机数据库密码，不回显）；已有 .env 会保留
-# 编辑 .env 的 RADAR_PORT（本机为 8767）
+bash scripts/setup.sh                 # 生成 .env（随机数据库密码，不回显；默认 RADAR_PORT=8767）；已有 .env 会保留
+# 如端口被占用，编辑 .env 的 RADAR_PORT
 docker compose build api              # 构建镜像（前端构建 + Python 3.12 + Chromium）
 docker compose up -d                  # 端口取自 .env；api + worker + db 三容器
 curl http://127.0.0.1:8767/api/health # {"status":"ok","mode":"standalone","worker":false}
 ```
 
-更新代码后必须 `docker compose build api` 再 `docker compose up -d`，否则容器仍是旧 bundle。
+依赖：Docker（Compose v2）。更新代码后必须 `docker compose build api` 再 `docker compose up -d`，否则容器仍是旧 bundle。
 
-### 形态三：演示靶标与验收样例
+### 演示靶标与验收样例
 
-- `scripts/demo_target.py`：独立演示靶标（默认 `127.0.0.1:8766`），提供 /health、/orders 等接口供平台真实执行；`POST /orders` 需要 `Authorization: Bearer demo-token`（环境密钥配 `token=demo-token`）。它不是平台本身，验收套件依赖它在跑。
-- `scripts/seed_acceptance.py`：向工作区幂等填充带前缀的验收样例（系统/能力/用例/场景），重复运行不重复建资产。
+- `scripts/demo_target.py`：独立演示靶标（默认 `127.0.0.1:8766`），提供 /health、/orders 等接口供平台真实执行；`POST /orders` 需要 `Authorization: Bearer demo-token`（环境密钥配 `token=demo-token`）。它不是平台本身，历史验收套件依赖它在跑。
+- `scripts/seed_acceptance.py`：向工作区幂等填充带前缀的验收样例（系统/能力/用例/场景），重复运行不重复建资产。**演示/验收系统默认已归档**：保留用例与运行记录，但从系统列表和选择器默认隐藏，可在系统页「显示已归档」中查看和恢复。
 - `examples/shop.postman_collection.json`：导入页「载入商城示例」使用的真实 Collection。
 
 ## 日常运维能力
@@ -55,19 +50,22 @@ curl http://127.0.0.1:8767/api/health # {"status":"ok","mode":"standalone","work
 
 ## 备份与恢复
 
+唯一入口的数据在 compose 的 PostgreSQL 卷中，请用 `pg_dump` / `pg_restore` 备份与恢复：
+
 ```bash
-.venv/bin/python scripts/backup.py                    # 本地 SQLite → backups/radar-<时间戳>.db
-.venv/bin/python scripts/backup.py --restore <文件>   # 恢复前先停止服务
+docker compose exec -T db pg_dump -U radar -d radar -Fc > backups/radar-$(date +%Y%m%d-%H%M%S).dump
+# 恢复前先停止 api / worker
+docker compose exec -T db pg_restore -U radar -d radar --clean --if-exists < backups/radar-<时间戳>.dump
 ```
 
-独立容器形态请改用 `pg_dump` / `pg_restore` 备份 compose 的 db 卷。
+`scripts/backup.py` 只服务已弃用的本地 SQLite 入口，不再作为日常备份方式。
 
 ## 测试与验收
 
 ```bash
 .venv/bin/python -m pytest -q        # 后端单测
 npm --prefix web test                # 前端单测
-npm --prefix web run build           # 前端构建（产物 web/dist，双形态共用同一 bundle）
+npm --prefix web run build           # 前端构建（产物 web/dist，唯一部署使用）
 ```
 
 离线/内网环境用项目内脚本创建虚拟环境，默认只从 `wheelhouse/` 安装，不访问包索引：
@@ -82,9 +80,19 @@ PIP_INDEX_URL=<内部镜像> scripts/bootstrap_venv.sh --download  # 联网准�
 
 UI 验收套件在 `scripts/verify_*.py`（Playwright，隔离工作区 + 真实执行）：
 
-- 依赖本地 8765 提供前端 bundle、8766 靶标在跑；**套件必须顺序执行**，运行期间不要改源码或重新构建。
-- `scripts/verify_compose.py --url http://127.0.0.1:8767` 验证独立部署；它**不构建镜像**，更新后先 build。
+- **当前部署验证**：`scripts/verify_compose.py --url http://127.0.0.1:8767` 验证独立部署；它**不构建镜像**，更新后先 build。
+- 其余 `scripts/verify_*.py`、`persona_*`、`build_*` 等脚本默认指向已弃用的 `127.0.0.1:8765`，属历史本地验收工具，仅用于复现旧环境；需要对着唯一入口运行时必须显式传 `--url http://127.0.0.1:8767`（并确认脚本不会清理/改写生产数据）。
+- **套件必须顺序执行**，运行期间不要改源码或重新构建。
 - 验收证据汇总在 `artifacts/*.json` 与截图。
+
+## 历史入口 8765（deprecated）
+
+以下内容保留仅为可回溯，**不再维护、不再推荐、不要启动**：
+
+- `bash scripts/dev.sh`：原本地开发入口（SQLite + 内置 worker）。脚本现已加入弃用闸门，直接运行会退出；只有显式设置 `RADAR_ALLOW_LEGACY_8765=1` 才允许复现历史环境。
+- `backend/config.py` 的默认端口 `8765`：仅服务历史本地模式和容器内部监听；宿主机入口由 compose 映射到 8767，不要用 8765 访问。
+- `web/vite.config.ts` 的旧代理目标：已改为默认指向 8767。
+- `scripts/setup.sh`、`compose.yaml`、`.env.example` 的旧默认端口：已从 8765 改为 8767；已有 `.env` 中的历史值保持不变，不被覆写。
 
 ## 安全边界
 

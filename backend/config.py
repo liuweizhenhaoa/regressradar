@@ -14,6 +14,8 @@ class Config:
     mode: str = 'local'
     run_worker: bool = True
     host: str = '127.0.0.1'
+    # Historical local default / container-internal listener. The only supported
+    # host entry is 8767 (compose maps host RADAR_PORT to this internal port).
     port: int = 8765
     allowed_hosts: tuple[str, ...] = LOOPBACK_HOSTS
 
