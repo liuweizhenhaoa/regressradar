@@ -1,0 +1,71 @@
+import { useEffect, useState } from 'react';
+import { Building2, DatabaseBackup, KeyRound, Save, ShieldCheck, Trash2, UserRound } from 'lucide-react';
+import { api } from './api';
+import { editSnapshot } from './editingSafety';
+import type { Settings } from './types';
+import { useAction, useData, useStore } from './store';
+import { Alert, Badge, Button, Code, Modal, PageHeader, Panel, TextField, useUnsavedChanges } from './ui';
+export function SettingsPage() {
+  const data = useData(); const { mutate } = useStore(); const action = useAction(); const healthAction = useAction(); const pruneAction = useAction();
+  const [enabled, setEnabled] = useState(data.settings.ai.enabled); const [baseUrl, setBaseUrl] = useState(data.settings.ai.baseUrl); const [model, setModel] = useState(data.settings.ai.model); const [apiKey, setApiKey] = useState(''); const [saved, setSaved] = useState(false); const [health, setHealth] = useState<unknown>(null);
+  const [pruneOpen, setPruneOpen] = useState(false); const [pruneResult, setPruneResult] = useState<number | null>(null);
+  const [baseline, setBaseline] = useState(() => editSnapshot({ enabled, baseUrl, model }));
+  const dirty = baseline !== editSnapshot({ enabled, baseUrl, model }) || apiKey !== '';
+  const incoming = editSnapshot({ enabled: data.settings.ai.enabled, baseUrl: data.settings.ai.baseUrl, model: data.settings.ai.model });
+  const [acknowledgedSettings, setAcknowledgedSettings] = useState(data.settings.ai);
+  const hasNewSettings = data.settings.ai !== acknowledgedSettings;
+  const conflict = hasNewSettings && incoming !== baseline && dirty && !action.busy;
+  useEffect(() => {
+    if (action.busy || dirty || !hasNewSettings) return;
+    setAcknowledgedSettings(data.settings.ai);
+    if (incoming === baseline) return;
+    setEnabled(data.settings.ai.enabled); setBaseUrl(data.settings.ai.baseUrl); setModel(data.settings.ai.model);
+    setBaseline(incoming); setSaved(false);
+  }, [incoming, baseline, dirty, action.busy, hasNewSettings, data.settings.ai]);
+  function loadLatest() {
+    if (dirty && !window.confirm('载入最新配置将放弃当前未保存的修改与新填写的 API Key，确定继续吗？')) return;
+    setEnabled(data.settings.ai.enabled); setBaseUrl(data.settings.ai.baseUrl); setModel(data.settings.ai.model);
+    setApiKey(''); setBaseline(incoming); setSaved(false); action.setError('');
+  }
+  useUnsavedChanges(dirty, { busy: action.busy || pruneAction.busy });
+  return <><PageHeader eyebrow="工作区配置" title="工作区设置" description="日常配置模型分析；健康检查、历史清理与企业集成位于运维分组。"/>
+    <div className="stack">
+      <Panel title="日常 AI 配置" extra={<Badge value={data.settings.ai.enabled ? 'llm' : 'rules'}/>}>
+        <form onSubmit={e => { e.preventDefault(); void action.act(async () => {
+          if (conflict) throw new Error('服务端 AI 配置已更新，请载入最新配置后重新编辑。');
+          setSaved(false); if (enabled && (!baseUrl.trim() || !model.trim())) throw new Error('启用模型时需要填写服务地址和模型名称。');
+          if (baseUrl && !/^https?:\/\//i.test(baseUrl)) throw new Error('模型服务地址必须以 http:// 或 https:// 开头。');
+          const { ai } = await mutate<Settings>('/settings', { ai: { enabled, baseUrl, model, ...(apiKey.trim() ? { apiKey } : {}) } }, 'PUT');
+          setAcknowledgedSettings(data.settings.ai);
+          setEnabled(ai.enabled); setBaseUrl(ai.baseUrl); setModel(ai.model);
+          setBaseline(editSnapshot({ enabled: ai.enabled, baseUrl: ai.baseUrl, model: ai.model })); setApiKey(''); setSaved(true);
+        }); }}>
+          <fieldset className="form-section" disabled={action.busy}><div className="stack">
+            <Alert>{action.error}</Alert>{conflict && <Alert type="warning" action={<Button onClick={loadLatest}>载入最新配置</Button>}>服务端 AI 配置已更新，当前修改尚未保存。请载入最新配置后重新编辑。</Alert>}{saved && !dirty && <Alert type="success">AI 配置已保存到后端。</Alert>}
+            <label className="check"><input type="checkbox" checked={enabled} onChange={e => { setEnabled(e.target.checked); setSaved(false); }}/>启用模型辅助影响分析</label>
+            <p className="muted text-sm">关闭时使用「规则分析（未启用模型）」。开启后调用所配置的真实模型服务，结果仍会标注实际来源。</p>
+            <div className="form-grid"><TextField label="模型服务 Base URL" value={baseUrl} onChange={v => { setBaseUrl(v); setSaved(false); }} placeholder="https://api.example.com/v1" required={enabled}/><TextField label="模型名称" value={model} onChange={v => { setModel(v); setSaved(false); }} placeholder="服务提供方的模型标识" required={enabled}/></div>
+            <TextField label="API Key（新增 / 替换）" type="password" value={apiKey} onChange={v => { setApiKey(v); setSaved(false); }} hint={data.settings.ai.hasKey ? '服务端已保存密钥。留空保留原值，密钥不会回显；本页不保存浏览器草稿。' : '尚未保存密钥。启用模型分析前请配置 API Key；本页不保存浏览器草稿。'}/>
+            <div className="inline"><KeyRound size={14} className="muted"/><span className="muted text-sm">密钥状态：{data.settings.ai.hasKey ? '已配置' : '未配置'}</span></div>
+            <Alert type="warning">启用外部模型后，分析所需的变更内容与用例上下文可能发送到该服务。请确认符合组织的数据处理要求。</Alert>
+            <div className="actions"><span className="muted text-sm" role="status">{dirty ? '有未保存的修改' : '无未保存的修改'}</span><Button type="submit" variant="primary" busy={action.busy} disabled={!dirty || conflict}><Save size={14}/>保存 AI 配置</Button></div>
+          </div></fieldset>
+        </form>
+      </Panel>
+      <details className="details"><summary>运维与企业集成</summary><div className="details-content stack">
+        <section className="stack" aria-label="运行状态"><div className="inline"><h2>运行状态</h2><Badge>{data.mode === 'local' ? '本地模式' : '独立部署'}</Badge></div>
+          <p className="muted text-sm">前后端通过同源 /api 通信。开发模式由 Vite 转发，生产构建由 Python 服务提供。</p>
+          <Alert>{healthAction.error}</Alert><div><Button busy={healthAction.busy} onClick={() => void healthAction.act(async () => setHealth(await api('/health')))}>检查后端健康状态</Button></div>{health !== null && <Code value={health}/>}
+          <div className="ops-row"><DatabaseBackup size={15} className="muted"/><div><h3>备份与恢复</h3><p className="muted text-sm">{data.mode === 'local' ? <>本地模式：<code>python scripts/backup.py --data-dir .data --output backups/radar.db</code> 在线备份 SQLite；恢复前停止服务后加 <code>--restore 备份文件</code>。</> : <>独立部署：使用 <code>pg_dump</code> / <code>pg_restore</code> 备份 compose 的 postgres 数据卷。</>}</p></div></div>
+          <div className="ops-row"><Trash2 size={15} className="muted"/><div className="stack"><div><h3>历史执行清理</h3><p className="muted text-sm">删除 90 天前已完成的执行记录与报告，进行中与排队任务不受影响。</p></div><div className="inline"><Button variant="small" onClick={() => { pruneAction.setError(''); setPruneOpen(true); setPruneResult(null); }}>清理历史执行</Button>{pruneResult !== null && <span className="text-sm text-success">已清理 {pruneResult} 条历史执行记录。</span>}</div></div></div>
+        </section>
+        <div className="divider"/>
+        <section className="stack" aria-label="企业集成"><div className="inline"><h2>企业集成</h2><Badge>预留 / 未接入</Badge></div>
+          {[{ icon: UserRound, title: '统一身份', description: '公司 SSO / 身份目录待接入。当前不提供虚构登录入口。' }, { icon: ShieldCheck, title: '角色与权限', description: '角色映射与访问策略待公司授权服务接入。' }, { icon: Building2, title: '审计留痕', description: '企业操作审计接口预留，尚未接入审计平台。' }].map(({ icon: Icon, title, description }) => <div className="ops-row" key={title}><Icon size={17} className="muted"/><div><h3>{title}</h3><p className="muted text-sm">{description}</p></div></div>)}
+          <Alert type="warning">当前工作区不具备企业身份鉴权与权限隔离，请勿将其当作已启用的安全控制。</Alert>
+        </section>
+      </div></details>
+    </div>
+    {pruneOpen && <Modal title="清理历史执行" onClose={() => setPruneOpen(false)} busy={pruneAction.busy}><div className="stack"><Alert>{pruneAction.error}</Alert><Alert type="warning">将永久删除 90 天前已完成（通过 / 失败 / 错误 / 取消）的执行记录及其报告，无法撤销。</Alert><div className="actions"><Button variant="ghost" disabled={pruneAction.busy} onClick={() => setPruneOpen(false)}>取消</Button><Button variant="danger" busy={pruneAction.busy} onClick={() => void pruneAction.act(async () => { const result = await mutate<{ deleted: number }>('/runs/prune', { olderThanDays: 90 }); setPruneResult(result.deleted); setPruneOpen(false); })}>确认清理</Button></div></div></Modal>}
+  </>;
+}

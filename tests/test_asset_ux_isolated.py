@@ -1,0 +1,522 @@
+"""Isolated frontend behavior tests. No backend, proxy, build, or real execution.
+Run: .venv/bin/python tests/test_asset_ux_isolated.py
+Starts a temporary-port Vite server with configFile=False and no API proxy.
+"""
+import copy
+import json
+import pathlib
+import subprocess
+import socket
+import tempfile
+import threading
+import unittest
+from collections import deque
+from urllib.parse import urlparse, parse_qs
+from playwright.sync_api import sync_playwright, expect
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+WEB = ROOT / 'web'
+
+
+def fixture():
+    systems = [dict(id=f's{i}', name=name, code=f'system-{i}', owner='', description='', dependencies=[])
+               for i, name in [(1, '订单系统'), (2, '支付系统')]]
+    domains = [dict(id=f'd{i}', name='核心域', systemId=f's{i}', description='') for i in (1, 2)]
+    modules = [dict(id=f'm{i}', name='查询', systemId=f's{i}', domainId=f'd{i}', paths=[], dependencies=[])
+               for i in (1, 2)]
+    cases = [dict(id=f'c{i}', title=title, systemId=system, moduleId=module, type=kind,
+                  priority=priority, tags=[], steps='', expected='', automation=automation,
+                  request=dict(method='GET', url='https://never-request.invalid/orders', headers={}, body='', timeout=30),
+                  assertions=[], extract=[], browserSteps=[])
+             for i, title, system, module, kind, priority, automation in [
+                 (1, '订单查询成功', 's1', 'm1', 'API', 'P0', 'http'),
+                 (2, '订单不存在', 's1', 'm1', 'MANUAL', 'P1', 'manual'),
+                 (3, '支付查询成功', 's2', 'm2', 'API', 'P1', 'http')]]
+    scenarios = [dict(id='sc1', name='订单回归', description='', systemId='s1', priority='P0',
+                      steps=[dict(caseId='c1', variables={}, extract=[]),
+                             dict(caseId='c2', variables={'orderId': '{{id}}'}, extract=[])]),
+                 dict(id='sc2', name='支付回归', description='', systemId='s2', priority='P1',
+                      steps=[dict(caseId='c3', variables={}, extract=[])]),
+                 dict(id='sc3', name='跨系统回归', description='', priority='P2',
+                      steps=[dict(caseId='c1', variables={}, extract=[])])]
+    return dict(mode='local', enterprise=dict(identity='reserved', authorization='reserved', audit='reserved'),
+                systems=systems, domains=domains, modules=modules, cases=cases, scenarios=scenarios,
+                environments=[], changes=[], runs=[dict(id='r1', name='夹具执行', status='running',
+                    environmentId='e1', createdAt='2026-01-01T00:00:00Z', stats=dict(total=1, passed=0, failed=0, blocked=0))],
+                runCounts=dict(total=1, active=1), settings=dict(ai=dict(enabled=False, baseUrl='', model='', hasKey=False)))
+
+
+class AssetUX(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.cache = tempfile.TemporaryDirectory(prefix='asset-ux-vite-')
+        with socket.socket() as probe:
+            probe.bind(('127.0.0.1', 0))
+            port = probe.getsockname()[1]
+        code = f"""
+          import {{ createServer }} from {json.dumps((WEB / 'node_modules/vite/dist/node/index.js').as_uri())};
+          import react from {json.dumps((WEB / 'node_modules/@vitejs/plugin-react/dist/index.js').as_uri())};
+          const server = await createServer({{configFile:false, root:{json.dumps(str(WEB))},
+            cacheDir:{json.dumps(cls.cache.name)}, plugins:[react()],
+            server:{{host:'127.0.0.1',port:{port},strictPort:true,proxy:{{}},hmr:false,watch:null}}, logLevel:'error'}});
+          await server.listen(); console.log('READY:' + server.resolvedUrls.local[0]);
+        """
+        cls.server = subprocess.Popen(['node', '--input-type=module', '-e', code], cwd=str(ROOT),
+                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        cls.server_log = deque(maxlen=80)
+        for line in cls.server.stdout:
+            cls.server_log.append(line)
+            if line.startswith('READY:'):
+                cls.base = line.strip()[6:].rstrip('/')
+                break
+        else:
+            raise RuntimeError('Isolated Vite server failed to start: ' + ''.join(cls.server_log))
+        def drain():
+            for line in cls.server.stdout:
+                cls.server_log.append(line)
+        cls.drain_thread = threading.Thread(target=drain, daemon=True)
+        cls.drain_thread.start()
+        cls.playwright = sync_playwright().start()
+        cls.browser = cls.playwright.chromium.launch(headless=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.browser.close()
+        cls.playwright.stop()
+        cls.server.terminate()
+        try:
+            cls.server.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            cls.server.kill()
+            cls.server.wait(timeout=5)
+        cls.drain_thread.join(timeout=5)
+        cls.server.stdout.close()
+        cls.cache.cleanup()
+
+    def setUp(self):
+        self.data = fixture()
+        self.last_failed = False
+        self.last_requests = 0
+        self.last_status = 'running'
+        self.imports = []
+        self.hold_imports = False
+        self.pending_imports = []
+        self.import_result = dict(collectionId='collection', count=1, cases=[], warnings=[], scenarioId='sc1')
+        self.unexpected = []
+        self.context = self.browser.new_context(viewport=dict(width=1440, height=1000))
+        self.context.route('**/*', self.route)
+        self.page = self.context.new_page()
+        self.page.set_default_timeout(2500)
+        self.page.set_default_navigation_timeout(15000)
+        expect.set_options(timeout=2500)
+        self.main = self.page.locator('main')
+
+    def tearDown(self):
+        self.context.close()
+        self.assertEqual(self.unexpected, [], 'Unexpected network request (blocked)')
+
+    def route(self, route):
+        request = route.request
+        url = urlparse(request.url)
+        if not request.url.startswith(self.base + '/'):
+            self.unexpected.append(request.url)
+            route.abort()
+            return
+        path = url.path
+        body = None
+        status = 200
+        if path == '/api/bootstrap':
+            body = copy.deepcopy(self.data)
+        elif path == '/api/health':
+            body = {'ok': True}
+        elif path == '/api/cases/last-run':
+            self.last_requests += 1
+            if self.last_failed:
+                status, body = 503, {'detail': '夹具暂不可用'}
+            else:
+                body = {'items': {'c1': dict(runId='r1', runName='夹具执行', status=self.last_status, at='2026-01-01T00:00:00Z')}}
+        elif path in ('/api/import/cases', '/api/import/postman') and request.method == 'POST':
+            self.imports.append((path, request.post_data_json))
+            body = {'count': 1} if path.endswith('/cases') else self.import_result
+            if self.hold_imports:
+                self.pending_imports.append((route, body))
+                return
+        elif path.startswith('/api/') or request.method not in ('GET', 'HEAD'):
+            self.unexpected.append(request.method + ' ' + path)
+            route.abort()
+            return
+        if body is None:
+            route.continue_()
+        else:
+            route.fulfill(status=status, content_type='application/json', body=json.dumps(body))
+
+    def go(self, path):
+        self.page.goto(self.base + path)
+        expect(self.main.locator('h1')).to_be_visible()
+
+    def test_cases_filtered_counts_and_recovery(self):
+        self.go('/cases?q=absent&system=s1')
+        expect(self.main.get_by_text('筛选内 0 个可自动执行 · 全库 3 个用例')).to_be_visible()
+        expect(self.main.get_by_role('heading', name='没有匹配的用例')).to_be_visible()
+        expect(self.main.locator('.empty').get_by_role('link', name='导入测试资产')).to_have_count(0)
+        self.main.get_by_role('button', name='清除筛选', exact=True).click()
+        expect(self.main.locator('tbody tr')).to_have_count(3)
+        self.assertEqual(urlparse(self.page.url).query, '')
+        self.main.get_by_label('所属系统', exact=False).select_option('s1')
+        expect(self.main.get_by_text('筛选内 1 个可自动执行 · 全库 3 个用例')).to_be_visible()
+
+    def test_cases_real_empty_library(self):
+        self.data['cases'] = []
+        self.go('/cases')
+        expect(self.main.get_by_role('heading', name='用例库尚为空')).to_be_visible()
+        expect(self.main.locator('.empty').get_by_role('link', name='导入测试资产')).to_be_visible()
+
+    def test_cases_domain_context(self):
+        self.go('/cases')
+        labels = self.main.get_by_label('所属域', exact=False).locator('option').all_text_contents()
+        self.assertIn('订单系统 / 核心域', labels)
+        self.assertIn('支付系统 / 核心域', labels)
+
+    def test_last_run_error_and_retry(self):
+        self.last_failed = True
+        self.go('/cases')
+        expect(self.main.get_by_role('alert')).to_contain_text('最近执行加载失败')
+        expect(self.main.locator('tbody').get_by_text('未执行', exact=True)).to_have_count(0)
+        self.last_failed = False
+        self.main.get_by_role('button', name='重试最近执行').click()
+        expect(self.main.locator('tbody tr').first.get_by_text('执行中', exact=True)).to_be_attached()
+        expect(self.main.get_by_role('alert')).to_have_count(0)
+
+    def test_last_run_refreshes_on_status_not_just_total(self):
+        self.go('/cases')
+        expect(self.main.locator('tbody tr').first.get_by_text('执行中', exact=True)).to_be_attached()
+        before = self.last_requests
+        self.last_status = 'passed'
+        self.data['runs'][0]['status'] = 'passed'
+        self.data['runs'][0]['finishedAt'] = '2026-01-01T00:01:00Z'
+        # Total and active counts intentionally unchanged: the status itself must invalidate.
+        self.page.get_by_role('button', name='刷新工作区数据', exact=True).click()
+        expect(self.main.locator('tbody tr').first.get_by_text('通过', exact=True)).to_be_attached()
+        self.assertGreater(self.last_requests, before)
+
+    def test_cases_progressive_columns_and_actions(self):
+        self.go('/cases')
+        expect(self.main.get_by_role('columnheader', name='执行方式', exact=True)).not_to_be_visible()
+        self.main.get_by_role('button', name='显示更多列').click()
+        expect(self.main.get_by_role('columnheader', name='执行方式', exact=True)).to_be_visible()
+        row = self.main.locator('tbody tr').first
+        expect(row.get_by_role('button', name='编辑用例 订单查询成功')).not_to_be_visible()
+        expect(row.get_by_role('button', name='快速执行 订单查询成功')).to_be_visible()
+        row.locator('summary').get_by_text('更多操作', exact=True).click()
+        expect(row.get_by_role('button', name='编辑用例 订单查询成功')).to_be_visible()
+
+    def test_case_detail_back_history_and_secondary_actions(self):
+        self.go('/cases?system=s1&priority=P0')
+        self.main.get_by_role('link', name='订单查询成功', exact=True).click()
+        expect(self.main.get_by_role('link', name='执行用例', exact=True)).to_be_visible()
+        expect(self.main.get_by_role('button', name='编辑用例', exact=True)).not_to_be_visible()
+        self.main.locator('.page-header summary').click()
+        expect(self.main.get_by_role('button', name='编辑用例', exact=True)).to_be_visible()
+        self.main.get_by_role('button', name='返回上一页', exact=True).click()
+        expect(self.main.locator('tbody tr')).to_have_count(1)
+        self.assertEqual(parse_qs(urlparse(self.page.url).query), {'system': ['s1'], 'priority': ['P0']})
+
+    def test_duplicate_catalogue_actions_have_system_context(self):
+        self.go('/systems')
+        expect(self.main.get_by_role('button', name='编辑能力 订单系统 / 查询', exact=True)).to_have_count(1)
+        expect(self.main.get_by_role('button', name='编辑能力 支付系统 / 查询', exact=True)).to_have_count(1)
+        expect(self.main.get_by_role('button', name='编辑域 订单系统 / 核心域', exact=True)).to_have_count(1)
+        expect(self.main.get_by_role('button', name='删除 支付系统 / 核心域', exact=True)).to_have_count(1)
+
+    def test_scenarios_url_filters_recovery_and_history(self):
+        self.go('/scenarios?system=s2&priority=P0&q=回归')
+        expect(self.main.get_by_role('heading', name='没有匹配的场景')).to_be_visible()
+        self.main.get_by_role('button', name='清除筛选', exact=True).click()
+        self.main.get_by_label('所属系统', exact=False).select_option('s1')
+        self.main.get_by_label('优先级', exact=False).select_option('P0')
+        expect(self.main.locator('.panel-title a')).to_have_text(['订单回归'])
+        self.assertEqual(parse_qs(urlparse(self.page.url).query), {'system': ['s1'], 'priority': ['P0']})
+        self.main.get_by_role('link', name='订单回归', exact=True).click()
+        self.main.get_by_role('button', name='返回上一页', exact=True).click()
+        expect(self.main.get_by_label('所属系统', exact=False)).to_have_value('s1')
+        expect(self.main.get_by_label('优先级', exact=False)).to_have_value('P0')
+
+    def test_scenario_step_names_and_nonempty_advanced_details(self):
+        self.go('/scenarios')
+        card = self.main.locator('.panel').filter(has=self.page.get_by_role('link', name='订单回归', exact=True))
+        expect(card.get_by_text('1. 订单查询成功', exact=True)).to_be_visible()
+        expect(card.get_by_text('2. 订单不存在', exact=True)).to_be_visible()
+        self.main.get_by_role('link', name='订单回归', exact=True).click()
+        expect(self.main.locator('pre')).to_have_count(1)
+        expect(self.main.locator('pre')).not_to_be_visible()
+        self.main.locator('summary').get_by_text('高级配置', exact=True).click()
+        expect(self.main.locator('pre')).to_contain_text('orderId')
+        expect(self.main.locator('pre')).to_be_visible()
+
+    def test_system_search_and_selection_constrain_catalogues(self):
+        self.go('/systems')
+        self.main.get_by_label('搜索系统', exact=True).fill('订单')
+        expect(self.main.locator('#capability-directory tbody tr')).to_have_count(1)
+        expect(self.main.locator('#capability-directory tbody')).to_contain_text('订单系统')
+        self.main.get_by_label('搜索系统', exact=True).fill('')
+        self.main.get_by_label('筛选所属系统', exact=False).select_option('s2')
+        expect(self.main.locator('#capability-directory tbody tr')).to_have_count(1)
+        expect(self.main.locator('#capability-directory tbody')).to_contain_text('支付系统')
+        self.main.get_by_label('搜索系统', exact=True).fill('订单')
+        expect(self.main.locator('#capability-directory tbody tr')).to_have_count(1)
+        expect(self.main.locator('#capability-directory tbody')).to_contain_text('订单系统')
+        self.main.get_by_label('搜索系统', exact=True).fill('not-a-system')
+        expect(self.main.locator('#capability-directory tbody tr')).to_have_count(0)
+
+    def test_system_domain_labels_and_case_preset(self):
+        self.go('/systems')
+        labels = self.main.get_by_label('筛选所属域', exact=False).locator('option').all_text_contents()
+        self.assertIn('订单系统 / 核心域', labels)
+        self.assertIn('支付系统 / 核心域', labels)
+        self.main.locator('a.cell-title[href="/capabilities/m2"]').click()
+        self.main.get_by_role('button', name='新建分支用例', exact=True).click()
+        dialog = self.page.get_by_role('dialog')
+        expect(dialog.get_by_label('所属系统 *', exact=False)).to_have_value('s2')
+        expect(dialog.get_by_label('所属能力', exact=False)).to_have_value('m2')
+        dialog.get_by_role('button', name='取消', exact=True).click()
+        self.main.get_by_role('button', name='返回上一页', exact=True).click()
+        expect(self.main.get_by_role('heading', name='系统 · 域 · 能力', exact=True)).to_be_visible()
+
+    def test_impact_default_valid_focus_and_explicit_all(self):
+        self.go('/impact')
+        expect(self.main.get_by_label('聚焦能力', exact=False)).to_have_value('m1')
+        expect(self.main.locator('.relationship')).to_have_count(1)
+        self.main.get_by_label('聚焦能力', exact=False).select_option('all')
+        expect(self.main.locator('.relationship')).to_have_count(2)
+        self.page.reload()
+        expect(self.main.locator('.relationship')).to_have_count(2)
+        self.go('/impact?module=m2')
+        expect(self.main.get_by_label('聚焦能力', exact=False)).to_have_value('m2')
+        expect(self.main.locator('.relationship')).to_have_count(1)
+        self.go('/impact?module=deleted')
+        expect(self.main.get_by_label('聚焦能力', exact=False)).to_have_value('')
+        expect(self.main.get_by_role('heading', name='能力不存在', exact=True)).to_be_visible()
+        expect(self.main.locator('.relationship')).to_have_count(0)
+        expect(self.main.get_by_role('link', name='带这些用例发起回归', exact=True)).to_have_count(0)
+        self.main.get_by_role('link', name='显示全部能力', exact=True).click()
+        expect(self.main.locator('.relationship')).to_have_count(2)
+
+    def test_import_type_switch_preserves_logic_and_result(self):
+        self.go('/import')
+        expect(self.main.get_by_role('heading', name='导入测试资产', exact=True)).to_be_visible()
+        picker = self.main.get_by_label('资产类型', exact=False)
+        expect(self.main.locator('form:visible')).to_have_count(0)
+        picker.select_option('postman')
+        self.main.get_by_label('或粘贴 Collection JSON *', exact=True).fill(json.dumps({
+            'info': {'name': '隔离 Collection'}, 'item': [{'name': '查询', 'request': {'method': 'GET', 'url': 'https://never-request.invalid'}}]}))
+        self.main.get_by_label('目标系统 *', exact=False).select_option('s1')
+        self.main.get_by_role('button', name='确认映射并导入', exact=True).click()
+        expect(self.main.get_by_text('已从真实 Collection 导入 1 个用例。', exact=True)).to_be_visible()
+        picker.select_option('json')
+        form = self.main.locator('form:visible')
+        expect(form).to_have_count(1)
+        expect(self.main.get_by_label('或粘贴 Collection JSON *', exact=True)).not_to_be_visible()
+        form.get_by_label('导入目标系统', exact=False).select_option('s1')
+        form.get_by_label('用例 JSON 内容', exact=True).fill('[{"title":"夹具 JSON"}]')
+        form.get_by_role('button', name='导入用例', exact=True).click()
+        expect(form.get_by_text('已导入 1 条用例。', exact=True)).to_be_visible()
+        picker.select_option('csv')
+        expect(form.get_by_role('button', name='下载 CSV 模板')).to_be_visible()
+        form.get_by_label('导入目标系统', exact=False).select_option('s2')
+        form.get_by_label('用例 CSV 内容', exact=True).fill('标题,类型\n夹具 CSV,MANUAL')
+        form.get_by_role('button', name='导入用例', exact=True).click()
+        expect(form.get_by_text('已导入 1 条用例。', exact=True)).to_be_visible()
+        for kind in ('json', 'csv'):
+            picker.select_option(kind)
+            expect(form.get_by_text('已导入 1 条用例。', exact=True)).to_be_visible()
+            expect(form.get_by_role('button', name='导入用例', exact=True)).to_be_disabled()
+        self.assertEqual([p for p, _ in self.imports], ['/api/import/postman', '/api/import/cases', '/api/import/cases'])
+        self.assertEqual(self.imports[1][1], {'text': '[{"title":"夹具 JSON"}]', 'systemId': 's1'})
+        self.assertEqual(self.imports[2][1], {'text': '标题,类型\n夹具 CSV,MANUAL', 'systemId': 's2'})
+        self.page.reload()
+        expect(self.main.get_by_text('已从真实 Collection 导入 1 个用例。', exact=True)).to_be_visible()
+
+    def prepare_import(self, kind):
+        self.main.get_by_label('资产类型', exact=False).select_option(kind)
+        form = self.main.locator('form:visible')
+        expect(form).to_have_count(1)
+        if kind == 'postman':
+            collection = {'info': {'name': '内存 Collection'}, 'item': [{'name': '查询', 'request': {
+                'method': 'POST', 'url': 'https://never-request.invalid',
+                'body': {'mode': 'raw', 'raw': 'collection-body-secret'}}}]}
+            environment = {'name': '内存环境', 'values': [{'key': 'token', 'value': 'environment-secret'}]}
+            form.get_by_role('textbox', name='或粘贴 Collection JSON *', exact=True).fill(json.dumps(collection))
+            form.locator('summary').get_by_text('可选：导入 Postman Environment 变量', exact=True).click()
+            form.get_by_role('textbox', name='Environment JSON', exact=True).fill(json.dumps(environment))
+            form.get_by_label('目标系统 *', exact=False).select_option('s1')
+            form.get_by_label('目标能力（可选）', exact=False).select_option('m1')
+            return dict(collection=collection, environment=environment, systemId='s1', moduleId='m1')
+        text = '[{"title":"json-draft-secret"}]' if kind == 'json' else '标题,类型\ncsv-draft-secret,MANUAL'
+        system = 's1' if kind == 'json' else 's2'
+        form.get_by_label('导入目标系统', exact=False).select_option(system)
+        form.get_by_role('textbox', name=f'用例 {kind.upper()} 内容', exact=True).fill(text)
+        return dict(text=text, systemId=system)
+
+    def assert_import_locked(self):
+        expect(self.main.get_by_label('资产类型', exact=False)).to_be_disabled()
+        for control in self.main.locator('form:visible').locator('input, textarea, select, button').all():
+            expect(control).to_be_disabled()
+        example = self.main.get_by_role('button', name='载入商城示例', exact=True)
+        if example.count():
+            expect(example).to_be_disabled()
+
+    def test_import_drafts_survive_type_round_trips_only_in_memory(self):
+        self.go('/import')
+        drafts = {kind: self.prepare_import(kind) for kind in ('json', 'csv', 'postman')}
+        picker = self.main.get_by_label('资产类型', exact=False)
+        form = self.main.locator('form:visible')
+        for kind in ('json', 'csv', 'postman', 'csv', 'json'):
+            picker.select_option(kind)
+            expect(form).to_have_count(1)
+            if kind == 'postman':
+                expect(form.get_by_role('textbox', name='或粘贴 Collection JSON *', exact=True)).to_have_value(json.dumps(drafts[kind]['collection']))
+                expect(form.get_by_role('textbox', name='Environment JSON', exact=True)).to_have_value(json.dumps(drafts[kind]['environment']))
+                expect(form.get_by_label('目标系统 *', exact=False)).to_have_value('s1')
+                expect(form.get_by_label('目标能力（可选）', exact=False)).to_have_value('m1')
+            else:
+                expect(form.get_by_role('textbox', name=f'用例 {kind.upper()} 内容', exact=True)).to_have_value(drafts[kind]['text'])
+                expect(form.get_by_label('导入目标系统', exact=False)).to_have_value(drafts[kind]['systemId'])
+        storage = self.page.evaluate('() => JSON.stringify([Object.entries(sessionStorage), Object.entries(localStorage)])')
+        for secret in ('json-draft-secret', 'csv-draft-secret', 'collection-body-secret', 'environment-secret'):
+            self.assertNotIn(secret, storage)
+        self.page.reload()
+        for kind in ('json', 'csv', 'postman'):
+            picker.select_option(kind)
+            expect(form.locator('textarea').first).to_have_value('')
+            expect(form.locator('select').first).to_have_value('')
+        self.assertEqual(self.imports, [])
+
+    def test_import_submit_locks_type_and_all_editable_fields(self):
+        self.hold_imports = True
+        for kind in ('json', 'csv', 'postman'):
+            with self.subTest(kind=kind):
+                self.go('/import')
+                payload = self.prepare_import(kind)
+                form = self.main.locator('form:visible')
+                submit = form.locator('button[type="submit"]')
+                path = '/api/import/postman' if kind == 'postman' else '/api/import/cases'
+                with self.page.expect_request(lambda r: urlparse(r.url).path == path and r.method == 'POST'):
+                    submit.click()
+                expect(submit).to_have_attribute('aria-busy', 'true')
+                try:
+                    self.assert_import_locked()
+                    self.assertEqual(self.imports[-1], (path, payload))
+                    self.assertEqual(len(self.imports), ('json', 'csv', 'postman').index(kind) + 1)
+                finally:
+                    route, body = self.pending_imports.pop()
+                    route.fulfill(content_type='application/json', body=json.dumps(body))
+                expect(self.main.get_by_label('资产类型', exact=False)).to_be_enabled()
+                expect(form.locator('textarea').first).to_be_enabled()
+                message = '已从真实 Collection 导入 1 个用例。' if kind == 'postman' else '已导入 1 条用例。'
+                expect((self.main if kind == 'postman' else form).get_by_text(message, exact=True)).to_be_visible()
+
+    def test_import_file_read_locks_type_and_form_and_recovers(self):
+        for kind, label in (('json', 'JSON 文件'), ('csv', 'CSV 文件'),
+                            ('postman', 'Collection JSON 文件'), ('postman', 'Environment JSON 文件')):
+            with self.subTest(kind=kind, label=label):
+                self.go('/import')
+                self.prepare_import(kind)
+                form = self.main.locator('form:visible')
+                self.page.evaluate('''() => {
+                    const read = File.prototype.text;
+                    File.prototype.text = function () {
+                        return new Promise((resolve, reject) => {
+                            window.finishFileRead = error => error ? reject(new Error(error)) : read.call(this).then(resolve, reject);
+                        });
+                    };
+                }''')
+                file = form.get_by_label(label, exact=True)
+                file.set_input_files(dict(name='isolated.' + ('csv' if kind == 'csv' else 'json'),
+                                          mimeType='text/plain', buffer=b'file-draft-secret'))
+                try:
+                    self.assert_import_locked()
+                finally:
+                    self.page.evaluate('() => { window.finishFileRead(); }')
+                expect(self.main.get_by_label('资产类型', exact=False)).to_be_enabled()
+                target = ('Environment JSON' if label.startswith('Environment') else '或粘贴 Collection JSON *') if kind == 'postman' else f'用例 {kind.upper()} 内容'
+                expect(form.get_by_role('textbox', name=target, exact=True)).to_have_value('file-draft-secret')
+                self.main.get_by_label('资产类型', exact=False).select_option('csv' if kind != 'csv' else 'json')
+                self.main.get_by_label('资产类型', exact=False).select_option(kind)
+                expect(form.get_by_role('textbox', name=target, exact=True)).to_have_value('file-draft-secret')
+                self.assertEqual(file.evaluate('(el) => el.files[0]?.name'), 'isolated.' + ('csv' if kind == 'csv' else 'json'))
+                file.set_input_files(dict(name='failed.json', mimeType='application/json', buffer=b'{}'))
+                try:
+                    self.assert_import_locked()
+                finally:
+                    self.page.evaluate('() => { window.finishFileRead("夹具文件读取失败"); }')
+                expect(self.main.get_by_label('资产类型', exact=False)).to_be_enabled()
+                expect(self.main.get_by_role('alert').filter(has_text='夹具文件读取失败')).to_be_visible()
+                self.main.get_by_label('资产类型', exact=False).select_option('csv' if kind != 'csv' else 'json')
+                self.main.get_by_label('资产类型', exact=False).select_option(kind)
+                expect(self.main.get_by_role('alert').filter(has_text='夹具文件读取失败')).to_be_visible()
+                expect(form.get_by_role('textbox', name=target, exact=True)).to_be_enabled()
+        self.assertEqual(self.imports, [])
+
+    def test_import_failed_submit_unlocks_and_preserves_feedback(self):
+        self.hold_imports = True
+        for kind in ('json', 'csv', 'postman'):
+            with self.subTest(kind=kind):
+                self.go('/import')
+                self.prepare_import(kind)
+                form = self.main.locator('form:visible')
+                with self.page.expect_request(lambda r: '/api/import/' in r.url and r.method == 'POST'):
+                    form.locator('button[type="submit"]').click()
+                try:
+                    self.assert_import_locked()
+                finally:
+                    route, _ = self.pending_imports.pop()
+                    route.fulfill(status=422, content_type='application/json', body=json.dumps({'detail': '夹具导入失败'}))
+                picker = self.main.get_by_label('资产类型', exact=False)
+                expect(picker).to_be_enabled()
+                expect(form.locator('button[type="submit"]')).to_be_enabled()
+                expect(self.main.get_by_role('alert').filter(has_text='夹具导入失败')).to_be_visible()
+                picker.select_option('csv' if kind != 'csv' else 'json')
+                picker.select_option(kind)
+                expect(self.main.get_by_role('alert').filter(has_text='夹具导入失败')).to_be_visible()
+
+    def test_import_result_persists_only_summary_and_keeps_navigation(self):
+        self.import_result.update(cases=[dict(request=dict(body='response-body-secret', headers={'Authorization': 'header-secret'}))],
+                                  warnings=['warning-secret'], collection={'raw': 'response-collection-secret'},
+                                  environment={'raw': 'response-environment-secret'})
+        self.go('/import')
+        self.prepare_import('postman')
+        self.main.get_by_role('button', name='确认映射并导入', exact=True).click()
+        expect(self.main.get_by_text('已从真实 Collection 导入 1 个用例。', exact=True)).to_be_visible()
+        expect(self.main.get_by_text('warning-secret', exact=True)).to_be_visible()
+        stored = self.page.evaluate('() => sessionStorage.getItem("radar-last-import")')
+        self.assertEqual(json.loads(stored), dict(collectionId='collection', count=1, scenarioId='sc1'))
+        storage = self.page.evaluate('() => JSON.stringify([Object.entries(sessionStorage), Object.entries(localStorage)])')
+        for secret in ('response-body-secret', 'header-secret', 'warning-secret', 'response-collection-secret',
+                       'response-environment-secret', 'collection-body-secret', 'environment-secret'):
+            self.assertNotIn(secret, storage)
+        self.main.get_by_role('link', name='查看用例库', exact=True).click()
+        expect(self.main.get_by_role('heading', name='测试用例', exact=True)).to_be_visible()
+        self.page.go_back()
+        expect(self.main.get_by_role('link', name='查看生成的场景', exact=True)).to_have_attribute('href', '/scenarios/sc1')
+        expect(self.main.get_by_text('warning-secret', exact=True)).not_to_be_visible()
+        self.page.reload()
+        expect(self.main.get_by_text('已从真实 Collection 导入 1 个用例。', exact=True)).to_be_visible()
+        expect(self.main.get_by_role('link', name='配置执行环境', exact=True)).to_have_attribute('href', '/environments')
+
+    def test_import_legacy_result_is_projected_before_display_and_rewrite(self):
+        legacy = dict(collectionId='legacy', count=2, scenarioId='sc2',
+                      cases=[{'request': {'body': 'legacy-body-secret'}}], warnings=['legacy-warning-secret'],
+                      environment={'token': 'legacy-env-secret'}, request={'body': 'legacy-request-secret'})
+        self.context.add_init_script('sessionStorage.setItem("radar-last-import", ' + json.dumps(json.dumps(legacy)) + ');')
+        self.go('/import')
+        expect(self.main.get_by_text('已从真实 Collection 导入 2 个用例。', exact=True)).to_be_visible()
+        expect(self.main.get_by_text('legacy-warning-secret', exact=True)).not_to_be_visible()
+        stored = json.loads(self.page.evaluate('() => sessionStorage.getItem("radar-last-import")'))
+        self.assertEqual(stored, dict(collectionId='legacy', count=2, scenarioId='sc2'))
+        expect(self.main.get_by_role('link', name='查看生成的场景', exact=True)).to_have_attribute('href', '/scenarios/sc2')
+        self.main.get_by_role('button', name='收起', exact=True).click()
+        self.assertIsNone(self.page.evaluate('() => sessionStorage.getItem("radar-last-import")'))
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

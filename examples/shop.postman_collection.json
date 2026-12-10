@@ -1,0 +1,11 @@
+{
+  "info": {"name":"交易主链路 · 真实执行示例","schema":"https://schema.getpostman.com/json/collection/v2.1.0/collection.json","description":"先运行 .venv/bin/python scripts/demo_target.py，并将环境 baseUrl 设为 http://127.0.0.1:8766。所有请求均访问独立本地示例服务，不是平台模拟执行。"},
+  "variable":[{"key":"baseUrl","value":"http://127.0.0.1:8766"}],
+  "auth":{"type":"bearer","bearer":[{"key":"token","value":"{{token}}","type":"string"}]},
+  "item":[
+    {"name":"1. 登录获取令牌","request":{"method":"POST","url":"{{baseUrl}}/login","auth":{"type":"noauth"},"header":[{"key":"Content-Type","value":"application/json"}],"body":{"mode":"raw","raw":"{\"username\":\"demo\"}"}},"event":[{"listen":"test","script":{"exec":["pm.test('登录成功', function () { pm.response.to.have.status(200); });","pm.environment.set('token', pm.response.json().token);"]}}]},
+    {"name":"2. 创建订单","request":{"method":"POST","url":"{{baseUrl}}/orders","header":[{"key":"Content-Type","value":"application/json"}],"body":{"mode":"raw","raw":"{\"total\":99}"}},"event":[{"listen":"test","script":{"exec":["pm.test('订单创建成功', function () { pm.response.to.have.status(201); });","pm.environment.set('orderId', pm.response.json().id);"]}}]},
+    {"name":"3. 支付订单","request":{"method":"POST","url":"{{baseUrl}}/orders/{{orderId}}/pay"},"event":[{"listen":"test","script":{"exec":["pm.test('支付成功', function () { pm.response.to.have.status(200); pm.expect(pm.response.json().status).to.eql('paid'); });"]}}]},
+    {"name":"4. 核对订单状态","request":{"method":"GET","url":"{{baseUrl}}/orders/{{orderId}}"},"event":[{"listen":"test","script":{"exec":["pm.test('订单状态与金额一致', function () { pm.response.to.have.status(200); const order = pm.response.json(); pm.expect(order.status).to.eql('paid'); pm.expect(order.total).to.eql(99); });"]}}]}
+  ]
+}

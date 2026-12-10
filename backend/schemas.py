@@ -1,0 +1,269 @@
+"""Validated API input contracts. Secrets are serialized only by private storage code."""
+import re
+from typing import Annotated, Any, Dict, List, Literal, Optional
+from urllib.parse import urlsplit
+
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, field_validator, model_validator
+
+Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+Identifier = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+OptionalIdentifier = Annotated[Optional[Identifier], BeforeValidator(lambda value: None if isinstance(value, str) and not value.strip() else value)]
+Priority = Literal['P0', 'P1', 'P2']
+
+
+class Input(BaseModel):
+    model_config = ConfigDict(extra='forbid', allow_inf_nan=False)
+
+
+class Entity(Input):
+    id: OptionalIdentifier = None
+    createdAt: Optional[str] = None
+    updatedAt: Optional[str] = None
+
+
+class SystemInput(Entity):
+    name: Text
+    code: Text
+    owner: str = ''
+    description: str = ''
+    dependencies: List[Identifier] = Field(default_factory=list)
+
+
+class DomainInput(Entity):
+    name: Text
+    systemId: Identifier
+    description: str = ''
+
+
+class ModuleInput(Entity):
+    name: Text
+    systemId: Identifier
+    domainId: OptionalIdentifier = None
+    paths: List[str] = Field(default_factory=list)
+    dependencies: List[Identifier] = Field(default_factory=list)
+
+    @field_validator('paths')
+    @classmethod
+    def code_paths_not_urls(cls, value):
+        for path in value:
+            if '://' in path or path.strip().lower().startswith(('http:', 'https:')):
+                raise ValueError('代码路径不能是 URL：请填代码文件路径或前缀（如 services/orders/create.py 或 src/orders/），变更分析按代码路径匹配，URL 无法命中。')
+        return value
+
+
+class EnvironmentInput(Entity):
+    name: Text
+    systemId: OptionalIdentifier = None
+    baseUrl: str = ''
+    variables: Dict[str, str] = Field(default_factory=dict)
+    secrets: Optional[Dict[str, str]] = None
+    deleteSecretKeys: List[str] = Field(default_factory=list)
+    secretKeys: List[str] = Field(default_factory=list, exclude=True)
+
+    @field_validator('secrets')
+    @classmethod
+    def no_reserved_secret_keys(cls, value):
+        if value is not None and 'baseUrl' in value:
+            raise ValueError('baseUrl is reserved and cannot be an environment secret')
+        return value
+
+    @field_validator('baseUrl')
+    @classmethod
+    def valid_base_url(cls, value):
+        if value:
+            parsed = urlsplit(value)
+            if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password:
+                raise ValueError('baseUrl must be an HTTP(S) URL without credentials')
+        return value
+
+
+class RequestInput(Input):
+    method: str = 'GET'
+    url: str = ''
+    headers: Dict[str, str] = Field(default_factory=dict)
+    body: str = ''
+    timeout: float = Field(default=30, gt=0, le=120)
+
+    @field_validator('method')
+    @classmethod
+    def valid_method(cls, value):
+        value = value.upper()
+        if not value or not value.isascii() or not value.isalpha():
+            raise ValueError('method must be an HTTP method')
+        return value
+
+
+class AssertionInput(Input):
+    type: Literal['status', 'json', 'contains']
+    path: Optional[str] = None
+    expected: Any = None
+
+
+class ExtractInput(Input):
+    name: Text
+    path: str
+
+
+SECRET_REFERENCE = re.compile(r'{{\s*[^{}\s][^{}]*?\s*}}')
+
+
+def sensitive_browser_step(value):
+    return value.get('action') == 'fill' and (value.get('sensitive') is True
+            or bool(re.search(r'password|passwd', value.get('selector') or '', re.I)))
+
+
+class BrowserStepInput(Input):
+    action: Literal['goto', 'click', 'fill', 'expect_text', 'expect_url']
+    selector: Optional[str] = None
+    value: Optional[str] = None
+    sensitive: bool = False
+
+    @model_validator(mode='after')
+    def required_fields(self):
+        if self.action in ('click', 'fill') and not self.selector:
+            raise ValueError('selector required for click/fill')
+        if self.action in ('goto', 'fill', 'expect_text', 'expect_url') and self.value is None:
+            raise ValueError('value required for this browser action')
+        # The mask is a retain instruction only; the API verifies its original
+        # value under the mutation lock and rejects it on creates/new fields.
+        if (sensitive_browser_step(self.model_dump()) and self.value != '[REDACTED]'
+                and not SECRET_REFERENCE.fullmatch(self.value or '')):
+            raise ValueError('Sensitive browser fills require a {{secret}} reference')
+        return self
+
+
+class CaseInput(Entity):
+    title: Text
+    systemId: Identifier
+    moduleId: OptionalIdentifier = None
+    type: Literal['API', 'UI', 'UNIT', 'E2E', 'MANUAL'] = 'API'
+    priority: Priority = 'P1'
+    tags: List[str] = Field(default_factory=list)
+    steps: str = ''
+    expected: str = ''
+    automation: Literal['http', 'postman', 'browser', 'manual'] = 'manual'
+    request: RequestInput = Field(default_factory=RequestInput)
+    assertions: List[AssertionInput] = Field(default_factory=list)
+    extract: List[ExtractInput] = Field(default_factory=list)
+    browserSteps: List[BrowserStepInput] = Field(default_factory=list)
+    collectionId: OptionalIdentifier = None
+    itemId: OptionalIdentifier = None
+
+    @model_validator(mode='after')
+    def supported_executor(self):
+        if self.type in ('UNIT', 'MANUAL') and self.automation != 'manual':
+            raise ValueError('UNIT / MANUAL 尚不支持自动执行，请选择手动验证。')
+        return self
+
+
+class ScenarioStepInput(Input):
+    caseId: Identifier
+    variables: Dict[str, str] = Field(default_factory=dict)
+    extract: List[ExtractInput] = Field(default_factory=list)
+
+
+class ScenarioInput(Entity):
+    name: Text
+    description: str = ''
+    systemId: OptionalIdentifier = None
+    priority: Priority = 'P1'
+    steps: List[ScenarioStepInput] = Field(default_factory=list, max_length=200)
+
+
+class ChangeInput(Entity):
+    title: Text
+    description: str = ''
+    diff: str = ''
+    modules: List[Identifier] = Field(default_factory=list)
+    prUrl: Optional[str] = None
+
+
+class AISettingsInput(Input):
+    enabled: bool = False
+    baseUrl: str = ''
+    model: str = ''
+    apiKey: Optional[str] = None
+    hasKey: Optional[bool] = Field(default=None, exclude=True)
+
+    @field_validator('baseUrl')
+    @classmethod
+    def valid_url(cls, value):
+        if value:
+            parsed = urlsplit(value)
+            if (parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username
+                    or parsed.password or parsed.query or parsed.fragment):
+                raise ValueError('AI baseUrl must be an HTTP(S) URL without credentials, query or fragment')
+        return value.rstrip('/')
+
+
+class SettingsInput(Input):
+    ai: AISettingsInput
+
+
+class AnalyzeInput(Input):
+    changeId: Identifier
+
+
+class PruneInput(Input):
+    olderThanDays: int = Field(ge=1, le=3650, strict=True)
+
+
+class RunInput(Input):
+    name: Text
+    changeId: OptionalIdentifier = None
+    environmentId: Identifier
+    caseIds: List[Identifier] = Field(default_factory=list, max_length=1000)
+    scenarioIds: List[Identifier] = Field(default_factory=list, max_length=200)
+    parallel: int = Field(default=1, ge=1, le=8, strict=True)
+    retries: int = Field(default=0, ge=0, le=2, strict=True)
+    failFast: bool = False
+
+
+class CaseImportInput(Input):
+    text: str = Field(min_length=1, max_length=2_000_000)
+    systemId: Identifier
+
+
+class PostmanImportInput(Input):
+    collection: Dict[str, Any]
+    environment: Optional[Dict[str, Any]] = None
+    systemId: Identifier
+    moduleId: OptionalIdentifier = None
+
+
+class OpenApiImportInput(Input):
+    text: Optional[Annotated[str, StringConstraints(max_length=10_000_000)]] = None
+    url: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]] = None
+    systemId: OptionalIdentifier = None
+    keys: Optional[List[Annotated[str, StringConstraints(max_length=500)]]] = Field(default=None, max_length=500)
+
+    @model_validator(mode='after')
+    def exactly_one_source(self):
+        if bool(self.text and self.text.strip()) == bool(self.url and self.url.strip()):
+            raise ValueError('请提供文档内容（text）或文档 URL 之一，且只能提供一个。')
+        return self
+
+
+class Recommendation(Input):
+    caseId: Identifier
+    score: float = Field(ge=0, le=100)
+    reason: Text
+
+
+class FileMatch(Input):
+    path: Annotated[str, StringConstraints(max_length=500)]
+    moduleIds: List[Identifier] = Field(default_factory=list, max_length=1000)
+
+
+class AnalysisResult(Input):
+    provider: Literal['rules', 'llm'] = 'llm'
+    recommendations: List[Recommendation] = Field(max_length=1000)
+    scenarioIds: List[Identifier] = Field(max_length=200)
+    impactedModuleIds: List[Identifier] = Field(max_length=1000)
+    risks: List[str] = Field(max_length=100)
+    summary: Annotated[str, StringConstraints(min_length=1, max_length=5000)]
+    fileMatches: List[FileMatch] = Field(default_factory=list, max_length=500)
+
+
+ENTITY_SCHEMAS = {'systems': SystemInput, 'domains': DomainInput, 'modules': ModuleInput, 'environments': EnvironmentInput,
+                  'cases': CaseInput, 'scenarios': ScenarioInput, 'changes': ChangeInput}

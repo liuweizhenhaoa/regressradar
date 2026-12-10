@@ -1,0 +1,486 @@
+"""Real regression execution. Postman collections must be authorized and trusted.
+
+Newman's script sandbox is not a security boundary for malicious collections.
+"""
+
+import asyncio
+import contextlib
+from datetime import datetime, timezone
+import json
+import math
+import os
+from pathlib import Path
+import random
+import re
+import shutil
+import string
+import tempfile
+import time
+from typing import Optional
+from urllib.parse import urljoin, urlparse
+import uuid
+
+MAX_BODY = 65536
+MAX_LOGS = 100
+MAX_LOG_LENGTH = 2048
+MAX_TIMEOUT = 60.0
+_PLACEHOLDER = re.compile(r'{{\s*([^{}]+?)\s*}}')
+
+
+class Blocked(Exception):
+    pass
+
+
+class ExecutionCancelled(Exception):
+    pass
+
+
+def _log(result, message):
+    if len(result['logs']) < MAX_LOGS:
+        result['logs'].append(str(message)[:MAX_LOG_LENGTH])
+
+
+def _scope(environment, variables):
+    if 'baseUrl' in (environment.get('secrets') or {}):
+        raise Blocked('baseUrl is reserved and cannot be an environment secret')
+    scope = dict(environment.get('variables') or {})
+    if environment.get('baseUrl'):
+        scope['baseUrl'] = environment['baseUrl']
+    scope.update(environment.get('secrets') or {})
+    scope.update(variables or {})
+    return scope
+
+
+_DYNAMIC_HELP = ('支持 {{$timestamp}}（当前 Unix 秒）、{{$isoTimestamp}}（当前 UTC 时间）、'
+                 '{{$uuid}}（随机 UUID）、{{$randomString}} 或 {{$randomString(16)}}（随机字母数字，默认 8 位，长度 1 到 128）')
+
+
+def _dynamic(name, scope):
+    if name == '$timestamp':
+        value = str(int(time.time()))
+    elif name == '$isoTimestamp':
+        value = datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+    elif name == '$uuid':
+        value = str(uuid.uuid4())
+    else:
+        match = re.fullmatch(r'\$randomString(?:\((\d+)\))?', name)
+        if not match:
+            raise ValueError('不支持的动态变量「%s」。%s' % (name, _DYNAMIC_HELP))
+        length = int(match.group(1)) if match.group(1) else 8
+        if not 1 <= length <= 128:
+            raise ValueError('{{$randomString(n)}} 的长度必须在 1 到 128 之间')
+        value = ''.join(random.choices(string.ascii_letters + string.digits, k=length))
+    # Cache in the per-request scope so one placeholder keeps one value across url/headers/body/assertions.
+    scope[name] = value
+    return value
+
+
+def _resolve(value, scope, depth=0):
+    if depth > 20:
+        raise ValueError('变量引用循环或嵌套过深')
+    if isinstance(value, dict):
+        return {key: _resolve(item, scope, depth) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_resolve(item, scope, depth) for item in value]
+    if not isinstance(value, str):
+        return value
+
+    def lookup(match):
+        name = match.group(1).strip()
+        if name not in scope:
+            if name.startswith('$'):
+                return _dynamic(name, scope)
+            raise ValueError('Missing variable: ' + name)
+        return _resolve(scope[name], scope, depth + 1)
+
+    match = _PLACEHOLDER.fullmatch(value)
+    if match:
+        return lookup(match)
+    return _PLACEHOLDER.sub(lambda item: str(lookup(item)), value)
+
+
+def _url(value, scope):
+    value = str(value)
+    if value.startswith('/') and scope.get('baseUrl'):
+        value = urljoin(str(_resolve(scope['baseUrl'], scope)).rstrip('/') + '/', value)
+    parsed = urlparse(value)
+    if parsed.scheme not in ('http', 'https') or not parsed.hostname:
+        raise ValueError('请求 URL 必须是完整的 http(s) 地址，或以 / 开头并配置环境基础 URL')
+    if _PLACEHOLDER.search(value):
+        raise ValueError('URL 中仍有未解析的 {{变量}} 引用')
+    return value
+
+
+def _json_path(data, path):
+    """Support $.object.key, array[0], quoted bracket keys, and JSON pointers."""
+    if not path or path == '$':
+        return data
+    path = str(path)
+    if path.startswith('/'):
+        parts = [part.replace('~1', '/').replace('~0', '~') for part in path[1:].split('/')]
+    else:
+        path = path[1:] if path.startswith('$') else path
+        parts = []
+        token = re.compile(r'(?:\.?([^.[\]]+)|\[(\d+|"[^"]*"|\'[^\']*\')\])')
+        position = 0
+        while position < len(path):
+            match = token.match(path, position)
+            if not match:
+                raise ValueError('不支持的 JSON 路径：' + path)
+            part = match.group(1) if match.group(1) is not None else match.group(2)
+            if part.startswith(('"', "'")):
+                part = part[1:-1]
+            parts.append(part)
+            position = match.end()
+    for part in parts:
+        data = data[int(part)] if isinstance(data, list) else data[part]
+    return data
+
+
+def _assert_response(result, assertions, scope, default=True):
+    response = result.get('response')
+    if not response:
+        raise ValueError('未收到 HTTP 响应')
+    if not assertions and default and not result['assertions']:
+        _log(result, 'No assertions configured; default assertion verifies HTTP 2xx.')
+        passed = 200 <= response['status'] < 300
+        assertion = {'name': '默认断言：HTTP 状态码为 2xx', 'passed': passed}
+        if not passed:
+            assertion['error'] = 'HTTP 状态码为 %s，期望 2xx' % response['status']
+        result['assertions'].append(assertion)
+    for assertion in assertions or []:
+        kind = assertion.get('type', '')
+        name = kind + (': ' + str(assertion['path']) if assertion.get('path') else '')
+        entry = {'name': name, 'passed': False}
+        try:
+            expected = _resolve(assertion.get('expected'), scope)
+            if kind == 'status':
+                actual = response['status']
+                passed = actual == int(expected)
+            elif kind == 'contains':
+                actual = response['body']
+                passed = str(expected) in actual
+            elif kind == 'json':
+                actual = _json_path(json.loads(response['body']), assertion.get('path', '$'))
+                passed = actual == expected
+            else:
+                raise ValueError('不支持的断言类型：' + str(kind))
+            entry['passed'] = passed
+            if not passed:
+                entry['error'] = ('期望 %r，实际 %r' % (expected, actual))[:MAX_LOG_LENGTH]
+        except Exception as exc:
+            entry['error'] = str(exc)[:MAX_LOG_LENGTH]
+        result['assertions'].append(entry)
+    if any(not entry['passed'] for entry in result['assertions']):
+        result['status'] = 'failed'
+
+
+def _extract(result, extracts):
+    if not extracts:
+        return
+    try:
+        data = json.loads(result['response']['body'])
+        for item in extracts:
+            if not item.get('name'):
+                raise ValueError('提取变量名不能为空')
+            result['variables'][item['name']] = _json_path(data, item.get('path', '$'))
+    except Exception as exc:
+        raise ValueError('响应变量提取失败：' + str(exc)) from exc
+
+
+async def _http(case, environment, variables, result, timeout):
+    try:
+        import httpx
+    except ImportError as exc:
+        raise Blocked('HTTP 执行器缺少 httpx 依赖') from exc
+    scope = _scope(environment, variables)
+    request = _resolve(case['request'], scope)
+    url = _url(request['url'], scope)
+    headers = {str(key): str(value) for key, value in (request.get('headers') or {}).items()}
+    body = request.get('body')
+    if body is not None and not isinstance(body, (str, bytes)):
+        body = json.dumps(body)
+    method = str(request.get('method') or 'GET').upper()
+    shown = body.decode('utf-8', errors='replace') if isinstance(body, bytes) else body
+    result['request'] = {'method': method, 'url': url, 'headers': headers,
+                         'body': shown[:MAX_BODY] if shown is not None else None}
+    async with httpx.AsyncClient(timeout=timeout, trust_env=False, follow_redirects=False) as client:
+        async with client.stream(method, url, headers=headers, content=body) as response:
+            chunks = bytearray()
+            async for chunk in response.aiter_bytes():
+                chunks.extend(chunk[:MAX_BODY + 1 - len(chunks)])
+                if len(chunks) > MAX_BODY:
+                    _log(result, 'Response body truncated at %s bytes.' % MAX_BODY)
+                    break
+            result['response'] = {'status': response.status_code, 'headers': dict(response.headers),
+                                  'body': bytes(chunks[:MAX_BODY]).decode(response.encoding or 'utf-8', errors='replace')}
+    _assert_response(result, case.get('assertions'), scope)
+    _extract(result, case.get('extract'))
+
+
+async def _terminate(process):
+    if process.returncode is None:
+        with contextlib.suppress(ProcessLookupError):
+            process.terminate()
+        try:
+            await asyncio.wait_for(process.wait(), .5)
+        except asyncio.TimeoutError:
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
+            await process.wait()
+    else:
+        await process.wait()
+
+
+async def _bounded_read(stream, limit):
+    data = bytearray()
+    while True:
+        chunk = await stream.read(16384)
+        if not chunk:
+            return bytes(data)
+        data.extend(chunk[:limit + 1 - len(data)])
+        if len(data) > limit:
+            raise ValueError('Newman 桥接输出超出大小限制')
+
+
+async def _postman(case, environment, variables, collection, result, timeout, variable_overrides=None):
+    # Validate historical snapshots before Newman can start or send a request.
+    scope = _scope(environment, variables)
+    node = shutil.which('node')
+    if not node:
+        raise Blocked('Postman 执行需要 Node.js 与 Newman')
+    bridge = Path(__file__).with_name('newman_runner.cjs')
+    if not bridge.exists():
+        raise Blocked('Newman 桥接脚本未安装')
+    payload = json.dumps({'collection': collection, 'environment': environment,
+                          'variables': variables or {}, 'explicitOverrides': variable_overrides or {},
+                          'itemId': case['itemId'],
+                          'timeoutMs': max(1, int(timeout * 1000)),
+                          'hasAssertions': bool(case.get('assertions'))}).encode()
+    with tempfile.TemporaryDirectory(prefix='regression-newman-') as cwd:
+        # Do not inherit API credentials, NODE_OPTIONS, proxies, or other backend state.
+        env = {'PATH': os.path.dirname(node) + os.pathsep + os.defpath,
+               'HOME': cwd, 'TMPDIR': cwd, 'LANG': 'en_US.UTF-8'}
+        process = await asyncio.create_subprocess_exec(node, str(bridge), cwd=cwd, env=env,
+                                                       stdin=asyncio.subprocess.PIPE,
+                                                       stdout=asyncio.subprocess.PIPE,
+                                                       stderr=asyncio.subprocess.PIPE)
+        readers = []
+        try:
+            readers = [asyncio.create_task(_bounded_read(process.stdout, 2 * 1024 * 1024)),
+                       asyncio.create_task(_bounded_read(process.stderr, 65536))]
+            process.stdin.write(payload)
+            await process.stdin.drain()
+            process.stdin.close()
+            stdout, stderr = await asyncio.gather(*readers)
+            await process.wait()
+            try:
+                exported = json.loads(stdout)
+            except (ValueError, UnicodeDecodeError) as exc:
+                raise ValueError('Newman 桥接输出无效：' + stderr.decode(errors='replace')[:1000]) from exc
+            if not isinstance(exported, dict) or exported.get('status') not in ('passed', 'failed', 'error', 'blocked'):
+                raise ValueError('Newman 返回结果无效')
+            result.update({key: exported[key] for key in ('status', 'assertions', 'variables', 'request', 'response', 'error') if key in exported})
+            for line in exported.get('logs', []):
+                _log(result, line)
+            if process.returncode and result['status'] == 'passed':
+                raise ValueError('Newman 桥接进程异常退出（code %s）' % process.returncode)
+            if result['status'] in ('passed', 'failed'):
+                _assert_response(result, case.get('assertions'), scope)
+                _extract(result, case.get('extract'))
+                # Python extractions are new overrides, even if equal to a Newman
+                # export. Exclude them from the carry-over equality baseline so
+                # the next execution applies them to the environment exactly once.
+                for key, state in result['variables'].items():
+                    if (key.startswith('__regression_newman_scope__') and isinstance(state, dict)
+                            and state.get('format') == 'regression-newman-scopes/v1'
+                            and isinstance(state.get('collections'), dict)
+                            and all(isinstance(values, list) for values in state['collections'].values())
+                            and isinstance(state.get('environment'), list)
+                            and isinstance(state.get('exported'), dict)):
+                        for item in case.get('extract') or []:
+                            state['exported'].pop(item['name'], None)
+                        break
+        finally:
+            await _terminate(process)
+            for reader in readers:
+                if not reader.done():
+                    reader.cancel()
+            if readers:
+                await asyncio.gather(*readers, return_exceptions=True)
+
+
+async def _browser_action(operation, browser):
+    # Cancelling a Playwright protocol await directly can leave its internal
+    # response future unobserved. Close the target, then drain the live action.
+    task = asyncio.create_task(operation)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(browser.close(), 1)
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(asyncio.shield(task), .5)
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        raise
+
+
+async def _browser(case, environment, variables, result, timeout):
+    try:
+        from playwright.async_api import async_playwright, expect
+    except ImportError as exc:
+        raise Blocked('浏览器执行需要 Python Playwright') from exc
+    scope = _scope(environment, variables)
+    steps = _resolve(case['browserSteps'], scope)
+    allowed = {'goto', 'click', 'fill', 'expect_text', 'expect_url'}
+    # click/fill/expect_text act on the first match: list-style selectors (".row summary") are normal in UI cases.
+    for step in steps:
+        action = step.get('action')
+        if action not in allowed:
+            raise ValueError('不支持的浏览器动作：' + str(action))
+        if action in ('click', 'fill', 'expect_text') and not step.get('selector'):
+            raise ValueError('浏览器动作缺少选择器：' + action)
+        if action == 'goto':
+            step['value'] = _url(step.get('value', ''), scope)
+    result['browserSteps'] = steps
+    started = time.monotonic()
+    async with async_playwright() as playwright:
+        executable = Path(playwright.chromium.executable_path)
+        options = {'headless': True}
+        if not executable.exists():
+            candidates = [Path('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'),
+                          Path.home() / 'Applications/Google Chrome.app/Contents/MacOS/Google Chrome']
+            chrome = next((path for path in candidates if path.exists()), None)
+            if not chrome:
+                raise Blocked('未找到 Chromium 或 Chrome，请先安装浏览器')
+            options['executable_path'] = str(chrome)
+        browser = await playwright.chromium.launch(**options)
+        try:
+            context = await browser.new_context()
+            page = await context.new_page()
+            page.on('console', lambda message: _log(result, 'browser: ' + message.text))
+            latest_response = None
+            captured_response = None
+
+            def track_response(response):
+                nonlocal latest_response
+                if response.request.is_navigation_request() and response.frame == page.main_frame:
+                    latest_response = response
+
+            async def capture_response():
+                nonlocal captured_response
+                # Read in the controlled execution, not in detached event callbacks.
+                while latest_response is not None and latest_response is not captured_response:
+                    response = latest_response
+                    body = await _browser_action(response.body(), browser)
+                    if len(body) > MAX_BODY:
+                        _log(result, 'Response body truncated at %s bytes.' % MAX_BODY)
+                    result['response'] = {'status': response.status,
+                                          'body': body[:MAX_BODY].decode('utf-8', errors='replace')}
+                    captured_response = response
+
+            page.on('response', track_response)
+            for step in steps:
+                action = step['action']
+                remaining_ms = max(1, (timeout - (time.monotonic() - started)) * 1000 - 150)
+                _log(result, 'Browser action: ' + action)
+                if action == 'goto':
+                    await _browser_action(page.goto(step['value'], timeout=remaining_ms,
+                                                    wait_until='domcontentloaded'), browser)
+                    await capture_response()
+                elif action == 'click':
+                    await _browser_action(page.locator(step['selector']).first.click(timeout=remaining_ms), browser)
+                elif action == 'fill':
+                    await _browser_action(page.locator(step['selector']).first.fill(str(step.get('value', '')),
+                                                                            timeout=remaining_ms), browser)
+                else:
+                    entry = {'name': action + ': ' + str(step.get('selector', step.get('value', ''))), 'passed': False}
+                    result['assertions'].append(entry)
+                    try:
+                        if action == 'expect_text':
+                            await _browser_action(expect(page.locator(step['selector']).first).to_contain_text(
+                                str(step.get('value', '')), timeout=remaining_ms), browser)
+                        else:
+                            await _browser_action(expect(page).to_have_url(str(step.get('value', '')),
+                                                                         timeout=remaining_ms), browser)
+                        entry['passed'] = True
+                    except AssertionError as exc:
+                        entry['error'] = str(exc)[:MAX_LOG_LENGTH]
+                        result['status'] = 'failed'
+                        break
+            await capture_response()
+            if case.get('assertions') or not result['assertions']:
+                _assert_response(result, case.get('assertions'), scope)
+            _extract(result, case.get('extract'))
+        finally:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(browser.close(), 1)
+
+
+async def _controlled(operation, timeout, cancel_event):
+    task = asyncio.create_task(operation)
+    cancellation = asyncio.create_task(cancel_event.wait()) if cancel_event is not None else None
+    try:
+        waiters = [task] + ([cancellation] if cancellation else [])
+        done, _ = await asyncio.wait(waiters, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+        if cancellation and cancellation in done:
+            raise ExecutionCancelled('执行已取消')
+        if task not in done:
+            raise asyncio.TimeoutError('执行超时')
+        return await task
+    finally:
+        for pending in (task, cancellation):
+            if pending and not pending.done():
+                pending.cancel()
+        await asyncio.gather(*[pending for pending in (task, cancellation) if pending], return_exceptions=True)
+
+
+async def execute_case(case: dict, environment: dict, collection: Optional[dict] = None,
+                       variables: Optional[dict] = None,
+                       cancel_event: Optional[asyncio.Event] = None,
+                       variable_overrides: Optional[dict] = None) -> dict:
+    """Execute a case; variable_overrides identifies explicit values in combined variables."""
+    start = time.monotonic()
+    result = {'status': 'passed', 'durationMs': 0, 'assertions': [], 'logs': [], 'variables': {}}
+    try:
+        if cancel_event is not None and cancel_event.is_set():
+            raise ExecutionCancelled('执行开始前已取消')
+        automation = str(case.get('automation') or '').lower()
+        if str(case.get('type') or '').upper() in ('MANUAL', 'UNIT') or automation not in ('http', 'postman', 'browser'):
+            raise Blocked('手动 / UNIT 用例或未配置执行方式的用例不能自动执行')
+        request = case.get('request') or {}
+        if automation == 'http' and not request.get('url'):
+            raise Blocked('HTTP 请求 URL 未配置')
+        if automation == 'postman' and (not collection or not case.get('itemId')):
+            raise Blocked('缺少 Postman Collection 或所选请求 itemId')
+        if automation == 'browser' and not case.get('browserSteps'):
+            raise Blocked('浏览器步骤未配置')
+        timeout = float(request.get('timeout', 30))
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError('超时必须是正数（秒）')
+        timeout = min(MAX_TIMEOUT, timeout)
+        if automation == 'http':
+            operation = _http(case, environment, variables, result, timeout)
+        elif automation == 'postman':
+            operation = _postman(case, environment, variables, collection, result, timeout, variable_overrides)
+        else:
+            operation = _browser(case, environment, variables, result, timeout)
+        await _controlled(operation, timeout, cancel_event)
+    except Blocked as exc:
+        result.update(status='blocked', error=str(exc))
+    except (ExecutionCancelled, asyncio.CancelledError) as exc:
+        result.update(status='cancelled', error=str(exc) or '执行已取消')
+    except asyncio.TimeoutError:
+        # A completed browser assertion can consume its action budget; cleanup must
+        # not erase that meaningful failure with a less specific timeout result.
+        if result['status'] == 'failed':
+            _log(result, 'Deadline reached while closing resources after assertion failure.')
+        else:
+            result.update(status='error', error='执行超时（单用例最长 60 秒）')
+    except Exception as exc:
+        message = str(exc) or type(exc).__name__
+        result.update(status='error', error=message[:MAX_LOG_LENGTH])
+    result['durationMs'] = round((time.monotonic() - start) * 1000, 2)
+    return result

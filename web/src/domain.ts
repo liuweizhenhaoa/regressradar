@@ -1,0 +1,364 @@
+import type { RunInput, StringMap } from './types.ts';
+export const pretty = (value: unknown) => JSON.stringify(value, null, 2);
+export const splitList = (value: string) => [...new Set(value.split(/[,，\n]/).map(s => s.trim()).filter(Boolean))];
+export function parseJson(text: string, label: string): unknown {
+  try { return JSON.parse(text); } catch { throw new Error(`${label}：JSON 格式无效，请检查引号、逗号和括号。`); }
+}
+export function isRecord(value: unknown): value is Record<string, unknown> { return !!value && typeof value === 'object' && !Array.isArray(value); }
+export function parseStringMap(text: string, label: string): StringMap {
+  const value = parseJson(text, label);
+  if (!isRecord(value)) throw new Error(`${label}必须是 JSON 对象，例如 {"key":"value"}。`);
+  if (Object.values(value).some(v => typeof v !== 'string')) throw new Error(`${label}的所有值必须是字符串。`);
+  return value as StringMap;
+}
+export function parseArray<T>(text: string, label: string, validate?: (item: unknown) => boolean): T[] {
+  const value = parseJson(text, label);
+  if (!Array.isArray(value)) throw new Error(`${label}必须是 JSON 数组。`);
+  if (validate && value.some(item => !validate(item))) throw new Error(`${label}项目格式无效，请参照字段提示。`);
+  return value as T[];
+}
+export const validExtract = (v: unknown) => isRecord(v) && typeof v.name === 'string' && !!v.name.trim() && typeof v.path === 'string' && !!v.path.trim();
+export function moveItem<T>(items: T[], from: number, to: number): T[] {
+  if (from < 0 || to < 0 || from >= items.length || to >= items.length) return items;
+  const next = [...items]; const [item] = next.splice(from, 1); next.splice(to, 0, item); return next;
+}
+export function toggleId(ids: string[], id: string) { return ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id]; }
+export const isActive = (status: string) => status === 'queued' || status === 'running';
+export function canRetry(run: { status: string; results: { status: string }[] }) {
+  return !isActive(run.status) && (run.status === 'error' || run.results.some(r => r.status === 'failed' || r.status === 'error'));
+}
+export function recommendedSelection(caseIds: string[], scenarioIds: string[], scenarios: { id: string; steps: { caseId: string }[] }[]) {
+  const covered = new Set(scenarios.filter(s => scenarioIds.includes(s.id)).flatMap(s => s.steps.map(step => step.caseId)));
+  return { caseIds: caseIds.filter(id => !covered.has(id)), scenarioIds };
+}
+export function canExecuteCase(value: { type: string; automation: string }): boolean {
+  return !['MANUAL', 'UNIT'].includes(value.type.toUpperCase()) && ['http', 'postman', 'browser'].includes(value.automation.toLowerCase());
+}
+export function validateScope(caseIds: string[], scenarioIds: string[]): string[] {
+  const errors: string[] = [];
+  if (!caseIds.length && !scenarioIds.length) errors.push('请至少选择一个用例或场景。');
+  if (caseIds.length > 1000) errors.push('独立用例最多 1000 个，请按系统或优先级分批执行。');
+  if (scenarioIds.length > 200) errors.push('场景最多 200 个，请分批执行。');
+  return errors;
+}
+export function validateRun(input: RunInput): string[] {
+  const errors: string[] = [];
+  if (!input.name.trim()) errors.push('请输入任务名称。');
+  if (!input.environmentId) errors.push('请选择执行环境。');
+  errors.push(...validateScope(input.caseIds, input.scenarioIds));
+  if (!Number.isInteger(input.parallel) || input.parallel < 1 || input.parallel > 8) errors.push('并发数必须是 1–8 的整数。');
+  if (!Number.isInteger(input.retries) || input.retries < 0 || input.retries > 2) errors.push('重试次数必须是 0–2 的整数。');
+  return errors;
+}
+export function environmentPayload<T extends Record<string, unknown>>(base: T, secretsText: string, deleteSecretKeys: string[]) {
+  const secrets = parseStringMap(secretsText, '新增 / 替换密钥');
+  if (Object.hasOwn(secrets, 'baseUrl')) throw new Error('baseUrl 是执行地址保留名，不能作为密钥；请使用基础 URL 字段。');
+  return { ...base, ...(Object.keys(secrets).length ? { secrets } : {}), ...(deleteSecretKeys.length ? { deleteSecretKeys } : {}) };
+}
+export interface PostmanPreview { name: string; method: string; url: string; scripts: number }
+export function previewPostman(collection: unknown): PostmanPreview[] {
+  if (!isRecord(collection) || !Array.isArray(collection.item)) throw new Error('请选择有效的 Postman Collection（需要 item 数组）。');
+  const rows: PostmanPreview[] = [];
+  function walk(items: unknown[], prefix: string) {
+    for (const item of items) {
+      if (!isRecord(item)) continue;
+      const name = `${prefix}${String(item.name || '未命名请求')}`;
+      if (Array.isArray(item.item)) walk(item.item, `${name} / `);
+      else if (item.request) {
+        const request = isRecord(item.request) ? item.request : { url: item.request, method: 'GET' };
+        const url = typeof request.url === 'string' ? request.url : isRecord(request.url) ? String(request.url.raw || '') : '';
+        rows.push({ name, method: String(request.method || 'GET'), url, scripts: Array.isArray(item.event) ? item.event.length : 0 });
+      }
+    }
+  }
+  walk(collection.item, ''); return rows;
+}
+interface FilterableCase { id: string; title: string; tags: string[]; systemId: string; priority: string; type: string; moduleId?: string }
+export function filterCases<T extends FilterableCase>(cases: T[], filter: { query: string; systemId: string; priority: string; type: string; moduleId?: string; domainId?: string }, modules: { id: string; domainId?: string }[] = []) {
+  const q = filter.query.trim().toLowerCase();
+  return cases.filter(c => (!q || [c.id, c.title, ...c.tags].join(' ').toLowerCase().includes(q)) && (!filter.systemId || c.systemId === filter.systemId) && (!filter.priority || c.priority === filter.priority) && (!filter.type || c.type === filter.type) && (!filter.moduleId || c.moduleId === filter.moduleId) && (!filter.domainId || modules.find(m => m.id === c.moduleId)?.domainId === filter.domainId));
+}
+export function capabilityOf<T extends { id: string; domainId?: string }>(modules: T[], caseItem: { moduleId?: string }): T | undefined {
+  return modules.find(m => m.id === caseItem.moduleId);
+}
+export function domainOf<T extends { id: string }>(domains: T[], capability?: { domainId?: string }): T | undefined {
+  return domains.find(d => d.id === capability?.domainId);
+}
+export function runSystemIds(cases: { id: string; systemId?: string }[], scenarios: { id: string; systemId?: string; steps: { caseId: string }[] }[], caseIds: string[], scenarioIds: string[]): string[] {
+  const picked = scenarios.filter(s => scenarioIds.includes(s.id));
+  const ids = new Set<string>();
+  for (const c of cases) if (caseIds.includes(c.id) && c.systemId) ids.add(c.systemId);
+  for (const s of picked) {
+    if (s.systemId) ids.add(s.systemId);
+    for (const step of s.steps) { const systemId = cases.find(c => c.id === step.caseId)?.systemId; if (systemId) ids.add(systemId); }
+  }
+  return [...ids].sort();
+}
+export interface CoverageStat { runs: number; passed: number; failed: number; blocked?: number; lastRunAt: string | null; lastStatus: string | null }
+export interface CapabilityCoverageRow<T extends { id: string; name: string; systemId: string; domainId?: string }> {
+  capability: T; caseCount: number; executableCount: number; scenarioCount: number;
+  runs: number; passed: number; failed: number; blocked: number; lastRunAt: string | null; lastStatus: string | null;
+}
+export interface CoverageGroup { id: string; name: string; capCount: number; assetCovered: number; executed: number; verified: number; runs: number; passed: number; failed: number; blocked: number }
+export interface SystemCoverageGroup extends CoverageGroup { unassignedCases: number }
+export function coverageRollup<T extends { id: string; name: string; systemId: string; domainId?: string }>(input: {
+  systems: { id: string; name: string }[]; domains: { id: string; name: string; systemId: string }[]; modules: T[];
+  cases: { id: string; systemId?: string; moduleId?: string; type: string; automation: string }[];
+  scenarios: { steps: { caseId: string }[] }[]; stats: Record<string, CoverageStat>;
+}): { capabilities: CapabilityCoverageRow<T>[]; domains: CoverageGroup[]; systems: SystemCoverageGroup[] } {
+  const caseById = new Map(input.cases.map(c => [c.id, c]));
+  const capabilities = input.modules.map(capability => {
+    const branch = input.cases.filter(c => c.moduleId === capability.id);
+    const stat = input.stats[capability.id];
+    return {
+      capability, caseCount: branch.length, executableCount: branch.filter(canExecuteCase).length,
+      scenarioCount: input.scenarios.filter(s => s.steps.some(step => caseById.get(step.caseId)?.moduleId === capability.id)).length,
+      runs: stat?.runs ?? 0, passed: stat?.passed ?? 0, failed: stat?.failed ?? 0, blocked: stat?.blocked ?? 0,
+      lastRunAt: stat?.lastRunAt ?? null, lastStatus: stat?.lastStatus ?? null,
+    };
+  });
+  const summarize = (id: string, name: string, rows: CapabilityCoverageRow<T>[]): CoverageGroup => ({
+    id, name, capCount: rows.length,
+    assetCovered: rows.filter(r => r.executableCount > 0).length,
+    executed: rows.filter(r => r.runs > 0).length,
+    verified: rows.filter(r => r.lastStatus === 'passed').length,
+    runs: rows.reduce((n, r) => n + r.runs, 0), passed: rows.reduce((n, r) => n + r.passed, 0), failed: rows.reduce((n, r) => n + r.failed, 0), blocked: rows.reduce((n, r) => n + r.blocked, 0),
+  });
+  const domains = input.domains.map(d => summarize(d.id, d.name, capabilities.filter(r => r.capability.domainId === d.id)));
+  const systems = input.systems.map(s => ({
+    ...summarize(s.id, s.name, capabilities.filter(r => r.capability.systemId === s.id)),
+    unassignedCases: input.cases.filter(c => c.systemId === s.id && !c.moduleId).length,
+  }));
+  return { capabilities, domains, systems };
+}
+export function environmentsForRun<T extends { systemId?: string | null }>(environments: T[], systemIds: string[]): T[] {
+  if (!systemIds.length) return environments;
+  return environments.filter(e => !e.systemId || systemIds.includes(e.systemId));
+}
+export function validateCase(value: unknown): string[] {
+  if (!isRecord(value)) return ['用例必须是 JSON 对象。'];
+  const errors: string[] = [];
+  if (typeof value.title !== 'string' || !value.title.trim()) errors.push('请输入用例标题。');
+  if (typeof value.systemId !== 'string' || !value.systemId) errors.push('请选择所属系统。');
+  if (!['http', 'postman', 'browser', 'manual'].includes(String(value.automation))) errors.push('执行方式无效。');
+  if (['UNIT', 'MANUAL'].includes(String(value.type)) && value.automation !== 'manual') errors.push('UNIT / MANUAL 尚不支持自动执行，请选择手动验证。');
+  if (value.automation === 'http') {
+    const r = isRecord(value.request) ? value.request : {};
+    if (typeof r.url !== 'string' || !r.url.trim()) errors.push('HTTP 请求 URL 不能为空。');
+    if (typeof r.timeout !== 'number' || r.timeout <= 0 || !Number.isFinite(r.timeout)) errors.push('请求超时必须大于 0（秒）。');
+    if (r.headers !== undefined && (!isRecord(r.headers) || Object.values(r.headers).some(v => typeof v !== 'string'))) errors.push('请求头必须是字符串键值对象。');
+  }
+  if (value.automation === 'postman' && (!value.collectionId || !value.itemId)) errors.push('Postman 用例必须通过 Collection 导入，保留 collectionId 与 itemId。');
+  if (value.automation === 'browser') {
+    if (!Array.isArray(value.browserSteps) || !value.browserSteps.length) errors.push('请添加至少一个浏览器步骤。');
+    else value.browserSteps.forEach((s, i) => {
+      if (!isRecord(s) || !['goto', 'click', 'fill', 'expect_text', 'expect_url'].includes(String(s.action))) errors.push(`浏览器步骤 ${i + 1} action 无效。`);
+      else {
+        if (['click', 'fill', 'expect_text'].includes(String(s.action)) && !s.selector) errors.push(`浏览器步骤 ${i + 1} 需要 selector。`);
+        if (['goto', 'fill', 'expect_text', 'expect_url'].includes(String(s.action)) && typeof s.value !== 'string') errors.push(`浏览器步骤 ${i + 1} 需要字符串 value。`);
+      }
+    });
+  }
+  if (value.assertions !== undefined) {
+    if (!Array.isArray(value.assertions)) errors.push('断言必须为数组。');
+    else for (const a of value.assertions) {
+      if (!isRecord(a) || !['status', 'json', 'contains'].includes(String(a.type)) || !('expected' in a)) errors.push('每条断言需要 type（status/json/contains）和 expected。');
+      else if (a.type === 'json' && !a.path) errors.push('JSON 断言需要 path。');
+    }
+  }
+  if (value.extract !== undefined && (!Array.isArray(value.extract) || !value.extract.every(validExtract))) errors.push('变量提取需要非空 name 和 path。');
+  return errors;
+}
+export function errorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (isRecord(error) && 'detail' in error) {
+    if (typeof error.detail === 'string') return error.detail;
+    if (Array.isArray(error.detail)) return error.detail.map(d => isRecord(d) ? `${Array.isArray(d.loc) ? d.loc.filter(x => x !== 'body').join('.') : '字段'}: ${d.msg || '无效值'}` : String(d)).join('；');
+  }
+  return '请求失败，请检查后端服务或稍后重试。';
+}
+export function formatDate(value?: string) { if (!value) return '—'; const d = new Date(value); return Number.isNaN(d.getTime()) ? value : d.toLocaleString('zh-CN', { hour12: false }); }
+export function relativeTime(value?: string, now = Date.now()): string {
+  if (!value) return '—';
+  const t = new Date(value).getTime();
+  if (Number.isNaN(t)) return value;
+  const diff = now - t;
+  if (diff < 45_000) return '刚刚';
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
+  if (diff < 7 * 86_400_000) return `${Math.floor(diff / 86_400_000)} 天前`;
+  const d = new Date(t);
+  return `${d.getMonth() + 1}月${d.getDate()}日`;
+}
+export function formatMs(ms?: number | null): string {
+  const v = Number(ms ?? 0);
+  if (!Number.isFinite(v) || v <= 0) return '0 ms';
+  if (v < 1000) return `${Math.round(v)} ms`;
+  if (v < 60_000) return `${(v / 1000).toFixed(2).replace(/\.?0+$/, '')} 秒`;
+  return `${Math.floor(v / 60_000)} 分 ${Math.floor((v % 60_000) / 1000)} 秒`;
+}
+export function durationLabel(start?: string, end?: string): string {
+  if (!start || !end) return '';
+  const a = new Date(start).getTime(); const b = new Date(end).getTime();
+  if (Number.isNaN(a) || Number.isNaN(b) || b < a) return '';
+  const ms = b - a;
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)} 秒`;
+  return `${Math.floor(ms / 60_000)} 分 ${Math.floor((ms % 60_000) / 1000)} 秒`;
+}
+export function resultHint(result: { status: string; error?: string; assertions?: { name: string; passed: boolean; error?: string }[] }): string {
+  const failed = result.assertions?.find(a => !a.passed);
+  const hint = failed ? `${assertionLabel(failed.name)}：${displayResultError(failed.error || '未通过')}` : displayResultError(result.error || '');
+  return hint.length > 80 ? `${hint.slice(0, 80)}…` : hint;
+}
+const AUTOMATION_LABELS: Record<string, string> = { http: 'HTTP', browser: '浏览器', postman: 'Postman', manual: '手动' };
+export function automationLabel(value: string): string { return AUTOMATION_LABELS[value] || value; }
+const ASSERTION_LABELS: Record<string, string> = { status: '状态码', json: 'JSON 字段', contains: '内容包含' };
+export function assertionLabel(value: string): string { return ASSERTION_LABELS[value] || value; }
+export function displayResultError(text: string): string {
+  if (text === 'Manual, UNIT, or unconfigured automation cannot execute') return '手动 / UNIT / 未配置执行方式的用例不参与自动执行，需人工处理。';
+  const m = /^Expected (.+); received (.+)$/.exec(text);
+  return m ? `期望 ${m[1]}，实际 ${m[2]}` : text;
+}
+export function isDiff(text: string): boolean { return text.startsWith('diff --git') || /^--- [^\n]+\n\+\+\+ /.test(text); }
+export function diffLineKind(line: string): 'file' | 'hunk' | 'add' | 'del' | '' {
+  if (line.startsWith('diff --git') || line.startsWith('--- ') || line.startsWith('+++ ')) return 'file';
+  if (line.startsWith('@@')) return 'hunk';
+  if (line.startsWith('+')) return 'add';
+  if (line.startsWith('-')) return 'del';
+  return '';
+}
+export function searchAssets<C extends { id: string; title: string; tags: string[] }, S extends { id: string; name: string }, M extends { id: string; name: string; systemId: string; domainId?: string }, H extends { id: string; title: string }>(data: {
+  cases: C[]; scenarios: S[]; modules: M[]; changes: H[];
+  systems: { id: string; name: string }[]; domains: { id: string; name: string }[];
+}, query: string) {
+  const q = query.trim().toLowerCase();
+  const matches = (...values: string[]) => !!q && values.join(' ').toLowerCase().includes(q);
+  return {
+    capabilities: data.modules.filter(m => matches(m.id, m.name, data.systems.find(s => s.id === m.systemId)?.name || '', data.domains.find(d => d.id === m.domainId)?.name || '')).slice(0, 4),
+    cases: data.cases.filter(c => matches(c.id, c.title, ...c.tags)).slice(0, 4),
+    scenarios: data.scenarios.filter(s => matches(s.id, s.name)).slice(0, 3),
+    changes: data.changes.filter(c => matches(c.id, c.title)).slice(0, 3),
+  };
+}
+export interface WorkspaceProgress { systems: number; cases: number; environments: number; runs: number; changes: number; pendingChanges: number; latestRunId?: string; latestFailureId?: string }
+export interface NextStep { label: string; title: string; text: string; to: string; cta: string; secondary?: { label: string; to: string } }
+export function nextStep(p: WorkspaceProgress): NextStep {
+  const setup = [
+    { done: p.systems > 0, title: '建立系统边界', text: '先维护系统、域、能力与代码路径，影响分析才有依据。', to: '/systems', cta: '前往系统 · 域 · 能力' },
+    { done: p.cases > 0, title: '准备测试资产', text: '创建用例或导入 Postman Collection，回归才有可执行内容。', to: '/cases', cta: '创建或导入用例' },
+    { done: p.environments > 0, title: '配置执行环境', text: '设置目标地址、变量与密钥，执行器才能访问真实服务。', to: '/environments', cta: '配置执行环境' },
+    { done: p.runs > 0, title: '启动真实回归', text: '选择验证范围并交给真实执行器，产出第一份回归报告。', to: '/regression', cta: '创建回归任务' },
+  ];
+  const index = setup.findIndex(s => !s.done);
+  if (index >= 0) return { label: `准备 ${index + 1} / 4`, ...setup[index] };
+  const secondary = p.latestRunId ? { label: '查看最新报告', to: '/runs/' + p.latestRunId } : undefined;
+  if (p.latestFailureId) return { label: '优先处理', title: '查看最近未通过的回归', text: '先定位失败原因；修复后按最新配置重跑，或使用原快照复现问题。', to: '/runs/' + p.latestFailureId, cta: '定位失败', secondary };
+  if (!p.changes) return { label: '下一步', title: '登记代码变更', text: '回归从真实变更开始：粘贴 diff 或说明改动能力，再分析影响范围。', to: '/changes', cta: '登记变更', secondary };
+  if (p.pendingChanges > 0) return { label: '下一步', title: '发起回归验证', text: `还有 ${p.pendingChanges} 条变更待验证：分析影响、确认范围，再发起执行。`, to: '/regression', cta: '发起回归', secondary };
+  return { label: '当前状态', title: '变更已获得验证依据', text: '已验证当前记录的变更；新增改动后重新分析，持续关注环境与覆盖缺口。', to: '/coverage', cta: '查看覆盖缺口', secondary };
+}
+
+export interface TrendPoint { id: string; name: string; status: string; createdAt: string; rate: number }
+export function runTrend(runs: { id: string; name: string; status: string; createdAt: string; stats: { total: number; passed: number } }[], limit = 10): TrendPoint[] {
+  return runs.filter(r => (r.status === 'passed' || r.status === 'failed' || r.status === 'error') && r.stats.total > 0)
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+    .slice(0, limit).reverse()
+    .map(r => ({ id: r.id, name: r.name, status: r.status, createdAt: r.createdAt, rate: r.stats.passed / r.stats.total }));
+}
+export function uncoveredModules<T extends { id: string }>(modules: T[], cases: { moduleId?: string | null }[]): T[] {
+  const covered = new Set(cases.map(c => c.moduleId));
+  return modules.filter(m => !covered.has(m.id));
+}
+export function p0OutsideScenarios<T extends { id: string; priority: string }>(cases: T[], scenarios: { steps: { caseId: string }[] }[]): T[] {
+  const referenced = new Set(scenarios.flatMap(s => s.steps.map(step => step.caseId)));
+  return cases.filter(c => c.priority === 'P0' && !referenced.has(c.id));
+}
+export function resultCounts(results: { status: string }[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const r of results) counts[r.status] = (counts[r.status] || 0) + 1;
+  return counts;
+}
+const RUN_STATUSES = ['queued', 'running', 'passed', 'failed', 'error', 'cancelled'];
+export const RUN_PAGE_SIZES = [20, 50, 100];
+export function readRunList(params: URLSearchParams): { query: string; status: string; offset: number; size: number } {
+  const status = params.get('status') || '';
+  const sizeParam = Number.parseInt(params.get('size') || '20', 10);
+  const size = RUN_PAGE_SIZES.includes(sizeParam) ? sizeParam : 20;
+  const page = Number.parseInt(params.get('page') || '1', 10);
+  return { query: params.get('q') || '', status: RUN_STATUSES.includes(status) ? status : '', offset: Number.isFinite(page) && page > 1 ? (page - 1) * size : 0, size };
+}
+export function runListSearch(state: { query: string; status: string; offset: number; size?: number }): string {
+  const size = state.size && RUN_PAGE_SIZES.includes(state.size) ? state.size : 20;
+  const params = new URLSearchParams();
+  if (state.query) params.set('q', state.query);
+  if (state.status) params.set('status', state.status);
+  if (state.offset > 0) params.set('page', String(state.offset / size + 1));
+  if (size !== 20) params.set('size', String(size));
+  const text = params.toString();
+  return text ? `?${text}` : '';
+}
+export function parseScopeParams(params: URLSearchParams, cases: { id: string }[], scenarios: { id: string }[]): { caseIds: string[]; scenarioIds: string[] } {
+  const wanted = [...(params.get('cases') || '').split(','), params.get('case') || ''].filter(Boolean);
+  const caseIds = [...new Set(wanted)].filter(id => cases.some(c => c.id === id));
+  const scenarioIds = [...new Set((params.get('scenario') || '').split(',').filter(Boolean))].filter(id => scenarios.some(s => s.id === id));
+  return { caseIds, scenarioIds };
+}
+export function nextHitIndex(key: 'ArrowDown' | 'ArrowUp', current: number, total: number): number {
+  if (total <= 0) return -1;
+  if (key === 'ArrowDown') return (current + 1) % total;
+  return current <= 0 ? total - 1 : current - 1;
+}
+const ENTITY_LABELS: Record<string, string> = { cases: '用例', scenarios: '场景', changes: '变更', environments: '环境', systems: '系统', domains: '域', modules: '能力' };
+export function entityLabel(entity: string): string { return ENTITY_LABELS[entity] || entity; }
+export function canGoBack(historyIdx: unknown): boolean { return typeof historyIdx === 'number' && historyIdx > 0; }
+export function referencedVariables(value: unknown): string[] {
+  const names = new Set<string>();
+  const walk = (item: unknown) => {
+    if (typeof item === 'string') {
+      const pattern = /\{\{\s*([^{}]+?)\s*\}\}/g;
+      let match: RegExpExecArray | null;
+      while ((match = pattern.exec(item))) names.add(match[1].trim());
+    } else if (Array.isArray(item)) item.forEach(walk);
+    else if (item && typeof item === 'object') Object.values(item).forEach(walk);
+  };
+  walk(value);
+  names.delete('baseUrl');
+  return [...names].sort();
+}
+export function isDynamicVariable(name: string): boolean {
+  return name.startsWith('$');
+}
+export interface VariableSuggestion { name: string; hint: string; kind: 'dynamic' | 'extract' | 'env' }
+export const DYNAMIC_SUGGESTIONS: VariableSuggestion[] = [
+  { name: '$timestamp', hint: '当前时间（Unix 秒）', kind: 'dynamic' },
+  { name: '$isoTimestamp', hint: '当前 UTC 时间字符串', kind: 'dynamic' },
+  { name: '$uuid', hint: '随机 UUID，适合唯一单号/幂等键', kind: 'dynamic' },
+  { name: '$randomString(8)', hint: '随机字母数字，默认 8 位', kind: 'dynamic' },
+];
+export function variableSuggestions(data: {
+  cases: { title: string; extract?: { name: string }[] }[];
+  scenarios: { name: string; steps?: { extract?: { name: string }[] }[] }[];
+  environments: { name: string; systemId?: string | null; variables?: Record<string, string>; secretKeys?: string[] }[];
+}, systemId: string, selfExtract: string[] = []): VariableSuggestion[] {
+  const out = [...DYNAMIC_SUGGESTIONS];
+  const seen = new Set(out.map(s => s.name));
+  const add = (name: string, hint: string, kind: VariableSuggestion['kind']) => {
+    if (seen.has(name) || selfExtract.includes(name)) return;
+    seen.add(name);
+    out.push({ name, hint, kind });
+  };
+  for (const c of data.cases) for (const x of c.extract || []) add(x.name, `由用例「${c.title}」提取`, 'extract');
+  for (const s of data.scenarios) for (const step of s.steps || []) for (const x of step.extract || []) add(x.name, `由场景「${s.name}」的步骤提取`, 'extract');
+  for (const env of data.environments) {
+    if (env.systemId && env.systemId !== systemId) continue;
+    for (const name of Object.keys(env.variables || {})) add(name, `环境「${env.name}」变量`, 'env');
+    for (const name of env.secretKeys || []) add(name, `环境「${env.name}」密钥（只引用名）`, 'env');
+  }
+  return out;
+}
+export function variableSources(name: string, cases: { title: string; extract?: { name: string }[] }[], scenarios: { name: string; steps?: { extract?: { name: string }[] }[] }[] = []): string[] {
+  const fromCases = cases.filter(c => (c.extract || []).some(e => e.name === name)).map(c => `用例「${c.title}」`);
+  const fromScenarios = scenarios.filter(s => (s.steps || []).some(step => (step.extract || []).some(e => e.name === name))).map(s => `场景「${s.name}」的步骤`);
+  return [...fromCases, ...fromScenarios];
+}

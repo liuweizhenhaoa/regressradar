@@ -1,0 +1,32 @@
+# 虚拟环境 / Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node / 前端
+node_modules/
+web/node_modules/
+web/dist/
+web/.artifacts/
+*.tsbuildinfo
+
+# 运行时数据与构建产物
+.data/
+artifacts/
+backups/
+wheelhouse/
+logs/
+*.log
+
+# 本地配置与密钥（.env.example 作为模板保留）
+.env
+.env.*
+!.env.example
+
+# 系统文件
+.DS_Store
