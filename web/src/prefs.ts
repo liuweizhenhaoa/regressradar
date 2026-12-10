@@ -1,4 +1,9 @@
-export interface RunPrefs { environmentId: string; parallel: number; retries: number; failFast: boolean }
+export interface RunPrefs {
+  environmentId: string;
+  parallel: number;
+  retries: number;
+  failFast: boolean;
+}
 const defaults: RunPrefs = { environmentId: '', parallel: 1, retries: 0, failFast: false };
 const bounded = (value: unknown, min: number, max: number, fallback: number) => {
   const n = Number(value);
@@ -15,8 +20,12 @@ export function readRunPrefs(): RunPrefs {
       retries: bounded(p.retries, 0, 2, 0),
       failFast: p.failFast === true,
     };
-  } catch { return defaults; }
+  } catch {
+    return defaults;
+  }
 }
 export function writeRunPrefs(prefs: RunPrefs) {
-  try { localStorage.setItem('radar-run-prefs', JSON.stringify(prefs)); } catch {}
+  try {
+    localStorage.setItem('radar-run-prefs', JSON.stringify(prefs));
+  } catch {}
 }

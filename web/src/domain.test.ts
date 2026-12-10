@@ -1,6 +1,44 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseJson, parseStringMap, moveItem, toggleId, validateRun, isActive, canRetry, recommendedSelection, environmentPayload, previewPostman, filterCases, capabilityOf, domainOf, validateCase, errorMessage, nextStep, relativeTime, durationLabel, formatMs, resultHint, runTrend, uncoveredModules, p0OutsideScenarios, resultCounts, readRunList, runListSearch, parseScopeParams, nextHitIndex, entityLabel, canGoBack, automationLabel, assertionLabel, displayResultError, isDiff, diffLineKind, runSystemIds, environmentsForRun } from './domain.ts';
+import {
+  parseJson,
+  parseStringMap,
+  moveItem,
+  toggleId,
+  validateRun,
+  isActive,
+  canRetry,
+  recommendedSelection,
+  environmentPayload,
+  previewPostman,
+  filterCases,
+  capabilityOf,
+  domainOf,
+  validateCase,
+  errorMessage,
+  nextStep,
+  relativeTime,
+  durationLabel,
+  formatMs,
+  resultHint,
+  runTrend,
+  uncoveredModules,
+  p0OutsideScenarios,
+  resultCounts,
+  readRunList,
+  runListSearch,
+  parseScopeParams,
+  nextHitIndex,
+  entityLabel,
+  canGoBack,
+  automationLabel,
+  assertionLabel,
+  displayResultError,
+  isDiff,
+  diffLineKind,
+  runSystemIds,
+  environmentsForRun,
+} from './domain.ts';
 
 describe('JSON validation', () => {
   it('rejects malformed JSON with its field name', () => assert.throws(() => parseJson('{', '断言'), /断言/));
@@ -28,7 +66,10 @@ describe('execution guards', () => {
     assert.equal(typeof domain.canExecuteCase, 'function');
     for (const type of ['API', 'UI', 'E2E', 'UNIT', 'MANUAL']) {
       for (const automation of ['http', 'postman', 'browser', 'manual', 'unknown']) {
-        assert.equal(domain.canExecuteCase({ type, automation }), !['UNIT', 'MANUAL'].includes(type) && ['http', 'postman', 'browser'].includes(automation));
+        assert.equal(
+          domain.canExecuteCase({ type, automation }),
+          !['UNIT', 'MANUAL'].includes(type) && ['http', 'postman', 'browser'].includes(automation),
+        );
       }
     }
   });
@@ -56,24 +97,36 @@ describe('execution guards', () => {
     assert.equal(canRetry({ status: 'error', results: [] }), true);
   });
   it('does not run recommended scenario steps again as standalone cases', () => {
-    assert.deepEqual(recommendedSelection(['a', 'b', 'c'], ['s'], [{ id: 's', steps: [{ caseId: 'a' }, { caseId: 'b' }] }]), { caseIds: ['c'], scenarioIds: ['s'] });
+    assert.deepEqual(recommendedSelection(['a', 'b', 'c'], ['s'], [{ id: 's', steps: [{ caseId: 'a' }, { caseId: 'b' }] }]), {
+      caseIds: ['c'],
+      scenarioIds: ['s'],
+    });
   });
   it('only polls queued and running runs', () => {
-    assert.equal(isActive('queued'), true); assert.equal(isActive('running'), true);
+    assert.equal(isActive('queued'), true);
+    assert.equal(isActive('running'), true);
     for (const s of ['passed', 'failed', 'cancelled', 'error']) assert.equal(isActive(s), false);
   });
 });
 describe('secret editing', () => {
   it('rejects a hidden baseUrl override without echoing its value', () => {
-    assert.throws(() => environmentPayload({ name: 'dev' }, '{"baseUrl":"http://private-target.test"}', []), error => {
-      assert.match(String(error), /baseUrl/);
-      assert.doesNotMatch(String(error), /private-target/);
-      return true;
-    });
+    assert.throws(
+      () => environmentPayload({ name: 'dev' }, '{"baseUrl":"http://private-target.test"}', []),
+      (error) => {
+        assert.match(String(error), /baseUrl/);
+        assert.doesNotMatch(String(error), /private-target/);
+        return true;
+      },
+    );
     assert.deepEqual(environmentPayload({ name: 'dev' }, '{}', ['baseUrl']).deleteSecretKeys, ['baseUrl']);
   });
   it('omits untouched secrets and sends explicit deletion keys', () => {
-    assert.deepEqual(environmentPayload({ name: 'dev', baseUrl: 'http://localhost', variables: {} }, '{}', ['old']), { name: 'dev', baseUrl: 'http://localhost', variables: {}, deleteSecretKeys: ['old'] });
+    assert.deepEqual(environmentPayload({ name: 'dev', baseUrl: 'http://localhost', variables: {} }, '{}', ['old']), {
+      name: 'dev',
+      baseUrl: 'http://localhost',
+      variables: {},
+      deleteSecretKeys: ['old'],
+    });
   });
   it('only sends new values', () => {
     assert.deepEqual(environmentPayload({ name: 'dev' }, '{"token":"new"}', []).secrets, { token: 'new' });
@@ -81,7 +134,15 @@ describe('secret editing', () => {
 });
 describe('Postman preview', () => {
   it('walks folders without changing the original scripts', () => {
-    const collection = { info: { name: 'Shop' }, item: [{ name: 'Folder', item: [{ name: 'Create', request: { method: 'POST', url: { raw: '{{baseUrl}}/shop' } }, event: [{ listen: 'test' }] }] }] };
+    const collection = {
+      info: { name: 'Shop' },
+      item: [
+        {
+          name: 'Folder',
+          item: [{ name: 'Create', request: { method: 'POST', url: { raw: '{{baseUrl}}/shop' } }, event: [{ listen: 'test' }] }],
+        },
+      ],
+    };
     assert.deepEqual(previewPostman(collection), [{ name: 'Folder / Create', method: 'POST', url: '{{baseUrl}}/shop', scripts: 1 }]);
     assert.equal(collection.item[0].item[0].event.length, 1);
   });
@@ -89,7 +150,10 @@ describe('Postman preview', () => {
 });
 describe('cases and API errors', () => {
   it('filters title, tags, system and priority together', () => {
-    const cases = [{ id: '1', title: '创建订单', tags: ['smoke'], systemId: 's1', priority: 'P0', type: 'API' }, { id: '2', title: '登录', tags: [], systemId: 's2', priority: 'P1', type: 'UI' }];
+    const cases = [
+      { id: '1', title: '创建订单', tags: ['smoke'], systemId: 's1', priority: 'P0', type: 'API' },
+      { id: '2', title: '登录', tags: [], systemId: 's2', priority: 'P1', type: 'UI' },
+    ];
     assert.equal(filterCases(cases, { query: 'SMOKE', systemId: 's1', priority: 'P0', type: '' }).length, 1);
     assert.equal(filterCases(cases, { query: '', systemId: 's2', priority: 'P0', type: '' }).length, 0);
   });
@@ -100,8 +164,14 @@ describe('cases and API errors', () => {
       { id: '2', title: '余额不足', tags: [], systemId: 's1', priority: 'P1', type: 'API', moduleId: 'm2' },
       { id: '3', title: '未关联能力', tags: [], systemId: 's1', priority: 'P2', type: 'API' },
     ];
-    assert.deepEqual(filterCases(cases, { query: '', systemId: '', priority: '', type: '', moduleId: 'm1' }, modules).map(c => c.id), ['1']);
-    assert.deepEqual(filterCases(cases, { query: '', systemId: '', priority: '', type: '', domainId: 'd2' }, modules).map(c => c.id), ['2']);
+    assert.deepEqual(
+      filterCases(cases, { query: '', systemId: '', priority: '', type: '', moduleId: 'm1' }, modules).map((c) => c.id),
+      ['1'],
+    );
+    assert.deepEqual(
+      filterCases(cases, { query: '', systemId: '', priority: '', type: '', domainId: 'd2' }, modules).map((c) => c.id),
+      ['2'],
+    );
     assert.equal(filterCases(cases, { query: '', systemId: '', priority: '', type: '', domainId: 'd1' }, modules).length, 1);
     assert.equal(filterCases(cases, { query: '', systemId: '', priority: '', type: '' }, modules).length, 3);
   });
@@ -116,8 +186,14 @@ describe('cases and API errors', () => {
   });
   it('validates HTTP and browser fields before saving', () => {
     assert.ok(validateCase({ title: '', systemId: '', automation: 'http', request: { url: '', timeout: 0 } }).length > 2);
-    assert.deepEqual(validateCase({ title: 'API', systemId: 's', automation: 'http', request: { url: '/health', timeout: 10 }, assertions: [] }), []);
-    assert.match(validateCase({ title: 'UI', systemId: 's', automation: 'browser', browserSteps: [{ action: 'click' }] }).join(' '), /selector/);
+    assert.deepEqual(
+      validateCase({ title: 'API', systemId: 's', automation: 'http', request: { url: '/health', timeout: 10 }, assertions: [] }),
+      [],
+    );
+    assert.match(
+      validateCase({ title: 'UI', systemId: 's', automation: 'browser', browserSteps: [{ action: 'click' }] }).join(' '),
+      /selector/,
+    );
   });
   it('rejects unsupported type and executor combinations', () => {
     for (const type of ['UNIT', 'MANUAL']) {
@@ -127,7 +203,8 @@ describe('cases and API errors', () => {
       assert.deepEqual(validateCase({ title: 'case', systemId: 's', type, automation: 'manual' }), []);
     }
   });
-  it('formats backend validation arrays', () => assert.match(errorMessage({ detail: [{ loc: ['body', 'name'], msg: 'Field required' }] }), /name: Field required/));
+  it('formats backend validation arrays', () =>
+    assert.match(errorMessage({ detail: [{ loc: ['body', 'name'], msg: 'Field required' }] }), /name: Field required/));
 });
 describe('workspace next step', () => {
   const base = { systems: 1, cases: 1, environments: 1, runs: 1, changes: 1, pendingChanges: 1, latestRunId: 'r1' };
@@ -185,7 +262,17 @@ describe('scan-friendly run presentation', () => {
     assert.equal(formatMs(NaN), '0 ms');
   });
   it('surfaces the first failure reason without opening the result', () => {
-    assert.equal(resultHint({ status: 'failed', error: '', assertions: [{ name: '状态码', passed: true }, { name: '订单号', passed: false, error: '期望 200，实际 500' }] }), '订单号：期望 200，实际 500');
+    assert.equal(
+      resultHint({
+        status: 'failed',
+        error: '',
+        assertions: [
+          { name: '状态码', passed: true },
+          { name: '订单号', passed: false, error: '期望 200，实际 500' },
+        ],
+      }),
+      '订单号：期望 200，实际 500',
+    );
     assert.equal(resultHint({ status: 'error', error: '连接被拒绝', assertions: [] }), '连接被拒绝');
     assert.equal(resultHint({ status: 'passed', assertions: [{ name: '状态码', passed: true }] }), '');
     assert.equal(resultHint({ status: 'blocked', assertions: [] }), '');
@@ -201,18 +288,31 @@ describe('lead coverage and trend', () => {
       { id: 'd', name: 'empty', status: 'passed', createdAt: '2026-11-18T04:00:00Z', stats: { total: 0, passed: 0 } },
     ];
     const trend = runTrend(runs);
-    assert.deepEqual(trend.map(t => t.id), ['a', 'c']);
+    assert.deepEqual(
+      trend.map((t) => t.id),
+      ['a', 'c'],
+    );
     assert.equal(trend[1].rate, 0.5);
     assert.equal(runTrend(runs, 1)[0].id, 'c');
   });
   it('uncoveredModules lists modules without any case', () => {
     const modules = [{ id: 'm1' }, { id: 'm2' }];
-    assert.deepEqual(uncoveredModules(modules, [{ moduleId: 'm1' }, {}]).map(m => m.id), ['m2']);
+    assert.deepEqual(
+      uncoveredModules(modules, [{ moduleId: 'm1' }, {}]).map((m) => m.id),
+      ['m2'],
+    );
   });
   it('p0OutsideScenarios lists P0 cases no scenario references', () => {
-    const cases = [{ id: 'c1', priority: 'P0' }, { id: 'c2', priority: 'P0' }, { id: 'c3', priority: 'P1' }];
+    const cases = [
+      { id: 'c1', priority: 'P0' },
+      { id: 'c2', priority: 'P0' },
+      { id: 'c3', priority: 'P1' },
+    ];
     const scenarios = [{ steps: [{ caseId: 'c1' }] }];
-    assert.deepEqual(p0OutsideScenarios(cases, scenarios).map(c => c.id), ['c2']);
+    assert.deepEqual(
+      p0OutsideScenarios(cases, scenarios).map((c) => c.id),
+      ['c2'],
+    );
   });
 });
 
@@ -222,7 +322,12 @@ describe('interaction convenience helpers', () => {
     assert.deepEqual(resultCounts([]), {});
   });
   it('readRunList restores query, status and page offset from the URL', () => {
-    assert.deepEqual(readRunList(new URLSearchParams('q=login&status=failed&page=3')), { query: 'login', status: 'failed', offset: 40, size: 20 });
+    assert.deepEqual(readRunList(new URLSearchParams('q=login&status=failed&page=3')), {
+      query: 'login',
+      status: 'failed',
+      offset: 40,
+      size: 20,
+    });
     assert.deepEqual(readRunList(new URLSearchParams('status=bogus&page=0')), { query: '', status: '', offset: 0, size: 20 });
     assert.deepEqual(readRunList(new URLSearchParams('page=-2')), { query: '', status: '', offset: 0, size: 20 });
     assert.deepEqual(readRunList(new URLSearchParams('page=abc')), { query: '', status: '', offset: 0, size: 20 });
@@ -244,9 +349,18 @@ describe('interaction convenience helpers', () => {
     const cases = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
     const scenarios = [{ id: 's1' }, { id: 's2' }];
     assert.deepEqual(parseScopeParams(new URLSearchParams('case=a'), cases, scenarios), { caseIds: ['a'], scenarioIds: [] });
-    assert.deepEqual(parseScopeParams(new URLSearchParams('cases=b,a,missing,b'), cases, scenarios), { caseIds: ['b', 'a'], scenarioIds: [] });
-    assert.deepEqual(parseScopeParams(new URLSearchParams('scenario=s2&cases=c'), cases, scenarios), { caseIds: ['c'], scenarioIds: ['s2'] });
-    assert.deepEqual(parseScopeParams(new URLSearchParams('case=missing&scenario=missing'), cases, scenarios), { caseIds: [], scenarioIds: [] });
+    assert.deepEqual(parseScopeParams(new URLSearchParams('cases=b,a,missing,b'), cases, scenarios), {
+      caseIds: ['b', 'a'],
+      scenarioIds: [],
+    });
+    assert.deepEqual(parseScopeParams(new URLSearchParams('scenario=s2&cases=c'), cases, scenarios), {
+      caseIds: ['c'],
+      scenarioIds: ['s2'],
+    });
+    assert.deepEqual(parseScopeParams(new URLSearchParams('case=missing&scenario=missing'), cases, scenarios), {
+      caseIds: [],
+      scenarioIds: [],
+    });
     assert.deepEqual(parseScopeParams(new URLSearchParams(), cases, scenarios), { caseIds: [], scenarioIds: [] });
   });
   it('nextHitIndex cycles keyboard selection across search hits', () => {
@@ -285,13 +399,19 @@ describe('presentation labels and diff rendering', () => {
     assert.equal(assertionLabel('自定义断言'), '自定义断言');
   });
   it('displayResultError localizes executor messages without touching user text', () => {
-    assert.equal(displayResultError('Manual, UNIT, or unconfigured automation cannot execute'), '手动 / UNIT / 未配置执行方式的用例不参与自动执行，需人工处理。');
+    assert.equal(
+      displayResultError('Manual, UNIT, or unconfigured automation cannot execute'),
+      '手动 / UNIT / 未配置执行方式的用例不参与自动执行，需人工处理。',
+    );
     assert.equal(displayResultError('Expected 503; received 200'), '期望 503，实际 200');
     assert.equal(displayResultError('连接被拒绝'), '连接被拒绝');
     assert.equal(displayResultError(''), '');
   });
   it('resultHint localizes the first failure reason', () => {
-    assert.equal(resultHint({ status: 'failed', assertions: [{ name: 'status', passed: false, error: 'Expected 503; received 200' }] }), '状态码：期望 503，实际 200');
+    assert.equal(
+      resultHint({ status: 'failed', assertions: [{ name: 'status', passed: false, error: 'Expected 503; received 200' }] }),
+      '状态码：期望 503，实际 200',
+    );
   });
   it('isDiff detects unified diffs only', () => {
     assert.equal(isDiff('diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-old\n+new'), true);
@@ -311,8 +431,15 @@ describe('presentation labels and diff rendering', () => {
 });
 
 describe('environment binding to systems', () => {
-  const cases = [{ id: 'c1', systemId: 's1' }, { id: 'c2', systemId: 's2' }, { id: 'c3', systemId: 's1' }];
-  const scenarios = [{ id: 'sc1', systemId: undefined, steps: [{ caseId: 'c2' }] }, { id: 'sc2', systemId: 's3', steps: [{ caseId: 'c1' }] }];
+  const cases = [
+    { id: 'c1', systemId: 's1' },
+    { id: 'c2', systemId: 's2' },
+    { id: 'c3', systemId: 's1' },
+  ];
+  const scenarios = [
+    { id: 'sc1', systemId: undefined, steps: [{ caseId: 'c2' }] },
+    { id: 'sc2', systemId: 's3', steps: [{ caseId: 'c1' }] },
+  ];
   it('runSystemIds unions selected cases, scenario steps and explicit scenario systems', () => {
     assert.deepEqual(runSystemIds(cases, scenarios, ['c1'], ['sc1']), ['s1', 's2']);
     assert.deepEqual(runSystemIds(cases, scenarios, [], ['sc2']), ['s1', 's3']);
@@ -320,15 +447,27 @@ describe('environment binding to systems', () => {
   });
   it('environmentsForRun keeps shared environments and scope systems only', () => {
     const environments = [{ id: 'e1', systemId: 's1' }, { id: 'e2', systemId: 's2' }, { id: 'e3' }, { id: 'e4', systemId: null }];
-    assert.deepEqual(environmentsForRun(environments, ['s1']).map(e => e.id), ['e1', 'e3', 'e4']);
-    assert.deepEqual(environmentsForRun(environments, []).map(e => e.id), ['e1', 'e2', 'e3', 'e4']);
+    assert.deepEqual(
+      environmentsForRun(environments, ['s1']).map((e) => e.id),
+      ['e1', 'e3', 'e4'],
+    );
+    assert.deepEqual(
+      environmentsForRun(environments, []).map((e) => e.id),
+      ['e1', 'e2', 'e3', 'e4'],
+    );
   });
 });
 
 describe('coverage rollup', () => {
   const base = {
-    systems: [{ id: 's1', name: '订单' }, { id: 's2', name: '支付' }],
-    domains: [{ id: 'd1', name: '核心域', systemId: 's1' }, { id: 'd2', name: '核心域', systemId: 's2' }],
+    systems: [
+      { id: 's1', name: '订单' },
+      { id: 's2', name: '支付' },
+    ],
+    domains: [
+      { id: 'd1', name: '核心域', systemId: 's1' },
+      { id: 'd2', name: '核心域', systemId: 's2' },
+    ],
     modules: [
       { id: 'm1', name: '下单', systemId: 's1', domainId: 'd1', paths: [], dependencies: [] },
       { id: 'm2', name: '取消', systemId: 's1', domainId: 'd1', paths: [], dependencies: [] },
@@ -350,7 +489,7 @@ describe('coverage rollup', () => {
   it('counts branch cases, executable subset, composing scenarios and merges run stats', async () => {
     const { coverageRollup } = await import('./domain.ts');
     const rows = coverageRollup(base).capabilities;
-    const m1 = rows.find(r => r.capability.id === 'm1')!;
+    const m1 = rows.find((r) => r.capability.id === 'm1')!;
     assert.equal(m1.caseCount, 2);
     assert.equal(m1.executableCount, 1);
     assert.equal(m1.scenarioCount, 1);
@@ -358,7 +497,7 @@ describe('coverage rollup', () => {
     assert.equal(m1.passed, 2);
     assert.equal(m1.failed, 1);
     assert.equal(m1.lastStatus, 'failed');
-    const m2 = rows.find(r => r.capability.id === 'm2')!;
+    const m2 = rows.find((r) => r.capability.id === 'm2')!;
     assert.equal(m2.caseCount, 1);
     assert.equal(m2.scenarioCount, 0);
     assert.equal(m2.runs, 0);
@@ -367,19 +506,19 @@ describe('coverage rollup', () => {
   it('rolls coverage up to domains and systems with unassigned case gaps', async () => {
     const { coverageRollup } = await import('./domain.ts');
     const { domains, systems } = coverageRollup(base);
-    const d1 = domains.find(d => d.id === 'd1')!;
+    const d1 = domains.find((d) => d.id === 'd1')!;
     assert.equal(d1.capCount, 2);
     assert.equal(d1.assetCovered, 2);
     assert.equal(d1.executed, 1);
     assert.equal(d1.verified, 0);
     assert.equal(d1.runs, 3);
     assert.equal(d1.failed, 1);
-    const s1 = systems.find(s => s.id === 's1')!;
+    const s1 = systems.find((s) => s.id === 's1')!;
     assert.equal(s1.capCount, 2);
     assert.equal(s1.executed, 1);
     assert.equal(s1.verified, 0);
     assert.equal(s1.unassignedCases, 1);
-    const s2 = systems.find(s => s.id === 's2')!;
+    const s2 = systems.find((s) => s.id === 's2')!;
     assert.equal(s2.verified, 1);
     assert.equal(s2.unassignedCases, 0);
   });
@@ -412,10 +551,7 @@ describe('variableSources', () => {
     { title: '登录', extract: [{ name: 'token' }] },
     { title: '纯查询' },
   ];
-  const scenarios = [
-    { name: '下单链路', steps: [{ extract: [{ name: 'orderId' }] }, {}] },
-    { name: '空场景' },
-  ];
+  const scenarios = [{ name: '下单链路', steps: [{ extract: [{ name: 'orderId' }] }, {}] }, { name: '空场景' }];
   it('finds case extracts and scenario step extracts', async () => {
     const { variableSources } = await import('./domain.ts');
     assert.deepEqual(variableSources('orderId', cases, scenarios), ['用例「创建订单」', '场景「下单链路」的步骤']);
@@ -455,19 +591,31 @@ describe('variableSuggestions', () => {
   it('lists dynamic built-ins first, then deduped extracts and matching environment keys', async () => {
     const { variableSuggestions } = await import('./domain.ts');
     const list = variableSuggestions(data, 'sys-1');
-    assert.deepEqual(list.slice(0, 4).map(s => s.name), ['$timestamp', '$isoTimestamp', '$uuid', '$randomString(8)']);
-    assert.deepEqual(list.slice(4).map(s => s.name), ['orderId', 'token', 'payId', 'region', 'trace']);
-    assert.equal(list.find(s => s.name === 'orderId')?.hint, '由用例「创建订单」提取');
-    assert.equal(list.find(s => s.name === 'token')?.kind, 'extract');
-    assert.equal(list.find(s => s.name === 'region')?.hint, '环境「交易联调」变量');
-    assert.equal(list.find(s => s.name === 'trace')?.hint, '环境「共享」变量');
+    assert.deepEqual(
+      list.slice(0, 4).map((s) => s.name),
+      ['$timestamp', '$isoTimestamp', '$uuid', '$randomString(8)'],
+    );
+    assert.deepEqual(
+      list.slice(4).map((s) => s.name),
+      ['orderId', 'token', 'payId', 'region', 'trace'],
+    );
+    assert.equal(list.find((s) => s.name === 'orderId')?.hint, '由用例「创建订单」提取');
+    assert.equal(list.find((s) => s.name === 'token')?.kind, 'extract');
+    assert.equal(list.find((s) => s.name === 'region')?.hint, '环境「交易联调」变量');
+    assert.equal(list.find((s) => s.name === 'trace')?.hint, '环境「共享」变量');
   });
   it('excludes self-extracted names and keeps secret names without values', async () => {
     const { variableSuggestions } = await import('./domain.ts');
     const list = variableSuggestions(data, 'sys-1', ['orderId']);
-    assert.equal(list.some(s => s.name === 'orderId'), false);
+    assert.equal(
+      list.some((s) => s.name === 'orderId'),
+      false,
+    );
     const shared = variableSuggestions({ cases: [], scenarios: [], environments: [{ name: '共享', secretKeys: ['apikey'] }] }, '');
-    assert.deepEqual(shared.slice(4).map(s => s.name), ['apikey']);
-    assert.equal(shared.find(s => s.name === 'apikey')?.hint.includes('密钥'), true);
+    assert.deepEqual(
+      shared.slice(4).map((s) => s.name),
+      ['apikey'],
+    );
+    assert.equal(shared.find((s) => s.name === 'apikey')?.hint.includes('密钥'), true);
   });
 });

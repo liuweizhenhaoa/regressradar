@@ -4,53 +4,518 @@ import { ArrowDown, ArrowLeft, ArrowUp, Copy, GitBranch, Play, Plus, Trash2, Zap
 import { automationLabel, capabilityOf, moveItem, parseArray, parseStringMap, pretty, validExtract } from './domain';
 import { QuickRun } from './QuickRun';
 import { useAction, useData, useStore } from './store';
-import { Alert, Badge, Button, Code, DeleteButton, Empty, Field, FormFooter, Modal, PageHeader, Panel, SelectField, TextArea, TextField, options, useBackToList } from './ui';
+import {
+  Alert,
+  Badge,
+  Button,
+  Code,
+  DeleteButton,
+  Empty,
+  Field,
+  FormFooter,
+  Modal,
+  PageHeader,
+  Panel,
+  SelectField,
+  TextArea,
+  TextField,
+  options,
+  useBackToList,
+} from './ui';
 import type { Extract, Module, Scenario, TestCase } from './types';
-interface StepDraft { key: string; caseId: string; variables: string; extract: string }
-function StepCaseField({ index, caseId, cases, modules, onChange }: { index: number; caseId: string; cases: TestCase[]; modules: Module[]; onChange: (v: string) => void }) {
+interface StepDraft {
+  key: string;
+  caseId: string;
+  variables: string;
+  extract: string;
+}
+function StepCaseField({
+  index,
+  caseId,
+  cases,
+  modules,
+  onChange,
+}: {
+  index: number;
+  caseId: string;
+  cases: TestCase[];
+  modules: Module[];
+  onChange: (v: string) => void;
+}) {
   const [query, setQuery] = useState('');
-  const [moduleId, setModuleId] = useState(() => cases.find(c => c.id === caseId)?.moduleId || '');
+  const [moduleId, setModuleId] = useState(() => cases.find((c) => c.id === caseId)?.moduleId || '');
   const q = query.trim().toLowerCase();
-  const matched = cases.filter(c => (!moduleId || c.moduleId === moduleId) && (!q || c.title.toLowerCase().includes(q) || c.id === caseId));
-  const pickCapability = (v: string) => { setModuleId(v); if (v && caseId && cases.find(c => c.id === caseId)?.moduleId !== v) onChange(''); };
-  return <div className="stack"><div className="form-grid"><SelectField label={`步骤 ${index} 能力`} value={moduleId} onChange={pickCapability} options={modules} placeholder="全部能力"/><Field label="关键词筛选"><input className="step-filter" aria-label={`筛选步骤 ${index} 分支用例`} placeholder="按关键词筛选分支用例，例如：余额不足" value={query} onChange={e => setQuery(e.target.value)}/></Field></div><SelectField label={`步骤 ${index} 分支用例 *`} value={caseId} onChange={onChange} options={matched.map(c => ({ id: c.id, name: `${moduleId ? '' : `${capabilityOf(modules, c)?.name || '未关联能力'} / `}${c.title} · ${automationLabel(c.automation)}` }))} required/>{(q || moduleId) && <span className="field-hint">匹配 {matched.length} 个分支用例{matched.length ? '' : '，请调整能力或关键词'}</span>}</div>;
+  const matched = cases.filter(
+    (c) => (!moduleId || c.moduleId === moduleId) && (!q || c.title.toLowerCase().includes(q) || c.id === caseId),
+  );
+  const pickCapability = (v: string) => {
+    setModuleId(v);
+    if (v && caseId && cases.find((c) => c.id === caseId)?.moduleId !== v) onChange('');
+  };
+  return (
+    <div className="stack">
+      <div className="form-grid">
+        <SelectField label={`步骤 ${index} 能力`} value={moduleId} onChange={pickCapability} options={modules} placeholder="全部能力" />
+        <Field label="关键词筛选">
+          <input
+            className="step-filter"
+            aria-label={`筛选步骤 ${index} 分支用例`}
+            placeholder="按关键词筛选分支用例，例如：余额不足"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </Field>
+      </div>
+      <SelectField
+        label={`步骤 ${index} 分支用例 *`}
+        value={caseId}
+        onChange={onChange}
+        options={matched.map((c) => ({
+          id: c.id,
+          name: `${moduleId ? '' : `${capabilityOf(modules, c)?.name || '未关联能力'} / `}${c.title} · ${automationLabel(c.automation)}`,
+        }))}
+        required
+      />
+      {(q || moduleId) && (
+        <span className="field-hint">
+          匹配 {matched.length} 个分支用例{matched.length ? '' : '，请调整能力或关键词'}
+        </span>
+      )}
+    </div>
+  );
 }
 function ScenarioEditor({ item, onClose }: { item?: Scenario; onClose: () => void }) {
-  const data = useData(); const { save } = useStore(); const action = useAction();
+  const data = useData();
+  const { save } = useStore();
+  const action = useAction();
   const errorRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!action.error || action.busy) return;
     errorRef.current?.focus();
     errorRef.current?.scrollIntoView({ block: 'center' });
   }, [action.error, action.busy]);
-  const [name, setName] = useState(item?.name || ''); const [description, setDescription] = useState(item?.description || ''); const [systemId, setSystemId] = useState(item?.systemId || ''); const [priority, setPriority] = useState(item?.priority || 'P1');
-  const [steps, setSteps] = useState<StepDraft[]>(() => (item?.steps || []).map(s => ({ key: crypto.randomUUID(), caseId: s.caseId, variables: pretty(s.variables), extract: pretty(s.extract) })));
-  const patchStep = (index: number, field: 'caseId' | 'variables' | 'extract', value: string) => setSteps(list => list.map((s, i) => i === index ? { ...s, [field]: value } : s));
-  return <Modal title={item ? '编辑回归场景' : '新建回归场景'} onClose={onClose} busy={action.busy}><form onSubmit={e => { e.preventDefault(); void action.act(async () => {
-    if (!name.trim()) throw new Error('请输入场景名称。'); if (!steps.length) throw new Error('场景需要至少一个步骤。');
-    const parsedSteps = steps.map((s, i) => { if (!data.cases.some(c => c.id === s.caseId)) throw new Error(`步骤 ${i + 1} 请选择有效的分支用例。`); return { caseId: s.caseId, variables: parseStringMap(s.variables, `步骤 ${i + 1} 变量`), extract: parseArray<Extract>(s.extract, `步骤 ${i + 1} 提取`, validExtract) }; });
-    await save('scenarios', { name, description, systemId: systemId || undefined, priority, steps: parsedSteps }, item?.id); onClose();
-  }); }}>{action.error && <div ref={errorRef} tabIndex={-1} aria-label="场景编辑错误"><Alert>{action.error}</Alert></div>}<fieldset className="form-section" disabled={action.busy}><div className="stack"><TextField label="场景名称 *" value={name} onChange={setName} required placeholder="例如：下单 → 支付 → 退款"/><TextArea label="场景描述" value={description} onChange={setDescription} rows={2}/><div className="form-grid"><SelectField label="所属系统（可选）" value={systemId} onChange={setSystemId} options={data.systems} placeholder="跨系统场景"/><SelectField label="场景优先级 *" value={priority} onChange={v => setPriority(v as Scenario['priority'])} options={options(['P0', 'P1', 'P2'])} required/></div><Alert type="info">场景 = 能力的有序组合：每一步先选能力，再选它的一个分支用例。前一步的响应可提取变量传给后续步骤，用上移 / 下移调整顺序。</Alert>{steps.map((s, i) => <div className="scenario-step" key={s.key}><div className="scenario-step-header"><span className="step-index">{String(i + 1).padStart(2, '0')}</span><h3>场景步骤</h3><div className="actions"><Button variant="ghost icon" aria-label={`上移步骤 ${i + 1}`} disabled={i === 0} onClick={() => setSteps(list => moveItem(list, i, i - 1))}><ArrowUp size={15}/></Button><Button variant="ghost icon" aria-label={`下移步骤 ${i + 1}`} disabled={i === steps.length - 1} onClick={() => setSteps(list => moveItem(list, i, i + 1))}><ArrowDown size={15}/></Button><Button variant="ghost icon" aria-label={`删除步骤 ${i + 1}`} onClick={() => setSteps(list => list.filter((_, n) => n !== i))}><Trash2 size={15}/></Button></div></div><div className="stack"><StepCaseField index={i + 1} caseId={s.caseId} cases={data.cases} modules={data.modules} onChange={v => patchStep(i, 'caseId', v)}/><div className="form-grid"><TextArea label={`步骤 ${i + 1} 输入变量 · JSON`} value={s.variables} onChange={v => patchStep(i, 'variables', v)} mono rows={3} hint={'字符串对象，如 {"userId":"{{createdUserId}}"}'}/><TextArea label={`步骤 ${i + 1} 响应提取 · JSON`} value={s.extract} onChange={v => patchStep(i, 'extract', v)} mono rows={3} hint={'如 [{"name":"orderId","path":"data.id"}]'}/></div></div></div>)}<Button onClick={() => setSteps(list => [...list, { key: crypto.randomUUID(), caseId: '', variables: '{}', extract: '[]' }])} disabled={!data.cases.length}><Plus size={14}/>添加步骤</Button>{!data.cases.length && <Alert type="warning">请先在用例库创建或导入分支用例。</Alert>}</div></fieldset><FormFooter busy={action.busy} onClose={onClose}/></form></Modal>;
+  const [name, setName] = useState(item?.name || '');
+  const [description, setDescription] = useState(item?.description || '');
+  const [systemId, setSystemId] = useState(item?.systemId || '');
+  const [priority, setPriority] = useState(item?.priority || 'P1');
+  const [steps, setSteps] = useState<StepDraft[]>(() =>
+    (item?.steps || []).map((s) => ({
+      key: crypto.randomUUID(),
+      caseId: s.caseId,
+      variables: pretty(s.variables),
+      extract: pretty(s.extract),
+    })),
+  );
+  const patchStep = (index: number, field: 'caseId' | 'variables' | 'extract', value: string) =>
+    setSteps((list) => list.map((s, i) => (i === index ? { ...s, [field]: value } : s)));
+  return (
+    <Modal title={item ? '编辑回归场景' : '新建回归场景'} onClose={onClose} busy={action.busy}>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void action.act(async () => {
+            if (!name.trim()) throw new Error('请输入场景名称。');
+            if (!steps.length) throw new Error('场景需要至少一个步骤。');
+            const parsedSteps = steps.map((s, i) => {
+              if (!data.cases.some((c) => c.id === s.caseId)) throw new Error(`步骤 ${i + 1} 请选择有效的分支用例。`);
+              return {
+                caseId: s.caseId,
+                variables: parseStringMap(s.variables, `步骤 ${i + 1} 变量`),
+                extract: parseArray<Extract>(s.extract, `步骤 ${i + 1} 提取`, validExtract),
+              };
+            });
+            await save('scenarios', { name, description, systemId: systemId || undefined, priority, steps: parsedSteps }, item?.id);
+            onClose();
+          });
+        }}
+      >
+        {action.error && (
+          <div ref={errorRef} tabIndex={-1} aria-label="场景编辑错误">
+            <Alert>{action.error}</Alert>
+          </div>
+        )}
+        <fieldset className="form-section" disabled={action.busy}>
+          <div className="stack">
+            <TextField label="场景名称 *" value={name} onChange={setName} required placeholder="例如：下单 → 支付 → 退款" />
+            <TextArea label="场景描述" value={description} onChange={setDescription} rows={2} />
+            <div className="form-grid">
+              <SelectField
+                label="所属系统（可选）"
+                value={systemId}
+                onChange={setSystemId}
+                options={data.systems}
+                placeholder="跨系统场景"
+              />
+              <SelectField
+                label="场景优先级 *"
+                value={priority}
+                onChange={(v) => setPriority(v as Scenario['priority'])}
+                options={options(['P0', 'P1', 'P2'])}
+                required
+              />
+            </div>
+            <Alert type="info">
+              场景 = 能力的有序组合：每一步先选能力，再选它的一个分支用例。前一步的响应可提取变量传给后续步骤，用上移 / 下移调整顺序。
+            </Alert>
+            {steps.map((s, i) => (
+              <div className="scenario-step" key={s.key}>
+                <div className="scenario-step-header">
+                  <span className="step-index">{String(i + 1).padStart(2, '0')}</span>
+                  <h3>场景步骤</h3>
+                  <div className="actions">
+                    <Button
+                      variant="ghost icon"
+                      aria-label={`上移步骤 ${i + 1}`}
+                      disabled={i === 0}
+                      onClick={() => setSteps((list) => moveItem(list, i, i - 1))}
+                    >
+                      <ArrowUp size={15} />
+                    </Button>
+                    <Button
+                      variant="ghost icon"
+                      aria-label={`下移步骤 ${i + 1}`}
+                      disabled={i === steps.length - 1}
+                      onClick={() => setSteps((list) => moveItem(list, i, i + 1))}
+                    >
+                      <ArrowDown size={15} />
+                    </Button>
+                    <Button
+                      variant="ghost icon"
+                      aria-label={`删除步骤 ${i + 1}`}
+                      onClick={() => setSteps((list) => list.filter((_, n) => n !== i))}
+                    >
+                      <Trash2 size={15} />
+                    </Button>
+                  </div>
+                </div>
+                <div className="stack">
+                  <StepCaseField
+                    index={i + 1}
+                    caseId={s.caseId}
+                    cases={data.cases}
+                    modules={data.modules}
+                    onChange={(v) => patchStep(i, 'caseId', v)}
+                  />
+                  <div className="form-grid">
+                    <TextArea
+                      label={`步骤 ${i + 1} 输入变量 · JSON`}
+                      value={s.variables}
+                      onChange={(v) => patchStep(i, 'variables', v)}
+                      mono
+                      rows={3}
+                      hint={'字符串对象，如 {"userId":"{{createdUserId}}"}'}
+                    />
+                    <TextArea
+                      label={`步骤 ${i + 1} 响应提取 · JSON`}
+                      value={s.extract}
+                      onChange={(v) => patchStep(i, 'extract', v)}
+                      mono
+                      rows={3}
+                      hint={'如 [{"name":"orderId","path":"data.id"}]'}
+                    />
+                  </div>
+                </div>
+              </div>
+            ))}
+            <Button
+              onClick={() => setSteps((list) => [...list, { key: crypto.randomUUID(), caseId: '', variables: '{}', extract: '[]' }])}
+              disabled={!data.cases.length}
+            >
+              <Plus size={14} />
+              添加步骤
+            </Button>
+            {!data.cases.length && <Alert type="warning">请先在用例库创建或导入分支用例。</Alert>}
+          </div>
+        </fieldset>
+        <FormFooter busy={action.busy} onClose={onClose} />
+      </form>
+    </Modal>
+  );
 }
 export function ScenariosPage() {
-  const data = useData(); const { mutate, notify } = useStore(); const [editing, setEditing] = useState<Scenario | 'new' | null>(null); const [params, setParams] = useSearchParams(); const [quick, setQuick] = useState<Scenario | null>(null);
+  const data = useData();
+  const { mutate, notify } = useStore();
+  const [editing, setEditing] = useState<Scenario | 'new' | null>(null);
+  const [params, setParams] = useSearchParams();
+  const [quick, setQuick] = useState<Scenario | null>(null);
   const [cloning, setCloning] = useState('');
   function cloneScenario(item: Scenario) {
     if (cloning) return;
     setCloning(item.id);
     void (async () => {
-      try { const copy = await mutate<Scenario>(`/scenarios/${encodeURIComponent(item.id)}/clone`); notify(`已复制场景「${copy.name}」`); }
-      catch (e) { notify(e instanceof Error ? e.message : '复制场景失败', 'error'); }
-      finally { setCloning(''); }
+      try {
+        const copy = await mutate<Scenario>(`/scenarios/${encodeURIComponent(item.id)}/clone`);
+        notify(`已复制场景「${copy.name}」`);
+      } catch (e) {
+        notify(e instanceof Error ? e.message : '复制场景失败', 'error');
+      } finally {
+        setCloning('');
+      }
     })();
   }
-  const query = params.get('q') || ''; const systemId = params.get('system') || ''; const priority = params.get('priority') || '';
-  function update(key: string, value: string) { const next = new URLSearchParams(params); if (value) next.set(key, value); else next.delete(key); setParams(next, { replace: true, flushSync: true }); }
-  const list = data.scenarios.filter(s => (!systemId || (systemId === 'cross-system' ? !s.systemId : s.systemId === systemId)) && (!priority || s.priority === priority) && `${s.name} ${s.description}`.toLowerCase().includes(query.trim().toLowerCase()));
-  return <><PageHeader eyebrow="业务链路" title="回归场景" description="把能力按业务顺序组合成一条链路：每一步选一个能力的分支用例，例如「登录 → 下单 → 支付」；前一步的响应可以传给下一步使用。" actions={<Button variant="primary" onClick={() => setEditing('new')} disabled={!data.cases.length}><Plus size={14}/>新建场景</Button>}/><div className="toolbar"><TextField label="搜索场景" value={query} onChange={v => update('q', v)} placeholder="场景名称或描述"/><SelectField label="所属系统" value={systemId} onChange={v => update('system', v)} options={[...data.systems, { id: 'cross-system', name: '跨系统场景' }]} placeholder="全部系统"/><SelectField label="优先级" value={priority} onChange={v => update('priority', v)} options={options(['P0', 'P1', 'P2'])} placeholder="全部优先级"/></div>{list.length ? <div className="grid">{list.map(s => <Panel key={s.id} title={<Link className="cell-title" to={`/scenarios/${s.id}`}>{s.name}</Link>} extra={<Badge value={s.priority}/>}><div className="stack"><p className="muted text-sm">{s.description || '未填写场景描述'}</p><div className="inline"><GitBranch size={15} className="muted"/><span className="text-sm">{s.steps.length} 个有序步骤</span><Badge>{data.systems.find(sys => sys.id === s.systemId)?.name || '跨系统'}</Badge></div><div className="inline">{s.steps.slice(0, 4).map((step, i) => { const c = data.cases.find(x => x.id === step.caseId); return <span className="tag" key={i} title={c?.title}>{i + 1}. {c?.title || '用例已删除'}</span>; })}{s.steps.length > 4 && <span className="muted text-sm">+{s.steps.length - 4}</span>}</div><div className="actions"><DeleteButton entity="scenarios" id={s.id} name={s.name}/><Button variant="small" busy={cloning === s.id} onClick={() => cloneScenario(s)} title="复制为新场景（名称加「副本」）"><Copy size={13}/>复制</Button><Button variant="small" onClick={() => setEditing(s)}>编辑场景</Button><Button variant="small" onClick={() => setQuick(s)} title="跳过向导，一步发起"><Zap size={13}/>快速执行</Button><Link className="btn small" to={`/regression?scenario=${s.id}`}><Play size={13}/>执行</Link></div></div></Panel>)}</div> : <Panel padded={false}><Empty title={data.scenarios.length ? '没有匹配的场景' : '还没有回归场景'} description={data.scenarios.length ? '当前筛选没有匹配结果，清除筛选可恢复查看已有场景。' : '先创建用例，再将它们组织成有序业务链路；Postman 导入也会生成场景。'} action={data.scenarios.length ? <Button onClick={() => setParams({}, { replace: true })}>清除筛选</Button> : <Link className="btn" to="/cases">前往用例库</Link>}/></Panel>}{editing && <ScenarioEditor item={editing === 'new' ? undefined : editing} onClose={() => setEditing(null)}/>}{quick && <QuickRun initial={{ name: `${quick.name} · 快速执行`, caseIds: [], scenarioIds: [quick.id] }} onClose={() => setQuick(null)}/>}</>;
+  const query = params.get('q') || '';
+  const systemId = params.get('system') || '';
+  const priority = params.get('priority') || '';
+  function update(key: string, value: string) {
+    const next = new URLSearchParams(params);
+    if (value) next.set(key, value);
+    else next.delete(key);
+    setParams(next, { replace: true, flushSync: true });
+  }
+  const list = data.scenarios.filter(
+    (s) =>
+      (!systemId || (systemId === 'cross-system' ? !s.systemId : s.systemId === systemId)) &&
+      (!priority || s.priority === priority) &&
+      `${s.name} ${s.description}`.toLowerCase().includes(query.trim().toLowerCase()),
+  );
+  return (
+    <>
+      <PageHeader
+        eyebrow="业务链路"
+        title="回归场景"
+        description="把能力按业务顺序组合成一条链路：每一步选一个能力的分支用例，例如「登录 → 下单 → 支付」；前一步的响应可以传给下一步使用。"
+        actions={
+          <Button variant="primary" onClick={() => setEditing('new')} disabled={!data.cases.length}>
+            <Plus size={14} />
+            新建场景
+          </Button>
+        }
+      />
+      <div className="toolbar">
+        <TextField label="搜索场景" value={query} onChange={(v) => update('q', v)} placeholder="场景名称或描述" />
+        <SelectField
+          label="所属系统"
+          value={systemId}
+          onChange={(v) => update('system', v)}
+          options={[...data.systems, { id: 'cross-system', name: '跨系统场景' }]}
+          placeholder="全部系统"
+        />
+        <SelectField
+          label="优先级"
+          value={priority}
+          onChange={(v) => update('priority', v)}
+          options={options(['P0', 'P1', 'P2'])}
+          placeholder="全部优先级"
+        />
+      </div>
+      {list.length ? (
+        <div className="grid">
+          {list.map((s) => (
+            <Panel
+              key={s.id}
+              title={
+                <Link className="cell-title" to={`/scenarios/${s.id}`}>
+                  {s.name}
+                </Link>
+              }
+              extra={<Badge value={s.priority} />}
+            >
+              <div className="stack">
+                <p className="muted text-sm">{s.description || '未填写场景描述'}</p>
+                <div className="inline">
+                  <GitBranch size={15} className="muted" />
+                  <span className="text-sm">{s.steps.length} 个有序步骤</span>
+                  <Badge>{data.systems.find((sys) => sys.id === s.systemId)?.name || '跨系统'}</Badge>
+                </div>
+                <div className="inline">
+                  {s.steps.slice(0, 4).map((step, i) => {
+                    const c = data.cases.find((x) => x.id === step.caseId);
+                    return (
+                      <span className="tag" key={i} title={c?.title}>
+                        {i + 1}. {c?.title || '用例已删除'}
+                      </span>
+                    );
+                  })}
+                  {s.steps.length > 4 && <span className="muted text-sm">+{s.steps.length - 4}</span>}
+                </div>
+                <div className="actions">
+                  <DeleteButton entity="scenarios" id={s.id} name={s.name} />
+                  <Button variant="small" busy={cloning === s.id} onClick={() => cloneScenario(s)} title="复制为新场景（名称加「副本」）">
+                    <Copy size={13} />
+                    复制
+                  </Button>
+                  <Button variant="small" onClick={() => setEditing(s)}>
+                    编辑场景
+                  </Button>
+                  <Button variant="small" onClick={() => setQuick(s)} title="跳过向导，一步发起">
+                    <Zap size={13} />
+                    快速执行
+                  </Button>
+                  <Link className="btn small" to={`/regression?scenario=${s.id}`}>
+                    <Play size={13} />
+                    执行
+                  </Link>
+                </div>
+              </div>
+            </Panel>
+          ))}
+        </div>
+      ) : (
+        <Panel padded={false}>
+          <Empty
+            title={data.scenarios.length ? '没有匹配的场景' : '还没有回归场景'}
+            description={
+              data.scenarios.length
+                ? '当前筛选没有匹配结果，清除筛选可恢复查看已有场景。'
+                : '先创建用例，再将它们组织成有序业务链路；Postman 导入也会生成场景。'
+            }
+            action={
+              data.scenarios.length ? (
+                <Button onClick={() => setParams({}, { replace: true })}>清除筛选</Button>
+              ) : (
+                <Link className="btn" to="/cases">
+                  前往用例库
+                </Link>
+              )
+            }
+          />
+        </Panel>
+      )}
+      {editing && <ScenarioEditor item={editing === 'new' ? undefined : editing} onClose={() => setEditing(null)} />}
+      {quick && (
+        <QuickRun initial={{ name: `${quick.name} · 快速执行`, caseIds: [], scenarioIds: [quick.id] }} onClose={() => setQuick(null)} />
+      )}
+    </>
+  );
 }
 export function ScenarioDetail() {
-  const { id } = useParams(); const data = useData(); const navigate = useNavigate(); const back = useBackToList('/scenarios'); const item = data.scenarios.find(s => s.id === id); const [edit, setEdit] = useState(false); const [quick, setQuick] = useState(false);
-  if (!item) return <Empty title="场景不存在或已删除" action={<Link className="btn" to="/scenarios">返回场景库</Link>}/>;
-  return <><div className="toolbar"><Button variant="ghost small" onClick={back}><ArrowLeft size={14}/>返回上一页</Button><Link className="btn ghost small" to="/scenarios">前往场景库</Link></div><PageHeader eyebrow={`场景 / ${data.systems.find(s => s.id === item.systemId)?.name || '未指定系统'}`} title={item.name} description={item.description || '有序业务回归链路'} actions={<><DeleteButton entity="scenarios" id={item.id} name={item.name} onDeleted={() => navigate('/scenarios')}/><Button onClick={() => setEdit(true)}>编辑与排序</Button><Button onClick={() => setQuick(true)} title="跳过向导，一步发起"><Zap size={14}/>快速执行</Button><Link className="btn primary" to={`/regression?scenario=${item.id}`}><Play size={14}/>执行场景</Link></>}/><div className="stack"><div className="inline"><Badge value={item.priority}/><Badge>{item.steps.length} 个步骤</Badge></div><Panel title={<span className="inline"><GitBranch size={15}/>能力组合链</span>} extra={<span className="text-sm muted">每一步 = 一个能力的一个分支情形</span>}><div className="compose-rail">{item.steps.map((step, i) => { const c = data.cases.find(x => x.id === step.caseId); const cap = c ? capabilityOf(data.modules, c) : undefined; return <div className="compose-node" key={i}><span className="step-index">{i + 1}</span>{cap ? <Link className="compose-cap" to={`/capabilities/${cap.id}`}>{cap.name}</Link> : <span className="compose-cap">{c ? '未关联能力' : '用例已删除'}</span>}<span className="compose-branch">{c?.title || '—'}</span></div>; })}</div></Panel>{item.steps.map((step, i) => { const c = data.cases.find(c => c.id === step.caseId); const cap = c ? capabilityOf(data.modules, c) : undefined; const hasVariables = Object.keys(step.variables || {}).length > 0; const hasExtract = !!step.extract?.length; return <Panel padded={false} key={i} title={<span className="inline"><span className="step-index">{i + 1}</span>{c ? <Link to={`/cases/${c.id}`}>{c.title}</Link> : '引用用例已删除'}</span>} extra={<span className="inline">{cap && <Link className="tag" to={`/capabilities/${cap.id}`}>{cap.name}</Link>}{c && <Badge>{automationLabel(c.automation)}</Badge>}</span>}>{(hasVariables || hasExtract) && <div className="panel-body"><details className="details"><summary>高级配置</summary><div className="details-content stack">{hasVariables && <div className="stack"><span className="text-sm muted">输入变量定义</span><Code value={step.variables}/></div>}{hasExtract && <div className="stack"><span className="text-sm muted">响应变量提取</span><Code value={step.extract}/></div>}</div></details></div>}</Panel>; })}</div>{edit && <ScenarioEditor item={item} onClose={() => setEdit(false)}/>}{quick && <QuickRun initial={{ name: `${item.name} · 快速执行`, caseIds: [], scenarioIds: [item.id] }} onClose={() => setQuick(false)}/>}</>;
+  const { id } = useParams();
+  const data = useData();
+  const navigate = useNavigate();
+  const back = useBackToList('/scenarios');
+  const item = data.scenarios.find((s) => s.id === id);
+  const [edit, setEdit] = useState(false);
+  const [quick, setQuick] = useState(false);
+  if (!item)
+    return (
+      <Empty
+        title="场景不存在或已删除"
+        action={
+          <Link className="btn" to="/scenarios">
+            返回场景库
+          </Link>
+        }
+      />
+    );
+  return (
+    <>
+      <div className="toolbar">
+        <Button variant="ghost small" onClick={back}>
+          <ArrowLeft size={14} />
+          返回上一页
+        </Button>
+        <Link className="btn ghost small" to="/scenarios">
+          前往场景库
+        </Link>
+      </div>
+      <PageHeader
+        eyebrow={`场景 / ${data.systems.find((s) => s.id === item.systemId)?.name || '未指定系统'}`}
+        title={item.name}
+        description={item.description || '有序业务回归链路'}
+        actions={
+          <>
+            <DeleteButton entity="scenarios" id={item.id} name={item.name} onDeleted={() => navigate('/scenarios')} />
+            <Button onClick={() => setEdit(true)}>编辑与排序</Button>
+            <Button onClick={() => setQuick(true)} title="跳过向导，一步发起">
+              <Zap size={14} />
+              快速执行
+            </Button>
+            <Link className="btn primary" to={`/regression?scenario=${item.id}`}>
+              <Play size={14} />
+              执行场景
+            </Link>
+          </>
+        }
+      />
+      <div className="stack">
+        <div className="inline">
+          <Badge value={item.priority} />
+          <Badge>{item.steps.length} 个步骤</Badge>
+        </div>
+        <Panel
+          title={
+            <span className="inline">
+              <GitBranch size={15} />
+              能力组合链
+            </span>
+          }
+          extra={<span className="text-sm muted">每一步 = 一个能力的一个分支情形</span>}
+        >
+          <div className="compose-rail">
+            {item.steps.map((step, i) => {
+              const c = data.cases.find((x) => x.id === step.caseId);
+              const cap = c ? capabilityOf(data.modules, c) : undefined;
+              return (
+                <div className="compose-node" key={i}>
+                  <span className="step-index">{i + 1}</span>
+                  {cap ? (
+                    <Link className="compose-cap" to={`/capabilities/${cap.id}`}>
+                      {cap.name}
+                    </Link>
+                  ) : (
+                    <span className="compose-cap">{c ? '未关联能力' : '用例已删除'}</span>
+                  )}
+                  <span className="compose-branch">{c?.title || '—'}</span>
+                </div>
+              );
+            })}
+          </div>
+        </Panel>
+        {item.steps.map((step, i) => {
+          const c = data.cases.find((c) => c.id === step.caseId);
+          const cap = c ? capabilityOf(data.modules, c) : undefined;
+          const hasVariables = Object.keys(step.variables || {}).length > 0;
+          const hasExtract = !!step.extract?.length;
+          return (
+            <Panel
+              padded={false}
+              key={i}
+              title={
+                <span className="inline">
+                  <span className="step-index">{i + 1}</span>
+                  {c ? <Link to={`/cases/${c.id}`}>{c.title}</Link> : '引用用例已删除'}
+                </span>
+              }
+              extra={
+                <span className="inline">
+                  {cap && (
+                    <Link className="tag" to={`/capabilities/${cap.id}`}>
+                      {cap.name}
+                    </Link>
+                  )}
+                  {c && <Badge>{automationLabel(c.automation)}</Badge>}
+                </span>
+              }
+            >
+              {(hasVariables || hasExtract) && (
+                <div className="panel-body">
+                  <details className="details">
+                    <summary>高级配置</summary>
+                    <div className="details-content stack">
+                      {hasVariables && (
+                        <div className="stack">
+                          <span className="text-sm muted">输入变量定义</span>
+                          <Code value={step.variables} />
+                        </div>
+                      )}
+                      {hasExtract && (
+                        <div className="stack">
+                          <span className="text-sm muted">响应变量提取</span>
+                          <Code value={step.extract} />
+                        </div>
+                      )}
+                    </div>
+                  </details>
+                </div>
+              )}
+            </Panel>
+          );
+        })}
+      </div>
+      {edit && <ScenarioEditor item={item} onClose={() => setEdit(false)} />}
+      {quick && (
+        <QuickRun initial={{ name: `${item.name} · 快速执行`, caseIds: [], scenarioIds: [item.id] }} onClose={() => setQuick(false)} />
+      )}
+    </>
+  );
 }

@@ -13,10 +13,20 @@ describe('trustworthy workspace decisions', () => {
   });
   it('includes error executions in recent outcomes', () => {
     const run = { id: 'broken', name: 'timeout', status: 'error', createdAt: '2026-11-19', stats: { total: 1, passed: 0 } };
-    assert.deepEqual(domain.runTrend([run]).map(r => r.id), ['broken']);
+    assert.deepEqual(
+      domain.runTrend([run]).map((r) => r.id),
+      ['broken'],
+    );
   });
   it('counts blocked attempts separately and never calls them verified', () => {
-    const result = domain.coverageRollup({ systems: [{ id: 's', name: '商城' }], domains: [], modules: [{ id: 'm', name: '支付', systemId: 's' }], cases: [], scenarios: [], stats: { m: { runs: 1, passed: 0, failed: 0, blocked: 1, lastRunAt: '2026-11-19', lastStatus: 'blocked' } } });
+    const result = domain.coverageRollup({
+      systems: [{ id: 's', name: '商城' }],
+      domains: [],
+      modules: [{ id: 'm', name: '支付', systemId: 's' }],
+      cases: [],
+      scenarios: [],
+      stats: { m: { runs: 1, passed: 0, failed: 0, blocked: 1, lastRunAt: '2026-11-19', lastStatus: 'blocked' } },
+    });
     assert.equal(result.systems[0].verified, 0);
     assert.equal(result.systems[0].executed, 1);
     assert.equal(result.systems[0].blocked, 1);
@@ -25,10 +35,12 @@ describe('trustworthy workspace decisions', () => {
 
 describe('workspace search context', () => {
   const data = {
-    systems: [{ id: 's', name: '订单系统' }], domains: [{ id: 'd', name: '核心域', systemId: 's' }],
+    systems: [{ id: 's', name: '订单系统' }],
+    domains: [{ id: 'd', name: '核心域', systemId: 's' }],
     modules: [{ id: 'm', name: '创建订单', systemId: 's', domainId: 'd' }],
     cases: [{ id: 'c', title: '下单成功', systemId: 's', tags: ['smoke'] }],
-    scenarios: [{ id: 'sc', name: '购买链路' }], changes: [{ id: 'ch', title: '折扣调整' }],
+    scenarios: [{ id: 'sc', name: '购买链路' }],
+    changes: [{ id: 'ch', title: '折扣调整' }],
   };
   it('finds capabilities by system or domain context', () => {
     assert.equal(typeof domain.searchAssets, 'function');

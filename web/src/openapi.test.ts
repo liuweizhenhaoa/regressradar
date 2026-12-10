@@ -1,14 +1,49 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  groupKeys, groupState, openApiSourcePayload, selectionSummary, specTypeLabel,
-  toggleGroup, toggleKey, validateOpenApiSource, variantLabel, type OpenApiPreviewCase,
+  groupKeys,
+  groupState,
+  openApiSourcePayload,
+  selectionSummary,
+  specTypeLabel,
+  toggleGroup,
+  toggleKey,
+  validateOpenApiSource,
+  variantLabel,
+  type OpenApiPreviewCase,
 } from './openapi.ts';
 
 const cases: OpenApiPreviewCase[] = [
-  { key: 'GET:/a:normal', title: 'A · 正常请求', capability: 'alpha', variant: 'normal', method: 'GET', path: '/a', priority: 'P1', assertions: [{ type: 'status', expected: 200 }] },
-  { key: 'GET:/a:missing:q', title: 'A · 缺少必填 q', capability: 'alpha', variant: 'missing', method: 'GET', path: '/a', priority: 'P2', assertions: [{ type: 'status', expected: 400 }] },
-  { key: 'POST:/b:normal', title: 'B · 正常请求', capability: 'beta', variant: 'normal', method: 'POST', path: '/b', priority: 'P1', assertions: [{ type: 'status', expected: 201 }] },
+  {
+    key: 'GET:/a:normal',
+    title: 'A · 正常请求',
+    capability: 'alpha',
+    variant: 'normal',
+    method: 'GET',
+    path: '/a',
+    priority: 'P1',
+    assertions: [{ type: 'status', expected: 200 }],
+  },
+  {
+    key: 'GET:/a:missing:q',
+    title: 'A · 缺少必填 q',
+    capability: 'alpha',
+    variant: 'missing',
+    method: 'GET',
+    path: '/a',
+    priority: 'P2',
+    assertions: [{ type: 'status', expected: 400 }],
+  },
+  {
+    key: 'POST:/b:normal',
+    title: 'B · 正常请求',
+    capability: 'beta',
+    variant: 'normal',
+    method: 'POST',
+    path: '/b',
+    priority: 'P1',
+    assertions: [{ type: 'status', expected: 201 }],
+  },
 ];
 
 test('来源校验：必须二选一', () => {
@@ -19,13 +54,13 @@ test('来源校验：必须二选一', () => {
 });
 
 test('来源校验：URL 协议与凭据', () => {
-  assert.ok(validateOpenApiSource('', 'ftp://x/y').some(e => e.includes('http')));
-  assert.ok(validateOpenApiSource('', 'not a url').some(e => e.includes('格式')));
-  assert.ok(validateOpenApiSource('', 'http://user:pass@x/y').some(e => e.includes('凭据')));
+  assert.ok(validateOpenApiSource('', 'ftp://x/y').some((e) => e.includes('http')));
+  assert.ok(validateOpenApiSource('', 'not a url').some((e) => e.includes('格式')));
+  assert.ok(validateOpenApiSource('', 'http://user:pass@x/y').some((e) => e.includes('凭据')));
 });
 
 test('来源校验：超过 10 MB 拒绝', () => {
-  assert.ok(validateOpenApiSource('x'.repeat(10_000_001), '').some(e => e.includes('10 MB')));
+  assert.ok(validateOpenApiSource('x'.repeat(10_000_001), '').some((e) => e.includes('10 MB')));
 });
 
 test('payload：URL 优先且去空白', () => {
@@ -34,7 +69,7 @@ test('payload：URL 优先且去空白', () => {
 });
 
 test('勾选：单条切换与整组切换', () => {
-  const all = cases.map(c => c.key);
+  const all = cases.map((c) => c.key);
   assert.deepEqual(toggleKey(all, cases[0].key), all.slice(1));
   assert.deepEqual(toggleKey([], cases[0].key), [cases[0].key]);
   const alpha = groupKeys(cases, 'alpha');

@@ -5,17 +5,36 @@ import { readFileSync } from 'node:fs';
 const source = (name: string) => readFileSync(new URL(name, import.meta.url), 'utf8');
 test('case editor exposes basic/execution/validation groups and explicit safe-draft choices', () => {
   const text = source('./CaseEditor.tsx');
-  for (const fragment of ['<legend>基础信息</legend>', '<legend>执行配置</legend>', '<legend>校验与提取</legend>',
-    '<summary>高级：断言 JSON</summary>', '<summary>高级：提取 JSON</summary>', '恢复基础草稿', '保留基础草稿并关闭', '清除基础草稿并关闭', 'dirty={dirty}']) assert.ok(text.includes(fragment), fragment);
+  for (const fragment of [
+    '<legend>基础信息</legend>',
+    '<legend>执行配置</legend>',
+    '<legend>校验与提取</legend>',
+    '<summary>高级：断言 JSON</summary>',
+    '<summary>高级：提取 JSON</summary>',
+    '恢复基础草稿',
+    '保留基础草稿并关闭',
+    '清除基础草稿并关闭',
+    'dirty={dirty}',
+  ])
+    assert.ok(text.includes(fragment), fragment);
 });
 test('settings separates daily AI configuration from operations and guards dirty state', () => {
   const text = source('./Settings.tsx');
-  for (const fragment of ['useUnsavedChanges(', 'setBaseline(', '<summary>运维与企业集成</summary>', '日常 AI 配置']) assert.ok(text.includes(fragment), fragment);
+  for (const fragment of ['useUnsavedChanges(', 'setBaseline(', '<summary>运维与企业集成</summary>', '日常 AI 配置'])
+    assert.ok(text.includes(fragment), fragment);
   assert.equal(/localStorage|sessionStorage/.test(text), false);
 });
 test('environment surface has name-based caution, configuration gap labels and actual address', () => {
   const text = source('./Environments.tsx');
-  for (const fragment of ['名称含生产 / prod', '不能据此确认是真正生产环境', '待补充变量 / 密钥', 'env.baseUrl', 'useUnsavedChanges(', 'dirty={dirty}']) assert.ok(text.includes(fragment), fragment);
+  for (const fragment of [
+    '名称含生产 / prod',
+    '不能据此确认是真正生产环境',
+    '待补充变量 / 密钥',
+    'env.baseUrl',
+    'useUnsavedChanges(',
+    'dirty={dirty}',
+  ])
+    assert.ok(text.includes(fragment), fragment);
 });
 
 import * as safety from './editingSafety.ts';
@@ -23,56 +42,110 @@ import * as safety from './editingSafety.ts';
 test('close protection blocks busy work and asks only for actual changes', () => {
   assert.equal(typeof safety.allowLeave, 'function');
   let confirmations = 0;
-  const confirm = () => { confirmations++; return false; };
+  const confirm = () => {
+    confirmations++;
+    return false;
+  };
   assert.equal(safety.allowLeave({ dirty: false, busy: false }, confirm), true);
   assert.equal(safety.allowLeave({ dirty: true, busy: true }, confirm), false);
   assert.equal(confirmations, 0);
   assert.equal(safety.allowLeave({ dirty: true, busy: false }, confirm), false);
   assert.equal(confirmations, 1);
-  assert.equal(safety.allowLeave({ dirty: true, busy: false }, () => true), true);
+  assert.equal(
+    safety.allowLeave({ dirty: true, busy: false }, () => true),
+    true,
+  );
 });
 
 test('router guard cancels before push/replace/go and restores methods without history repair', () => {
   assert.equal(typeof safety.guardNavigator, 'function');
   const calls: unknown[][] = [];
   const navigator = {
-    push(...args: unknown[]) { calls.push(['push', ...args]); },
-    replace(...args: unknown[]) { calls.push(['replace', ...args]); },
-    go(...args: unknown[]) { calls.push(['go', ...args]); },
+    push(...args: unknown[]) {
+      calls.push(['push', ...args]);
+    },
+    replace(...args: unknown[]) {
+      calls.push(['replace', ...args]);
+    },
+    go(...args: unknown[]) {
+      calls.push(['go', ...args]);
+    },
   };
   const originals = { ...navigator };
-  let dirty = true; let accepted = false; let confirmations = 0;
-  const detach = safety.guardNavigator(navigator, () => ({ dirty, busy: false }), () => { confirmations++; return accepted; });
+  let dirty = true;
+  let accepted = false;
+  let confirmations = 0;
+  const detach = safety.guardNavigator(
+    navigator,
+    () => ({ dirty, busy: false }),
+    () => {
+      confirmations++;
+      return accepted;
+    },
+  );
   navigator.push('/cases', { source: 'test' }, { preventScrollReset: true });
-  navigator.replace('/settings'); navigator.go(-1);
+  navigator.replace('/settings');
+  navigator.go(-1);
   assert.deepEqual(calls, []);
   accepted = true;
   navigator.push('/cases', { source: 'test' }, { preventScrollReset: true });
   assert.deepEqual(calls, [['push', '/cases', { source: 'test' }, { preventScrollReset: true }]]);
-  dirty = false; navigator.go(-1);
+  dirty = false;
+  navigator.go(-1);
   assert.equal(confirmations, 4);
-  detach(); assert.deepEqual(navigator, originals);
+  detach();
+  assert.deepEqual(navigator, originals);
 });
 
 test('nested guards confirm once, busy wins, out-of-order cleanup remains guarded', () => {
   assert.equal(typeof safety.guardNavigator, 'function');
-  let calls = 0; let confirmations = 0; let busy = true;
-  const navigator = { push() { calls++; }, replace() {}, go() {} };
+  let calls = 0;
+  let confirmations = 0;
+  let busy = true;
+  const navigator = {
+    push() {
+      calls++;
+    },
+    replace() {},
+    go() {},
+  };
   const original = navigator.push;
-  const confirm = () => { confirmations++; return true; };
+  const confirm = () => {
+    confirmations++;
+    return true;
+  };
   const removeOuter = safety.guardNavigator(navigator, () => ({ dirty: true, busy: false }), confirm);
   const removeInner = safety.guardNavigator(navigator, () => ({ dirty: true, busy }), confirm);
-  navigator.push(); assert.equal(calls, 0); assert.equal(confirmations, 0);
-  busy = false; navigator.push(); assert.equal(calls, 1); assert.equal(confirmations, 1);
-  removeOuter(); navigator.push(); assert.equal(confirmations, 2);
-  removeInner(); assert.equal(navigator.push, original);
+  navigator.push();
+  assert.equal(calls, 0);
+  assert.equal(confirmations, 0);
+  busy = false;
+  navigator.push();
+  assert.equal(calls, 1);
+  assert.equal(confirmations, 1);
+  removeOuter();
+  navigator.push();
+  assert.equal(confirmations, 2);
+  removeInner();
+  assert.equal(navigator.push, original);
 });
 
 test('safe draft serializes and restores only explicit basic metadata', () => {
   assert.equal(typeof safety.encodeCaseDraft, 'function');
-  const input = { title: '支付检查', systemId: 's1', moduleId: 'm1', type: 'API', priority: 'P1',
-    request: { headers: { Authorization: 'secret' }, body: 'secret' }, browserSteps: [{ action: 'fill', value: 'secret' }],
-    steps: 'secret', expected: 'secret', tags: ['secret'], secrets: { token: 'secret' }, apiKey: 'secret' };
+  const input = {
+    title: '支付检查',
+    systemId: 's1',
+    moduleId: 'm1',
+    type: 'API',
+    priority: 'P1',
+    request: { headers: { Authorization: 'secret' }, body: 'secret' },
+    browserSteps: [{ action: 'fill', value: 'secret' }],
+    steps: 'secret',
+    expected: 'secret',
+    tags: ['secret'],
+    secrets: { token: 'secret' },
+    apiKey: 'secret',
+  };
   const encoded = safety.encodeCaseDraft(input);
   assert.equal(encoded.includes('secret'), false);
   assert.deepEqual(safety.decodeCaseDraft(encoded), { title: '支付检查', systemId: 's1', moduleId: 'm1', type: 'API', priority: 'P1' });
@@ -94,10 +167,14 @@ test('form snapshots compare values, include unchecked controls, and ignore disa
   ];
   const root = { querySelectorAll: () => controls } as unknown as HTMLElement;
   const baseline = safety.formSnapshot(root);
-  controls[0].disabled = true; assert.equal(safety.formSnapshot(root), baseline);
-  controls[0].value = 'changed'; assert.notEqual(safety.formSnapshot(root), baseline);
-  controls[0].value = 'initial'; assert.equal(safety.formSnapshot(root), baseline);
-  controls[1].checked = true; assert.notEqual(safety.formSnapshot(root), baseline);
+  controls[0].disabled = true;
+  assert.equal(safety.formSnapshot(root), baseline);
+  controls[0].value = 'changed';
+  assert.notEqual(safety.formSnapshot(root), baseline);
+  controls[0].value = 'initial';
+  assert.equal(safety.formSnapshot(root), baseline);
+  controls[1].checked = true;
+  assert.notEqual(safety.formSnapshot(root), baseline);
 });
 
 test('parent modal snapshot ignores controls belonging to a nested dialog', () => {

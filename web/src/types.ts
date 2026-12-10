@@ -1,35 +1,187 @@
 export type Priority = 'P0' | 'P1' | 'P2';
 export type StringMap = Record<string, string>;
-export interface System { id: string; name: string; code: string; owner: string; description: string; dependencies: string[] }
-export interface Domain { id: string; name: string; systemId: string; description: string }
-export interface Module { id: string; name: string; systemId: string; domainId?: string; paths: string[]; dependencies: string[] }
-export interface ChangeLogEntry { at: string; actor: string; action: string; fields: string[] }
-export interface Environment { id: string; name: string; systemId?: string | null; baseUrl: string; variables: StringMap; secretKeys: string[]; changeLog?: ChangeLogEntry[] }
-export interface Assertion { type: 'status' | 'json' | 'contains'; path?: string; expected: unknown }
-export interface Extract { name: string; path: string }
-export interface BrowserStep { action: 'goto' | 'click' | 'fill' | 'expect_text' | 'expect_url'; selector?: string; value?: string; sensitive?: boolean }
-export interface TestCase {
-  id: string; title: string; systemId: string; moduleId?: string;
-  type: 'API' | 'UI' | 'UNIT' | 'E2E' | 'MANUAL'; priority: Priority; tags: string[];
-  steps: string; expected: string; automation: 'http' | 'postman' | 'browser' | 'manual';
-  request: { method: string; url: string; headers: StringMap; body: string; timeout: number };
-  assertions: Assertion[]; extract: Extract[]; browserSteps: BrowserStep[];
-  collectionId?: string; itemId?: string;
+export interface System {
+  id: string;
+  name: string;
+  code: string;
+  owner: string;
+  description: string;
+  dependencies: string[];
 }
-export interface ScenarioStep { caseId: string; variables: StringMap; extract: Extract[] }
-export interface Scenario { id: string; name: string; description: string; systemId?: string; priority: Priority; steps: ScenarioStep[] }
-export interface ChangeValidation { status: 'unanalysed' | 'stale' | 'unrun' | 'running' | 'failed' | 'passed'; lastRunId?: string }
-export interface Change { id: string; title: string; description: string; diff: string; modules: string[]; prUrl?: string; validation?: ChangeValidation }
-export interface Analysis { provider: 'rules' | 'llm'; recommendations: { caseId: string; score: number; reason: string }[]; scenarioIds: string[]; impactedModuleIds: string[]; risks: string[]; summary: string; analyzedAt?: string; sourceFingerprint?: string | null; stale?: boolean; fileMatches?: { path: string; moduleIds: string[] }[] }
+export interface Domain {
+  id: string;
+  name: string;
+  systemId: string;
+  description: string;
+}
+export interface Module {
+  id: string;
+  name: string;
+  systemId: string;
+  domainId?: string;
+  paths: string[];
+  dependencies: string[];
+}
+export interface ChangeLogEntry {
+  at: string;
+  actor: string;
+  action: string;
+  fields: string[];
+}
+export interface Environment {
+  id: string;
+  name: string;
+  systemId?: string | null;
+  baseUrl: string;
+  variables: StringMap;
+  secretKeys: string[];
+  changeLog?: ChangeLogEntry[];
+}
+export interface Assertion {
+  type: 'status' | 'json' | 'contains';
+  path?: string;
+  expected: unknown;
+}
+export interface Extract {
+  name: string;
+  path: string;
+}
+export interface BrowserStep {
+  action: 'goto' | 'click' | 'fill' | 'expect_text' | 'expect_url';
+  selector?: string;
+  value?: string;
+  sensitive?: boolean;
+}
+export interface TestCase {
+  id: string;
+  title: string;
+  systemId: string;
+  moduleId?: string;
+  type: 'API' | 'UI' | 'UNIT' | 'E2E' | 'MANUAL';
+  priority: Priority;
+  tags: string[];
+  steps: string;
+  expected: string;
+  automation: 'http' | 'postman' | 'browser' | 'manual';
+  request: { method: string; url: string; headers: StringMap; body: string; timeout: number };
+  assertions: Assertion[];
+  extract: Extract[];
+  browserSteps: BrowserStep[];
+  collectionId?: string;
+  itemId?: string;
+}
+export interface ScenarioStep {
+  caseId: string;
+  variables: StringMap;
+  extract: Extract[];
+}
+export interface Scenario {
+  id: string;
+  name: string;
+  description: string;
+  systemId?: string;
+  priority: Priority;
+  steps: ScenarioStep[];
+}
+export interface ChangeValidation {
+  status: 'unanalysed' | 'stale' | 'unrun' | 'running' | 'failed' | 'passed';
+  lastRunId?: string;
+}
+export interface Change {
+  id: string;
+  title: string;
+  description: string;
+  diff: string;
+  modules: string[];
+  prUrl?: string;
+  validation?: ChangeValidation;
+}
+export interface Analysis {
+  provider: 'rules' | 'llm';
+  recommendations: { caseId: string; score: number; reason: string }[];
+  scenarioIds: string[];
+  impactedModuleIds: string[];
+  risks: string[];
+  summary: string;
+  analyzedAt?: string;
+  sourceFingerprint?: string | null;
+  stale?: boolean;
+  fileMatches?: { path: string; moduleIds: string[] }[];
+}
 export type RunStatus = 'queued' | 'running' | 'passed' | 'failed' | 'cancelled' | 'error';
-export interface Result { id: string; caseId?: string; scenarioId?: string; name: string; status: RunStatus | 'blocked'; durationMs: number; assertions: { name: string; passed: boolean; error?: string }[]; error?: string; logs: string[]; response?: { status: number; body: unknown }; steps?: Result[] }
-export interface CapabilitySummaryItem { resultId?: string; stepId?: string | null; name: string; status: string; source: string | null; error: string }
-export interface CapabilitySummaryGroup { moduleId: string | null; capability: string; system: string | null; status: 'failed' | 'blocked' | 'pending' | 'passed'; total: number; passed: number; failed: number; blocked: number; items: CapabilitySummaryItem[] }
-export interface Run { id: string; name: string; status: RunStatus; caseIds: string[]; scenarioIds: string[]; environmentId: string; changeId?: string; createdAt: string; startedAt?: string; finishedAt?: string; results: Result[]; logs: string[]; stats: { total: number; passed: number; failed: number; blocked: number }; capabilitySummary?: CapabilitySummaryGroup[]; configurationChanges?: string[] }
-export type RunSummary = Pick<Run, 'id' | 'name' | 'status' | 'environmentId' | 'changeId' | 'createdAt' | 'startedAt' | 'finishedAt' | 'stats'>;
-export interface RunPage { items: RunSummary[]; total: number; limit: number; offset: number; activeTotal: number }
-export interface RunInput { name: string; changeId?: string; environmentId: string; caseIds: string[]; scenarioIds: string[]; parallel: number; retries: number; failFast: boolean }
-export interface Settings { ai: { enabled: boolean; baseUrl: string; model: string; hasKey: boolean } }
+export interface Result {
+  id: string;
+  caseId?: string;
+  scenarioId?: string;
+  name: string;
+  status: RunStatus | 'blocked';
+  durationMs: number;
+  assertions: { name: string; passed: boolean; error?: string }[];
+  error?: string;
+  logs: string[];
+  response?: { status: number; body: unknown };
+  steps?: Result[];
+}
+export interface CapabilitySummaryItem {
+  resultId?: string;
+  stepId?: string | null;
+  name: string;
+  status: string;
+  source: string | null;
+  error: string;
+}
+export interface CapabilitySummaryGroup {
+  moduleId: string | null;
+  capability: string;
+  system: string | null;
+  status: 'failed' | 'blocked' | 'pending' | 'passed';
+  total: number;
+  passed: number;
+  failed: number;
+  blocked: number;
+  items: CapabilitySummaryItem[];
+}
+export interface Run {
+  id: string;
+  name: string;
+  status: RunStatus;
+  caseIds: string[];
+  scenarioIds: string[];
+  environmentId: string;
+  changeId?: string;
+  createdAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+  results: Result[];
+  logs: string[];
+  stats: { total: number; passed: number; failed: number; blocked: number };
+  capabilitySummary?: CapabilitySummaryGroup[];
+  configurationChanges?: string[];
+}
+export type RunSummary = Pick<
+  Run,
+  'id' | 'name' | 'status' | 'environmentId' | 'changeId' | 'createdAt' | 'startedAt' | 'finishedAt' | 'stats'
+>;
+export interface RunPage {
+  items: RunSummary[];
+  total: number;
+  limit: number;
+  offset: number;
+  activeTotal: number;
+}
+export interface RunInput {
+  name: string;
+  changeId?: string;
+  environmentId: string;
+  caseIds: string[];
+  scenarioIds: string[];
+  parallel: number;
+  retries: number;
+  failFast: boolean;
+}
+export interface Settings {
+  ai: { enabled: boolean; baseUrl: string; model: string; hasKey: boolean };
+}
 export interface QuickRequestResult {
   executionStatus: 'passed' | 'failed' | 'blocked' | 'error' | 'cancelled';
   httpStatus: number | null;
@@ -40,6 +192,27 @@ export interface QuickRequestResult {
   logs: string[];
   error?: string;
 }
-export interface Bootstrap { mode: 'local' | 'standalone'; enterprise: { identity: 'reserved'; authorization: 'reserved'; audit: 'reserved' }; systems: System[]; domains: Domain[]; modules: Module[]; environments: Environment[]; cases: TestCase[]; scenarios: Scenario[]; changes: Change[]; runs: RunSummary[]; runCounts: { total: number; active: number }; settings: Settings }
-export interface EntityMap { systems: System; domains: Domain; modules: Module; environments: Environment; cases: TestCase; scenarios: Scenario; changes: Change }
+export interface Bootstrap {
+  mode: 'local' | 'standalone';
+  enterprise: { identity: 'reserved'; authorization: 'reserved'; audit: 'reserved' };
+  systems: System[];
+  domains: Domain[];
+  modules: Module[];
+  environments: Environment[];
+  cases: TestCase[];
+  scenarios: Scenario[];
+  changes: Change[];
+  runs: RunSummary[];
+  runCounts: { total: number; active: number };
+  settings: Settings;
+}
+export interface EntityMap {
+  systems: System;
+  domains: Domain;
+  modules: Module;
+  environments: Environment;
+  cases: TestCase;
+  scenarios: Scenario;
+  changes: Change;
+}
 export type EntityName = keyof EntityMap;

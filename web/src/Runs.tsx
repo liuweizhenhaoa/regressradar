@@ -3,54 +3,376 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, CheckCircle2, Download, Play, RefreshCw, RotateCw, Square, XCircle } from 'lucide-react';
 import { api, downloadReport } from './api';
 import { QuickRun } from './QuickRun';
-import { durationLabel, formatMs, errorMessage, formatDate, isActive, canRetry, relativeTime, resultHint, resultCounts, readRunList, runListSearch, assertionLabel, displayResultError, RUN_PAGE_SIZES } from './domain';
+import {
+  durationLabel,
+  formatMs,
+  errorMessage,
+  formatDate,
+  isActive,
+  canRetry,
+  relativeTime,
+  resultHint,
+  resultCounts,
+  readRunList,
+  runListSearch,
+  assertionLabel,
+  displayResultError,
+  RUN_PAGE_SIZES,
+} from './domain';
 import { useAction, useData, useStore } from './store';
-import { Alert, Badge, Button, Code, Empty, Loading, Modal, PageHeader, Panel, SelectField, TextField, statusLabel, useBackToList } from './ui';
+import {
+  Alert,
+  Badge,
+  Button,
+  Code,
+  Empty,
+  Loading,
+  Modal,
+  PageHeader,
+  Panel,
+  SelectField,
+  TextField,
+  statusLabel,
+  useBackToList,
+} from './ui';
 import type { Result, Run, RunPage, RunSummary } from './types';
-export function RunTable({ runs, compact = false, onRerun, onCancel, onReport }: { runs: RunSummary[]; compact?: boolean; onRerun?: (run: RunSummary) => void; onCancel?: (run: RunSummary) => void; onReport?: (run: RunSummary) => void }) {
-  const data = useData(); const navigate = useNavigate();
+export function RunTable({
+  runs,
+  compact = false,
+  onRerun,
+  onCancel,
+  onReport,
+}: {
+  runs: RunSummary[];
+  compact?: boolean;
+  onRerun?: (run: RunSummary) => void;
+  onCancel?: (run: RunSummary) => void;
+  onReport?: (run: RunSummary) => void;
+}) {
+  const data = useData();
+  const navigate = useNavigate();
   const withActions = !compact && !!(onRerun || onCancel || onReport);
-  return <div className="table-scroll"><table className={`runs-table ${compact ? 'compact' : ''}`}><thead><tr><th>任务</th><th>状态</th><th>结果</th>{!compact && <th>执行环境</th>}<th>创建时间</th>{withActions && <th>操作</th>}</tr></thead><tbody>{runs.map(run => {
-    const change = run.changeId ? data.changes.find(c => c.id === run.changeId) : undefined;
-    const duration = durationLabel(run.startedAt, run.finishedAt);
-    const active = isActive(run.status);
-    return <tr key={run.id} className={`row-link ${run.status === 'failed' || run.status === 'error' ? 'row-bad' : ''}`} onClick={e => { if ((e.target as HTMLElement).closest('a,button')) return; navigate(`/runs/${run.id}`); }}><td><Link className="cell-title" to={`/runs/${run.id}`}>{run.name}</Link><div className="cell-sub">{duration ? `耗时 ${duration} · ` : ''}{change ? `变更：${change.title}` : '未关联变更'}</div></td><td><Badge value={run.status}/></td><td><span className={run.stats.passed ? 'text-success' : 'muted'}>{run.stats.passed}</span><span className="muted"> / {run.stats.total}</span>{run.stats.failed > 0 && <span className="text-danger"> · {run.stats.failed} 失败</span>}{run.stats.blocked > 0 && <span className="text-warning"> · {run.stats.blocked} 阻塞</span>}</td>{!compact && <td>{data.environments.find(e => e.id === run.environmentId)?.name || '环境已删除'}</td>}<td className="text-sm muted" title={formatDate(run.createdAt)}>{relativeTime(run.createdAt)}</td>{withActions && <td><div className="table-actions">{onRerun && <Button variant="ghost small" title="按最新配置重跑" aria-label={`按最新配置重跑 ${run.name}`} onClick={() => onRerun(run)}><RotateCw size={13}/></Button>}{onReport && <Button variant="ghost small" title={active ? '任务结束后可下载报告' : '下载 HTML 报告'} aria-label={`下载报告 ${run.name}`} disabled={active} onClick={() => onReport(run)}><Download size={13}/></Button>}{onCancel && active && <Button variant="ghost small" title="取消执行" aria-label={`取消 ${run.name}`} onClick={() => onCancel(run)}><Square size={13}/></Button>}</div></td>}</tr>;
-  })}</tbody></table></div>;
+  return (
+    <div className="table-scroll">
+      <table className={`runs-table ${compact ? 'compact' : ''}`}>
+        <thead>
+          <tr>
+            <th>任务</th>
+            <th>状态</th>
+            <th>结果</th>
+            {!compact && <th>执行环境</th>}
+            <th>创建时间</th>
+            {withActions && <th>操作</th>}
+          </tr>
+        </thead>
+        <tbody>
+          {runs.map((run) => {
+            const change = run.changeId ? data.changes.find((c) => c.id === run.changeId) : undefined;
+            const duration = durationLabel(run.startedAt, run.finishedAt);
+            const active = isActive(run.status);
+            return (
+              <tr
+                key={run.id}
+                className={`row-link ${run.status === 'failed' || run.status === 'error' ? 'row-bad' : ''}`}
+                onClick={(e) => {
+                  if ((e.target as HTMLElement).closest('a,button')) return;
+                  navigate(`/runs/${run.id}`);
+                }}
+              >
+                <td>
+                  <Link className="cell-title" to={`/runs/${run.id}`}>
+                    {run.name}
+                  </Link>
+                  <div className="cell-sub">
+                    {duration ? `耗时 ${duration} · ` : ''}
+                    {change ? `变更：${change.title}` : '未关联变更'}
+                  </div>
+                </td>
+                <td>
+                  <Badge value={run.status} />
+                </td>
+                <td>
+                  <span className={run.stats.passed ? 'text-success' : 'muted'}>{run.stats.passed}</span>
+                  <span className="muted"> / {run.stats.total}</span>
+                  {run.stats.failed > 0 && <span className="text-danger"> · {run.stats.failed} 失败</span>}
+                  {run.stats.blocked > 0 && <span className="text-warning"> · {run.stats.blocked} 阻塞</span>}
+                </td>
+                {!compact && <td>{data.environments.find((e) => e.id === run.environmentId)?.name || '环境已删除'}</td>}
+                <td className="text-sm muted" title={formatDate(run.createdAt)}>
+                  {relativeTime(run.createdAt)}
+                </td>
+                {withActions && (
+                  <td>
+                    <div className="table-actions">
+                      {onRerun && (
+                        <Button
+                          variant="ghost small"
+                          title="按最新配置重跑"
+                          aria-label={`按最新配置重跑 ${run.name}`}
+                          onClick={() => onRerun(run)}
+                        >
+                          <RotateCw size={13} />
+                        </Button>
+                      )}
+                      {onReport && (
+                        <Button
+                          variant="ghost small"
+                          title={active ? '任务结束后可下载报告' : '下载 HTML 报告'}
+                          aria-label={`下载报告 ${run.name}`}
+                          disabled={active}
+                          onClick={() => onReport(run)}
+                        >
+                          <Download size={13} />
+                        </Button>
+                      )}
+                      {onCancel && active && (
+                        <Button variant="ghost small" title="取消执行" aria-label={`取消 ${run.name}`} onClick={() => onCancel(run)}>
+                          <Square size={13} />
+                        </Button>
+                      )}
+                    </div>
+                  </td>
+                )}
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
 }
 const runPageCache = new Map<string, RunPage>();
 export function RunsPage() {
-  const data = useData(); const { refresh, mutate, notify } = useStore(); const [params, setParams] = useSearchParams();
-  const action = useAction(); const report = useAction(); const rerunAction = useAction();
+  const data = useData();
+  const { refresh, mutate, notify } = useStore();
+  const [params, setParams] = useSearchParams();
+  const action = useAction();
+  const report = useAction();
+  const rerunAction = useAction();
   const [rerun, setRerun] = useState<Run | null>(null);
-  const list = readRunList(params); const search = list.query.trim(); const status = list.status; const offset = list.offset; const size = list.size;
+  const list = readRunList(params);
+  const search = list.query.trim();
+  const status = list.status;
+  const offset = list.offset;
+  const size = list.size;
   const cacheKey = `${offset}|${status}|${search}|${size}`;
-  const [loadedPage, setLoadedPage] = useState<{ key: string; page: RunPage } | null>(() => { const cached = runPageCache.get(cacheKey); return cached ? { key: cacheKey, page: cached } : null; });
+  const [loadedPage, setLoadedPage] = useState<{ key: string; page: RunPage } | null>(() => {
+    const cached = runPageCache.get(cacheKey);
+    return cached ? { key: cacheKey, page: cached } : null;
+  });
   const page = loadedPage?.key === cacheKey ? loadedPage.page : null;
   const [error, setError] = useState('');
-  const [reload, setReload] = useState(0); const [query, setQuery] = useState(list.query); const [refreshing, setRefreshing] = useState(false);
-  useEffect(() => { setQuery(list.query); }, [list.query]);
-  useEffect(() => { const timer = setTimeout(() => { if (query !== list.query) setParams(runListSearch({ query, status, offset: 0, size }), { replace: true }); }, 300); return () => clearTimeout(timer); }, [query, list.query, status, size, setParams]);
-  function writeList(next: { query?: string; status?: string; offset?: number; size?: number }) { setParams(runListSearch({ query: next.query ?? list.query, status: next.status ?? status, offset: next.offset ?? 0, size: next.size ?? size }), { replace: true }); }
+  const [reload, setReload] = useState(0);
+  const [query, setQuery] = useState(list.query);
+  const [refreshing, setRefreshing] = useState(false);
   useEffect(() => {
-    const controller = new AbortController(); let timer: ReturnType<typeof setTimeout>; let hadActive = data.runCounts.active > 0;
+    setQuery(list.query);
+  }, [list.query]);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      if (query !== list.query) setParams(runListSearch({ query, status, offset: 0, size }), { replace: true });
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [query, list.query, status, size, setParams]);
+  function writeList(next: { query?: string; status?: string; offset?: number; size?: number }) {
+    setParams(
+      runListSearch({ query: next.query ?? list.query, status: next.status ?? status, offset: next.offset ?? 0, size: next.size ?? size }),
+      { replace: true },
+    );
+  }
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    let hadActive = data.runCounts.active > 0;
     setError('');
     async function load() {
       try {
         const params = new URLSearchParams({ limit: String(size), offset: String(offset) });
-        if (search) params.set('q', search); if (status) params.set('status', status);
+        if (search) params.set('q', search);
+        if (status) params.set('status', status);
         const next = await api<RunPage>(`/runs?${params}`, { signal: controller.signal });
         if (controller.signal.aborted) return;
-        if (next.total > 0 && offset >= next.total) { writeList({ offset: Math.floor((next.total - 1) / size) * size }); return; }
-        setLoadedPage({ key: cacheKey, page: next }); setError(''); runPageCache.set(cacheKey, next); if (runPageCache.size > 12) runPageCache.delete(runPageCache.keys().next().value as string); const active = next.activeTotal > 0;
-        if (hadActive && !active) void refresh(); hadActive = active;
+        if (next.total > 0 && offset >= next.total) {
+          writeList({ offset: Math.floor((next.total - 1) / size) * size });
+          return;
+        }
+        setLoadedPage({ key: cacheKey, page: next });
+        setError('');
+        runPageCache.set(cacheKey, next);
+        if (runPageCache.size > 12) runPageCache.delete(runPageCache.keys().next().value as string);
+        const active = next.activeTotal > 0;
+        if (hadActive && !active) void refresh();
+        hadActive = active;
         if (active) timer = setTimeout(load, 1000);
-      } catch (e) { if (!controller.signal.aborted) setError(errorMessage(e)); }
-      finally { if (!controller.signal.aborted) setRefreshing(false); }
+      } catch (e) {
+        if (!controller.signal.aborted) setError(errorMessage(e));
+      } finally {
+        if (!controller.signal.aborted) setRefreshing(false);
+      }
     }
-    void load(); return () => { controller.abort(); clearTimeout(timer); };
+    void load();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
   }, [reload, refresh, offset, status, search, size]);
   const pageCount = Math.max(1, Math.ceil((page?.total ?? 0) / size));
-  return <><PageHeader eyebrow="执行历史" title="执行记录" description="每次回归的进度和结果都在这里。点开任务可查看每条用例的断言、响应与日志，并下载 HTML / JSON / MD 报告。" actions={<><Button busy={refreshing} onClick={() => { setRefreshing(true); setReload(n => n + 1); }}><RefreshCw size={14}/>刷新</Button><Link className="btn primary" to="/regression"><Play size={14}/>发起回归</Link></>}/><div className="stack"><Alert action={<Button variant="small" onClick={() => setReload(n => n + 1)}>重试</Button>}>{error && `${page ? '同步中断，显示最后收到的数据：' : ''}${error}`}</Alert><Alert>{action.error || report.error || rerunAction.error}</Alert><div className="toolbar"><TextField label="搜索任务" value={query} onChange={setQuery} placeholder="任务名称或 ID"/><SelectField label="执行状态" value={status} onChange={value => writeList({ status: value, offset: 0 })} options={[{ id: 'queued', name: '排队中' }, { id: 'running', name: '执行中' }, { id: 'passed', name: '通过' }, { id: 'failed', name: '失败' }, { id: 'error', name: '错误' }, { id: 'cancelled', name: '已取消' }]} placeholder="全部状态"/><div className="chips" role="group" aria-label="状态快捷筛选"><button type="button" className={`chip ${status === 'failed' ? 'active' : ''}`} aria-pressed={status === 'failed'} onClick={() => writeList({ status: status === 'failed' ? '' : 'failed', offset: 0 })}>仅看失败</button><button type="button" className={`chip ${status === 'running' ? 'active' : ''}`} aria-pressed={status === 'running'} onClick={() => writeList({ status: status === 'running' ? '' : 'running', offset: 0 })}>进行中</button></div></div><Panel title={`回归任务${page ? ` · ${page.total}` : ''}`} padded={false}>{!page && !error ? <Loading/> : !page ? <Empty title="无法加载执行记录" description="请求失败不代表没有执行历史。请使用上方重试按钮重新获取。"/> : page.items.length ? <RunTable runs={page.items} onRerun={r => void rerunAction.act(async () => { setRerun(await api<Run>(`/runs/${encodeURIComponent(r.id)}`)); })} onReport={r => void report.act(() => downloadReport(r.id, 'html'))} onCancel={r => void action.act(async () => { await mutate<Run>(`/runs/${encodeURIComponent(r.id)}/cancel`); notify('执行已取消'); setReload(n => n + 1); })}/> : <Empty title={search || status || offset ? '没有匹配的任务' : '尚未执行回归'} description={search || status ? '请调整搜索条件或清除状态筛选。' : '创建真实任务后，执行记录会出现在这里。不展示模拟历史。'} action={search || status || offset ? <Button onClick={() => { setQuery(''); writeList({ query: '', status: '', offset: 0 }); }}>清除筛选</Button> : <Link className="btn primary" to="/regression">发起回归</Link>}/>}</Panel>{page && <nav className="inline" aria-label="执行记录分页"><Button disabled={offset === 0} onClick={() => writeList({ offset: Math.max(0, offset - size) })}>上一页</Button><span className="muted text-sm">第 {Math.floor(offset / size) + 1} / {pageCount} 页 · 共 {page.total} 条</span><Button disabled={offset + size >= page.total} onClick={() => writeList({ offset: offset + size })}>下一页</Button><SelectField label="跳至页" value={String(Math.floor(offset / size) + 1)} onChange={v => writeList({ offset: (Number(v) - 1) * size })} options={Array.from({ length: pageCount }, (_, i) => ({ id: String(i + 1), name: `第 ${i + 1} 页` }))}/><SelectField label="每页条数" value={String(size)} onChange={v => writeList({ offset: 0, size: Number(v) })} options={RUN_PAGE_SIZES.map(n => ({ id: String(n), name: `${n} 条 / 页` }))}/></nav>}</div>{rerun && <QuickRun initial={{ name: `${rerun.name} · 重跑`, changeId: rerun.changeId, environmentId: rerun.environmentId, caseIds: rerun.caseIds, scenarioIds: rerun.scenarioIds }} onClose={() => setRerun(null)}/>}</>;
+  return (
+    <>
+      <PageHeader
+        eyebrow="执行历史"
+        title="执行记录"
+        description="每次回归的进度和结果都在这里。点开任务可查看每条用例的断言、响应与日志，并下载 HTML / JSON / MD 报告。"
+        actions={
+          <>
+            <Button
+              busy={refreshing}
+              onClick={() => {
+                setRefreshing(true);
+                setReload((n) => n + 1);
+              }}
+            >
+              <RefreshCw size={14} />
+              刷新
+            </Button>
+            <Link className="btn primary" to="/regression">
+              <Play size={14} />
+              发起回归
+            </Link>
+          </>
+        }
+      />
+      <div className="stack">
+        <Alert
+          action={
+            <Button variant="small" onClick={() => setReload((n) => n + 1)}>
+              重试
+            </Button>
+          }
+        >
+          {error && `${page ? '同步中断，显示最后收到的数据：' : ''}${error}`}
+        </Alert>
+        <Alert>{action.error || report.error || rerunAction.error}</Alert>
+        <div className="toolbar">
+          <TextField label="搜索任务" value={query} onChange={setQuery} placeholder="任务名称或 ID" />
+          <SelectField
+            label="执行状态"
+            value={status}
+            onChange={(value) => writeList({ status: value, offset: 0 })}
+            options={[
+              { id: 'queued', name: '排队中' },
+              { id: 'running', name: '执行中' },
+              { id: 'passed', name: '通过' },
+              { id: 'failed', name: '失败' },
+              { id: 'error', name: '错误' },
+              { id: 'cancelled', name: '已取消' },
+            ]}
+            placeholder="全部状态"
+          />
+          <div className="chips" role="group" aria-label="状态快捷筛选">
+            <button
+              type="button"
+              className={`chip ${status === 'failed' ? 'active' : ''}`}
+              aria-pressed={status === 'failed'}
+              onClick={() => writeList({ status: status === 'failed' ? '' : 'failed', offset: 0 })}
+            >
+              仅看失败
+            </button>
+            <button
+              type="button"
+              className={`chip ${status === 'running' ? 'active' : ''}`}
+              aria-pressed={status === 'running'}
+              onClick={() => writeList({ status: status === 'running' ? '' : 'running', offset: 0 })}
+            >
+              进行中
+            </button>
+          </div>
+        </div>
+        <Panel title={`回归任务${page ? ` · ${page.total}` : ''}`} padded={false}>
+          {!page && !error ? (
+            <Loading />
+          ) : !page ? (
+            <Empty title="无法加载执行记录" description="请求失败不代表没有执行历史。请使用上方重试按钮重新获取。" />
+          ) : page.items.length ? (
+            <RunTable
+              runs={page.items}
+              onRerun={(r) =>
+                void rerunAction.act(async () => {
+                  setRerun(await api<Run>(`/runs/${encodeURIComponent(r.id)}`));
+                })
+              }
+              onReport={(r) => void report.act(() => downloadReport(r.id, 'html'))}
+              onCancel={(r) =>
+                void action.act(async () => {
+                  await mutate<Run>(`/runs/${encodeURIComponent(r.id)}/cancel`);
+                  notify('执行已取消');
+                  setReload((n) => n + 1);
+                })
+              }
+            />
+          ) : (
+            <Empty
+              title={search || status || offset ? '没有匹配的任务' : '尚未执行回归'}
+              description={search || status ? '请调整搜索条件或清除状态筛选。' : '创建真实任务后，执行记录会出现在这里。不展示模拟历史。'}
+              action={
+                search || status || offset ? (
+                  <Button
+                    onClick={() => {
+                      setQuery('');
+                      writeList({ query: '', status: '', offset: 0 });
+                    }}
+                  >
+                    清除筛选
+                  </Button>
+                ) : (
+                  <Link className="btn primary" to="/regression">
+                    发起回归
+                  </Link>
+                )
+              }
+            />
+          )}
+        </Panel>
+        {page && (
+          <nav className="inline" aria-label="执行记录分页">
+            <Button disabled={offset === 0} onClick={() => writeList({ offset: Math.max(0, offset - size) })}>
+              上一页
+            </Button>
+            <span className="muted text-sm">
+              第 {Math.floor(offset / size) + 1} / {pageCount} 页 · 共 {page.total} 条
+            </span>
+            <Button disabled={offset + size >= page.total} onClick={() => writeList({ offset: offset + size })}>
+              下一页
+            </Button>
+            <SelectField
+              label="跳至页"
+              value={String(Math.floor(offset / size) + 1)}
+              onChange={(v) => writeList({ offset: (Number(v) - 1) * size })}
+              options={Array.from({ length: pageCount }, (_, i) => ({ id: String(i + 1), name: `第 ${i + 1} 页` }))}
+            />
+            <SelectField
+              label="每页条数"
+              value={String(size)}
+              onChange={(v) => writeList({ offset: 0, size: Number(v) })}
+              options={RUN_PAGE_SIZES.map((n) => ({ id: String(n), name: `${n} 条 / 页` }))}
+            />
+          </nav>
+        )}
+      </div>
+      {rerun && (
+        <QuickRun
+          initial={{
+            name: `${rerun.name} · 重跑`,
+            changeId: rerun.changeId,
+            environmentId: rerun.environmentId,
+            caseIds: rerun.caseIds,
+            scenarioIds: rerun.scenarioIds,
+          }}
+          onClose={() => setRerun(null)}
+        />
+      )}
+    </>
+  );
 }
 function ResultTabs({ result }: { result: Result }) {
   const [tab, setTab] = useState<'assert' | 'response' | 'logs'>('assert');
@@ -59,22 +381,83 @@ function ResultTabs({ result }: { result: Result }) {
   const tabs: { id: 'assert' | 'response' | 'logs'; label: string }[] = [{ id: 'assert', label: `断言 · ${assertions.length}` }];
   if (result.response) tabs.push({ id: 'response', label: `响应 · HTTP ${result.response.status}` });
   if (result.logs?.length) tabs.push({ id: 'logs', label: `日志 · ${result.logs.length}` });
-  const activeTab = tabs.some(t => t.id === tab) ? tab : 'assert';
-  return <>
-    <div className="result-tabs" role="tablist" aria-label="结果详情">{tabs.map((t, index) => <button key={t.id} id={`${id}-tab-${t.id}`} type="button" role="tab" aria-selected={activeTab === t.id} aria-controls={`${id}-panel-${t.id}`} tabIndex={activeTab === t.id ? 0 : -1} className="result-tab" onClick={() => setTab(t.id)} onKeyDown={e => {
-      const next = e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : e.key === 'ArrowRight' ? (index + 1) % tabs.length : e.key === 'ArrowLeft' ? (index - 1 + tabs.length) % tabs.length : -1;
-      if (next < 0) return;
-      e.preventDefault(); setTab(tabs[next].id); document.getElementById(`${id}-tab-${tabs[next].id}`)?.focus();
-    }}>{t.label}</button>)}</div>
-    {tabs.map(t => <div key={t.id} id={`${id}-panel-${t.id}`} role="tabpanel" aria-labelledby={`${id}-tab-${t.id}`} hidden={activeTab !== t.id} tabIndex={0}>
-      {t.id === 'assert' && <><h3>断言结果 · {assertions.length}</h3>{assertions.length ? assertions.map((a, i) => <div className="assertion" key={i}>{a.passed ? <CheckCircle2 size={15} className="text-success"/> : <XCircle size={15} className="text-danger"/>}<div>{assertionLabel(a.name)}{a.error && <p className="text-danger wrap">{displayResultError(a.error)}</p>}</div></div>) : <p className="muted text-sm">执行器未返回断言结果。</p>}</>}
-      {t.id === 'response' && result.response && <Code value={result.response.body}/>}
-      {t.id === 'logs' && <Code value={result.logs.join('\n')}/>}
-    </div>)}
-  </>;
+  const activeTab = tabs.some((t) => t.id === tab) ? tab : 'assert';
+  return (
+    <>
+      <div className="result-tabs" role="tablist" aria-label="结果详情">
+        {tabs.map((t, index) => (
+          <button
+            key={t.id}
+            id={`${id}-tab-${t.id}`}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === t.id}
+            aria-controls={`${id}-panel-${t.id}`}
+            tabIndex={activeTab === t.id ? 0 : -1}
+            className="result-tab"
+            onClick={() => setTab(t.id)}
+            onKeyDown={(e) => {
+              const next =
+                e.key === 'Home'
+                  ? 0
+                  : e.key === 'End'
+                    ? tabs.length - 1
+                    : e.key === 'ArrowRight'
+                      ? (index + 1) % tabs.length
+                      : e.key === 'ArrowLeft'
+                        ? (index - 1 + tabs.length) % tabs.length
+                        : -1;
+              if (next < 0) return;
+              e.preventDefault();
+              setTab(tabs[next].id);
+              document.getElementById(`${id}-tab-${tabs[next].id}`)?.focus();
+            }}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+      {tabs.map((t) => (
+        <div
+          key={t.id}
+          id={`${id}-panel-${t.id}`}
+          role="tabpanel"
+          aria-labelledby={`${id}-tab-${t.id}`}
+          hidden={activeTab !== t.id}
+          tabIndex={0}
+        >
+          {t.id === 'assert' && (
+            <>
+              <h3>断言结果 · {assertions.length}</h3>
+              {assertions.length ? (
+                assertions.map((a, i) => (
+                  <div className="assertion" key={i}>
+                    {a.passed ? <CheckCircle2 size={15} className="text-success" /> : <XCircle size={15} className="text-danger" />}
+                    <div>
+                      {assertionLabel(a.name)}
+                      {a.error && <p className="text-danger wrap">{displayResultError(a.error)}</p>}
+                    </div>
+                  </div>
+                ))
+              ) : (
+                <p className="muted text-sm">执行器未返回断言结果。</p>
+              )}
+            </>
+          )}
+          {t.id === 'response' && result.response && <Code value={result.response.body} />}
+          {t.id === 'logs' && <Code value={result.logs.join('\n')} />}
+        </div>
+      ))}
+    </>
+  );
 }
-interface ResultTarget { resultId: string; stepId?: string | null; sequence: number }
-const resultElementId = (resultId: string, stepId?: string | null) => `result-${encodeURIComponent(JSON.stringify([resultId, stepId || null]))}`;
+interface ResultTarget {
+  resultId: string;
+  stepId?: string | null;
+  sequence: number;
+}
+const resultElementId = (resultId: string, stepId?: string | null) =>
+  `result-${encodeURIComponent(JSON.stringify([resultId, stepId || null]))}`;
 function revealResult(resultId: string, stepId?: string | null) {
   const element = document.getElementById(resultElementId(resultId, stepId));
   element?.querySelector('summary')?.focus({ preventScroll: true });
@@ -82,83 +465,559 @@ function revealResult(resultId: string, stepId?: string | null) {
 }
 function firstFailure(results: Result[]): { result: Result; resultId: string; stepId?: string } | undefined {
   for (const result of results) {
-    const step = result.steps?.find(s => s.status === 'failed' || s.status === 'error');
+    const step = result.steps?.find((s) => s.status === 'failed' || s.status === 'error');
     if (step) return { result: step, resultId: result.id, stepId: step.id };
     if (result.status === 'failed' || result.status === 'error') return { result, resultId: result.id };
   }
 }
 const badStatus = (s: string) => s === 'failed' || s === 'error' || s === 'blocked';
-function ResultView({ result, rid, open, onToggleOpen, rootId = rid, target }: { result: Result; rid: string; open: boolean; onToggleOpen: (id: string, open: boolean) => void; rootId?: string; target?: ResultTarget | null }) {
+function ResultView({
+  result,
+  rid,
+  open,
+  onToggleOpen,
+  rootId = rid,
+  target,
+}: {
+  result: Result;
+  rid: string;
+  open: boolean;
+  onToggleOpen: (id: string, open: boolean) => void;
+  rootId?: string;
+  target?: ResultTarget | null;
+}) {
   const steps = result.steps || [];
   const stepIds = steps.map((s, i) => s.id || `${rid}-s${i}`);
   const assertions = result.assertions || [];
-  const passedCount = assertions.filter(a => a.passed).length;
+  const passedCount = assertions.filter((a) => a.passed).length;
   const hint = resultHint(result);
-  const firstBadStep = stepIds[steps.findIndex(s => badStatus(s.status))];
+  const firstBadStep = stepIds[steps.findIndex((s) => badStatus(s.status))];
   const expandedFailure = useRef(false);
   const [openStep, setOpenStep] = useState<string | null>(null);
   useEffect(() => {
-    if (firstBadStep && !expandedFailure.current) { expandedFailure.current = true; setOpenStep(firstBadStep); }
+    if (firstBadStep && !expandedFailure.current) {
+      expandedFailure.current = true;
+      setOpenStep(firstBadStep);
+    }
   }, [firstBadStep]);
-  const toggleStep = (id: string, isOpen: boolean) => setOpenStep(prev => (isOpen ? id : prev === id ? null : prev));
+  const toggleStep = (id: string, isOpen: boolean) => setOpenStep((prev) => (isOpen ? id : prev === id ? null : prev));
   useEffect(() => {
     if (target?.resultId === rid && target.stepId && stepIds.includes(target.stepId)) setOpenStep(target.stepId);
   }, [target, rid]);
-  const jump = (id: string) => { toggleStep(id, true); requestAnimationFrame(() => revealResult(rootId, id)); };
-  return <details id={resultElementId(rootId, rootId === rid ? null : rid)} className="details result-row" open={open} onToggle={e => onToggleOpen(rid, e.currentTarget.open)}><summary><Badge value={result.status}/><span className="result-name">{result.name}</span>{hint && <span className="result-hint" title={hint}>{hint}</span>}<span className="result-meta">{assertions.length > 0 && <span className={`meta-assert ${passedCount === assertions.length ? 'ok' : 'bad'}`}>{passedCount}/{assertions.length} 断言</span>}<span>{formatMs(result.durationMs)}</span></span></summary><div className="details-content result-body stack">{result.error && <Alert>{displayResultError(result.error)}</Alert>}{result.caseId && <Link className="text-sm result-source" to={`/cases/${result.caseId}`}>查看源用例 →</Link>}{steps.length > 0 ? <>{assertions.length > 0 && <div className="assert-chips" aria-label="场景断言汇总">{assertions.map((a, i) => <span key={i} className={`assert-chip ${a.passed ? '' : 'bad'}`} title={a.error ? displayResultError(a.error) : '通过'}>{a.passed ? <CheckCircle2 size={12}/> : <XCircle size={12}/>}<span>{assertionLabel(a.name)}</span></span>)}</div>}<h3>场景内部步骤</h3><div className="step-jump" role="group" aria-label="场景步骤导航">{steps.map((s, i) => <button key={stepIds[i]} type="button" className={`step-jump-item ${s.status}`} aria-pressed={openStep === stepIds[i]} onClick={() => jump(stepIds[i])}><span className="idx">{i + 1}</span><span className="step-jump-name">{s.name}</span><span className="step-jump-ms">{formatMs(s.durationMs)}</span></button>)}</div><div className="stack result-steps">{steps.map((s, i) => <ResultView key={stepIds[i]} result={s} rid={stepIds[i]} rootId={rootId} open={openStep === stepIds[i]} onToggleOpen={toggleStep}/>)}</div></> : <ResultTabs result={result}/>}</div></details>;
+  const jump = (id: string) => {
+    toggleStep(id, true);
+    requestAnimationFrame(() => revealResult(rootId, id));
+  };
+  return (
+    <details
+      id={resultElementId(rootId, rootId === rid ? null : rid)}
+      className="details result-row"
+      open={open}
+      onToggle={(e) => onToggleOpen(rid, e.currentTarget.open)}
+    >
+      <summary>
+        <Badge value={result.status} />
+        <span className="result-name">{result.name}</span>
+        {hint && (
+          <span className="result-hint" title={hint}>
+            {hint}
+          </span>
+        )}
+        <span className="result-meta">
+          {assertions.length > 0 && (
+            <span className={`meta-assert ${passedCount === assertions.length ? 'ok' : 'bad'}`}>
+              {passedCount}/{assertions.length} 断言
+            </span>
+          )}
+          <span>{formatMs(result.durationMs)}</span>
+        </span>
+      </summary>
+      <div className="details-content result-body stack">
+        {result.error && <Alert>{displayResultError(result.error)}</Alert>}
+        {result.caseId && (
+          <Link className="text-sm result-source" to={`/cases/${result.caseId}`}>
+            查看源用例 →
+          </Link>
+        )}
+        {steps.length > 0 ? (
+          <>
+            {assertions.length > 0 && (
+              <div className="assert-chips" aria-label="场景断言汇总">
+                {assertions.map((a, i) => (
+                  <span key={i} className={`assert-chip ${a.passed ? '' : 'bad'}`} title={a.error ? displayResultError(a.error) : '通过'}>
+                    {a.passed ? <CheckCircle2 size={12} /> : <XCircle size={12} />}
+                    <span>{assertionLabel(a.name)}</span>
+                  </span>
+                ))}
+              </div>
+            )}
+            <h3>场景内部步骤</h3>
+            <div className="step-jump" role="group" aria-label="场景步骤导航">
+              {steps.map((s, i) => (
+                <button
+                  key={stepIds[i]}
+                  type="button"
+                  className={`step-jump-item ${s.status}`}
+                  aria-pressed={openStep === stepIds[i]}
+                  onClick={() => jump(stepIds[i])}
+                >
+                  <span className="idx">{i + 1}</span>
+                  <span className="step-jump-name">{s.name}</span>
+                  <span className="step-jump-ms">{formatMs(s.durationMs)}</span>
+                </button>
+              ))}
+            </div>
+            <div className="stack result-steps">
+              {steps.map((s, i) => (
+                <ResultView
+                  key={stepIds[i]}
+                  result={s}
+                  rid={stepIds[i]}
+                  rootId={rootId}
+                  open={openStep === stepIds[i]}
+                  onToggleOpen={toggleStep}
+                />
+              ))}
+            </div>
+          </>
+        ) : (
+          <ResultTabs result={result} />
+        )}
+      </div>
+    </details>
+  );
 }
 export function RunDetail() {
-  const { id } = useParams(); const data = useData(); const { refresh, mutate, notify } = useStore(); const navigate = useNavigate(); const back = useBackToList('/runs'); const action = useAction(); const download = useAction();
-  const [run, setRun] = useState<Run | null>(null); const [error, setError] = useState(''); const [reload, setReload] = useState(0); const [filter, setFilter] = useState(''); const [rerun, setRerun] = useState(false); const [refreshing, setRefreshing] = useState(false);
+  const { id } = useParams();
+  const data = useData();
+  const { refresh, mutate, notify } = useStore();
+  const navigate = useNavigate();
+  const back = useBackToList('/runs');
+  const action = useAction();
+  const download = useAction();
+  const [run, setRun] = useState<Run | null>(null);
+  const [error, setError] = useState('');
+  const [reload, setReload] = useState(0);
+  const [filter, setFilter] = useState('');
+  const [rerun, setRerun] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const loadedId = useRef('');
   const [openResult, setOpenResult] = useState<string | null>(null);
   const [retryConfirm, setRetryConfirm] = useState(false);
   const [resultTarget, setResultTarget] = useState<ResultTarget | null>(null);
   const [openCap, setOpenCap] = useState<string | null>(null);
   const autoExpanded = useRef({ runId: '', result: false, capability: false });
-  const firstBadResult = run?.results.find(r => badStatus(r.status))?.id;
-  const firstBadCapability = run?.capabilitySummary?.find(g => badStatus(g.status));
+  const firstBadResult = run?.results.find((r) => badStatus(r.status))?.id;
+  const firstBadCapability = run?.capabilitySummary?.find((g) => badStatus(g.status));
   const firstBadCapId = firstBadCapability ? firstBadCapability.moduleId || '__unassigned__' : null;
   useEffect(() => {
     const runId = run?.id || '';
     if (autoExpanded.current.runId !== runId) {
       autoExpanded.current = { runId, result: false, capability: false };
-      setOpenResult(null); setOpenCap(null);
+      setOpenResult(null);
+      setOpenCap(null);
     }
-    if (firstBadResult && !autoExpanded.current.result) { autoExpanded.current.result = true; setOpenResult(firstBadResult); }
-    if (firstBadCapId && !autoExpanded.current.capability) { autoExpanded.current.capability = true; setOpenCap(firstBadCapId); }
+    if (firstBadResult && !autoExpanded.current.result) {
+      autoExpanded.current.result = true;
+      setOpenResult(firstBadResult);
+    }
+    if (firstBadCapId && !autoExpanded.current.capability) {
+      autoExpanded.current.capability = true;
+      setOpenCap(firstBadCapId);
+    }
   }, [run?.id, firstBadResult, firstBadCapId]);
   const jumpToResult = (resultId?: string, stepId?: string | null) => {
     if (!resultId) return;
-    setFilter(''); setOpenResult(resultId);
-    setResultTarget(prev => ({ resultId, stepId, sequence: (prev?.sequence ?? 0) + 1 }));
+    setFilter('');
+    setOpenResult(resultId);
+    setResultTarget((prev) => ({ resultId, stepId, sequence: (prev?.sequence ?? 0) + 1 }));
   };
   useEffect(() => {
     if (!resultTarget) return;
     const frame = requestAnimationFrame(() => revealResult(resultTarget.resultId, resultTarget.stepId));
     return () => cancelAnimationFrame(frame);
   }, [resultTarget]);
-  useEffect(() => { setRetryConfirm(false); setResultTarget(null); setFilter(''); }, [id]);
   useEffect(() => {
-    const controller = new AbortController(); let timer: ReturnType<typeof setTimeout>; let wasActive = isActive(data.runs.find(r => r.id === id)?.status || ''); if (loadedId.current !== id) { setRun(null); loadedId.current = id || ''; } setError('');
-    async function load() {
-      try { const next = await api<Run>(`/runs/${encodeURIComponent(id || '')}`, { signal: controller.signal }); if (controller.signal.aborted) return; setRun(next); setError(''); if (wasActive && !isActive(next.status)) void refresh(); wasActive = isActive(next.status); if (wasActive) timer = setTimeout(load, 1000); }
-      catch (e) { if (!controller.signal.aborted) setError(errorMessage(e)); }
-      finally { if (!controller.signal.aborted) setRefreshing(false); }
+    setRetryConfirm(false);
+    setResultTarget(null);
+    setFilter('');
+  }, [id]);
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    let wasActive = isActive(data.runs.find((r) => r.id === id)?.status || '');
+    if (loadedId.current !== id) {
+      setRun(null);
+      loadedId.current = id || '';
     }
-    void load(); return () => { controller.abort(); clearTimeout(timer); };
+    setError('');
+    async function load() {
+      try {
+        const next = await api<Run>(`/runs/${encodeURIComponent(id || '')}`, { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        setRun(next);
+        setError('');
+        if (wasActive && !isActive(next.status)) void refresh();
+        wasActive = isActive(next.status);
+        if (wasActive) timer = setTimeout(load, 1000);
+      } catch (e) {
+        if (!controller.signal.aborted) setError(errorMessage(e));
+      } finally {
+        if (!controller.signal.aborted) setRefreshing(false);
+      }
+    }
+    void load();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
   }, [id, reload, refresh]);
-  if (!run) return error ? <div className="stack"><Alert action={<Button variant="small" onClick={() => setReload(n => n + 1)}>重试</Button>}>{error}</Alert><Button onClick={back}>返回执行记录</Button></div> : <Loading text="正在获取执行详情…"/>;
-  const active = isActive(run.status); const results = run.results.filter(r => !filter || r.status === filter); const total = Math.max(1, run.stats.total);
+  if (!run)
+    return error ? (
+      <div className="stack">
+        <Alert
+          action={
+            <Button variant="small" onClick={() => setReload((n) => n + 1)}>
+              重试
+            </Button>
+          }
+        >
+          {error}
+        </Alert>
+        <Button onClick={back}>返回执行记录</Button>
+      </div>
+    ) : (
+      <Loading text="正在获取执行详情…" />
+    );
+  const active = isActive(run.status);
+  const results = run.results.filter((r) => !filter || r.status === filter);
+  const total = Math.max(1, run.stats.total);
   const duration = durationLabel(run.startedAt, run.finishedAt);
-  const change = run.changeId ? data.changes.find(c => c.id === run.changeId) : undefined;
-  const runEnv = data.environments.find(e => e.id === run.environmentId);
+  const change = run.changeId ? data.changes.find((c) => c.id === run.changeId) : undefined;
+  const runEnv = data.environments.find((e) => e.id === run.environmentId);
   const failure = firstFailure(run.results);
-  const failureReason = failure ? displayResultError(failure.result.error || failure.result.assertions?.find(a => !a.passed)?.error || '执行器未返回具体原因，请查看断言、响应与日志。') : '';
-  const retryFailed = () => action.act(async () => {
-    const next = await mutate<Run>(`/runs/${run.id}/retry`);
-    setRetryConfirm(false); notify(next.id === id ? '已重试失败项' : '已创建重试任务');
-    if (next.id === id) { setRun(next); setReload(n => n + 1); } else navigate(`/runs/${next.id}`);
-  });
-  return <><div className="toolbar"><Button variant="ghost small" onClick={back}><ArrowLeft size={14}/>返回执行记录</Button></div><PageHeader eyebrow={`任务 / ${runEnv?.name || '未指定环境'}`} title={run.name} description={active ? '真实执行进行中 · 每 1 秒同步一次服务端状态' : `任务已结束 · ${relativeTime(run.finishedAt)}${duration ? ` · 耗时 ${duration}` : ''}`} actions={<><Button busy={refreshing} onClick={() => { setRefreshing(true); setReload(n => n + 1); }}><RefreshCw size={14}/>刷新</Button>{active ? <Button variant="danger" busy={action.busy} onClick={() => void action.act(async () => { const updated = await mutate<Run>(`/runs/${run.id}/cancel`); notify('执行已取消'); setRun(updated); setReload(n => n + 1); })}><Square size={13}/>取消执行</Button> : <><Button onClick={() => setRerun(true)} title="沿用范围，读取当前资产和所选环境的最新配置"><RotateCw size={14}/>按最新配置重跑</Button>{canRetry(run) ? <Button variant="primary" busy={action.busy} onClick={() => setRetryConfirm(true)}><Play size={14}/>按原快照重试失败项</Button> : <Link className="btn primary" to="/regression">新建回归</Link>}</>}</>}/><div className="stack"><Alert>{action.error || download.error}</Alert>{failure && <Panel title="首个失败 / 错误"><div className="stack"><strong>{failure.result.name}</strong><p className="text-danger wrap">{failureReason}</p><Button variant="small" onClick={() => jumpToResult(failure.resultId, failure.stepId)}>定位失败详情</Button><div className="inline">{failure.result.caseId && <Link to={`/cases/${failure.result.caseId}`} className="text-sm">检查并修改源用例</Link>}<span className="text-sm muted">修正资产后，选择「按最新配置重跑」验证改动；无需改动资产时，选择「按原快照重试失败项」复现。</span></div></div></Panel>}{!!run.configurationChanges?.length && <Alert type="warning"><strong>配置变更提示</strong><ul>{run.configurationChanges.map((message, i) => <li key={i}>{message}</li>)}</ul><p>最新配置重跑会读取当前资产；原快照重试不受这些改动影响。</p></Alert>}<Alert action={<Button variant="small" onClick={() => setReload(n => n + 1)}>恢复同步</Button>}>{error && `状态同步中断，下面显示最后收到的数据：${error}`}</Alert><Panel title={<span className="inline">执行摘要 <Badge value={run.status}/></span>}><div className="grid four summary-stats">{[['总计（执行项）', run.stats.total], ['通过', run.stats.passed], ['失败', run.stats.failed], ['阻塞', run.stats.blocked]].map(([label, value]) => <div key={label}><div className="muted text-sm">{label}</div><div className="stat-number">{value}</div></div>)}</div><p className="text-sm muted">每个独立用例或场景计为 1 个执行项；场景内步骤不重复计入总计。</p><div className="progress" aria-label={`总计 ${run.stats.total} 个执行项，通过 ${run.stats.passed}，失败 ${run.stats.failed}，阻塞 ${run.stats.blocked}`}><span style={{ width: `${Math.min(100, run.stats.passed / total * 100)}%` }}/><span className="failed" style={{ width: `${Math.min(100, run.stats.failed / total * 100)}%` }}/><span className="blocked" style={{ width: `${Math.min(100, run.stats.blocked / total * 100)}%` }}/></div><div className="meta-row"><span>环境 <strong>{runEnv?.name || run.environmentId}</strong>{runEnv?.systemId && <Badge>{data.systems.find(s => s.id === runEnv.systemId)?.name || runEnv.systemId}</Badge>}</span><span>变更 {change ? <Link to={`/changes/${run.changeId}`}>{change.title}</Link> : '未关联'}</span><span>创建 <span title={formatDate(run.createdAt)}>{relativeTime(run.createdAt)}</span></span><span>结束 <span title={formatDate(run.finishedAt)}>{relativeTime(run.finishedAt)}</span></span></div></Panel>{run.capabilitySummary && run.capabilitySummary.length > 0 && <Panel title={`能力汇总 · ${run.capabilitySummary.length}`} extra={<span className="muted text-sm">计数单位：叶子用例 / 步骤 · 点击成员定位具体结果</span>}><div className="stack">{run.capabilitySummary.map(group => { const key = group.moduleId || '__unassigned__'; return <details key={key} className="details capability-row" open={openCap === key} onToggle={e => { const isOpen = e.currentTarget.open; setOpenCap(prev => (isOpen ? key : prev === key ? null : prev)); }}><summary><Badge value={group.status === 'pending' ? 'queued' : group.status}>{group.status === 'pending' ? '未完成' : undefined}</Badge><span className="result-name">{group.capability}</span>{group.system && <Badge>{group.system}</Badge>}<span className="result-meta"><span className={`meta-assert ${group.failed || group.blocked ? 'bad' : 'ok'}`}>{group.passed}/{group.total} 通过</span>{group.failed > 0 && <span className="meta-assert bad">{group.failed} 失败</span>}{group.blocked > 0 && <span>{group.blocked} 阻塞</span>}</span></summary><div className="details-content stack">{group.items.map((item, i) => <button key={i} type="button" className="capability-item" title="定位到对应执行结果" disabled={!item.resultId} onClick={() => jumpToResult(item.resultId, item.stepId)}><Badge value={item.status}/><span className="wrap">{item.name}</span>{item.source && <span className="muted text-sm">{item.source}</span>}</button>)}</div></details>; })}</div></Panel>}<Panel title={`执行结果 · ${run.results.length}`} extra={run.results.some(r => badStatus(r.status)) ? <span className="muted text-sm">失败项已自动展开</span> : undefined}><div className="stack"><div className="chips" role="group" aria-label="结果筛选"><button type="button" className={`chip ${filter ? '' : 'active'}`} aria-pressed={!filter} onClick={() => setFilter('')}>全部<span className="chip-count">{run.results.length}</span></button>{Object.entries(resultCounts(run.results)).map(([s, n]) => <button type="button" key={s} className={`chip ${filter === s ? 'active' : ''}`} aria-pressed={filter === s} onClick={() => setFilter(filter === s ? '' : s)}>{statusLabel(s)}<span className="chip-count">{n}</span></button>)}</div>{results.map((result, i) => { const rid = result.id || `r${i}`; return <ResultView key={rid} result={result} rid={rid} target={resultTarget} open={openResult === rid} onToggleOpen={(id, isOpen) => setOpenResult(prev => (isOpen ? id : prev === id ? null : prev))}/>; })}{!results.length && <Empty title={filter ? '没有此状态的结果' : active ? '等待执行器返回结果' : '执行器未返回用例结果'} description={active ? '页面会自动同步，无需手动刷新。' : '请检查运行日志，了解是否在执行前发生错误。'}/>}</div></Panel><div className="detail-columns"><details className="details" open={run.status === 'error'}><summary>运行日志 · {run.logs.length} 条</summary><div className="details-content"><Code value={run.logs.join('\n') || '执行器尚未写入日志。'}/></div></details><Panel title="下载报告"><div className="stack"><div className="inline">{(['html', 'json', 'md'] as const).map(format => <Button key={format} disabled={active} busy={download.busy} onClick={() => void download.act(() => downloadReport(run.id, format))}><Download size={14}/>{format.toUpperCase()} 报告</Button>)}</div><span className="muted text-sm">{active ? '任务结束后可下载最终报告。' : '从服务端下载真实结果报告。'}</span></div></Panel></div></div>{retryConfirm && <Modal title="确认按原快照重试" onClose={() => setRetryConfirm(false)} busy={action.busy}><div className="stack"><Alert>{action.error}</Alert><p>仅重试原任务的失败 / 错误项；场景失败时会按原场景快照重跑。不会读取源用例的改动，也不会读取源场景的改动。</p><p>继承原任务的环境快照、并发数、重试次数与失败即停设置，不使用当前环境配置或最近一次执行偏好。</p><Alert type="warning">仍会访问真实目标并可能产生业务数据。若要验证刚修改的用例或环境，请取消并选择「按最新配置重跑」。</Alert></div><div className="modal-footer"><Button disabled={action.busy} onClick={() => setRetryConfirm(false)}>取消</Button><Button variant="primary" busy={action.busy} onClick={() => void retryFailed()}>按原快照重试失败项</Button></div></Modal>}{rerun && <QuickRun initial={{ name: `${run.name} · 重跑`, changeId: run.changeId, environmentId: run.environmentId, caseIds: run.caseIds, scenarioIds: run.scenarioIds }} onClose={() => setRerun(false)}/>}</>;
+  const failureReason = failure
+    ? displayResultError(
+        failure.result.error ||
+          failure.result.assertions?.find((a) => !a.passed)?.error ||
+          '执行器未返回具体原因，请查看断言、响应与日志。',
+      )
+    : '';
+  const retryFailed = () =>
+    action.act(async () => {
+      const next = await mutate<Run>(`/runs/${run.id}/retry`);
+      setRetryConfirm(false);
+      notify(next.id === id ? '已重试失败项' : '已创建重试任务');
+      if (next.id === id) {
+        setRun(next);
+        setReload((n) => n + 1);
+      } else navigate(`/runs/${next.id}`);
+    });
+  return (
+    <>
+      <div className="toolbar">
+        <Button variant="ghost small" onClick={back}>
+          <ArrowLeft size={14} />
+          返回执行记录
+        </Button>
+      </div>
+      <PageHeader
+        eyebrow={`任务 / ${runEnv?.name || '未指定环境'}`}
+        title={run.name}
+        description={
+          active
+            ? '真实执行进行中 · 每 1 秒同步一次服务端状态'
+            : `任务已结束 · ${relativeTime(run.finishedAt)}${duration ? ` · 耗时 ${duration}` : ''}`
+        }
+        actions={
+          <>
+            <Button
+              busy={refreshing}
+              onClick={() => {
+                setRefreshing(true);
+                setReload((n) => n + 1);
+              }}
+            >
+              <RefreshCw size={14} />
+              刷新
+            </Button>
+            {active ? (
+              <Button
+                variant="danger"
+                busy={action.busy}
+                onClick={() =>
+                  void action.act(async () => {
+                    const updated = await mutate<Run>(`/runs/${run.id}/cancel`);
+                    notify('执行已取消');
+                    setRun(updated);
+                    setReload((n) => n + 1);
+                  })
+                }
+              >
+                <Square size={13} />
+                取消执行
+              </Button>
+            ) : (
+              <>
+                <Button onClick={() => setRerun(true)} title="沿用范围，读取当前资产和所选环境的最新配置">
+                  <RotateCw size={14} />
+                  按最新配置重跑
+                </Button>
+                {canRetry(run) ? (
+                  <Button variant="primary" busy={action.busy} onClick={() => setRetryConfirm(true)}>
+                    <Play size={14} />
+                    按原快照重试失败项
+                  </Button>
+                ) : (
+                  <Link className="btn primary" to="/regression">
+                    新建回归
+                  </Link>
+                )}
+              </>
+            )}
+          </>
+        }
+      />
+      <div className="stack">
+        <Alert>{action.error || download.error}</Alert>
+        {failure && (
+          <Panel title="首个失败 / 错误">
+            <div className="stack">
+              <strong>{failure.result.name}</strong>
+              <p className="text-danger wrap">{failureReason}</p>
+              <Button variant="small" onClick={() => jumpToResult(failure.resultId, failure.stepId)}>
+                定位失败详情
+              </Button>
+              <div className="inline">
+                {failure.result.caseId && (
+                  <Link to={`/cases/${failure.result.caseId}`} className="text-sm">
+                    检查并修改源用例
+                  </Link>
+                )}
+                <span className="text-sm muted">
+                  修正资产后，选择「按最新配置重跑」验证改动；无需改动资产时，选择「按原快照重试失败项」复现。
+                </span>
+              </div>
+            </div>
+          </Panel>
+        )}
+        {!!run.configurationChanges?.length && (
+          <Alert type="warning">
+            <strong>配置变更提示</strong>
+            <ul>
+              {run.configurationChanges.map((message, i) => (
+                <li key={i}>{message}</li>
+              ))}
+            </ul>
+            <p>最新配置重跑会读取当前资产；原快照重试不受这些改动影响。</p>
+          </Alert>
+        )}
+        <Alert
+          action={
+            <Button variant="small" onClick={() => setReload((n) => n + 1)}>
+              恢复同步
+            </Button>
+          }
+        >
+          {error && `状态同步中断，下面显示最后收到的数据：${error}`}
+        </Alert>
+        <Panel
+          title={
+            <span className="inline">
+              执行摘要 <Badge value={run.status} />
+            </span>
+          }
+        >
+          <div className="grid four summary-stats">
+            {[
+              ['总计（执行项）', run.stats.total],
+              ['通过', run.stats.passed],
+              ['失败', run.stats.failed],
+              ['阻塞', run.stats.blocked],
+            ].map(([label, value]) => (
+              <div key={label}>
+                <div className="muted text-sm">{label}</div>
+                <div className="stat-number">{value}</div>
+              </div>
+            ))}
+          </div>
+          <p className="text-sm muted">每个独立用例或场景计为 1 个执行项；场景内步骤不重复计入总计。</p>
+          <div
+            className="progress"
+            aria-label={`总计 ${run.stats.total} 个执行项，通过 ${run.stats.passed}，失败 ${run.stats.failed}，阻塞 ${run.stats.blocked}`}
+          >
+            <span style={{ width: `${Math.min(100, (run.stats.passed / total) * 100)}%` }} />
+            <span className="failed" style={{ width: `${Math.min(100, (run.stats.failed / total) * 100)}%` }} />
+            <span className="blocked" style={{ width: `${Math.min(100, (run.stats.blocked / total) * 100)}%` }} />
+          </div>
+          <div className="meta-row">
+            <span>
+              环境 <strong>{runEnv?.name || run.environmentId}</strong>
+              {runEnv?.systemId && <Badge>{data.systems.find((s) => s.id === runEnv.systemId)?.name || runEnv.systemId}</Badge>}
+            </span>
+            <span>变更 {change ? <Link to={`/changes/${run.changeId}`}>{change.title}</Link> : '未关联'}</span>
+            <span>
+              创建 <span title={formatDate(run.createdAt)}>{relativeTime(run.createdAt)}</span>
+            </span>
+            <span>
+              结束 <span title={formatDate(run.finishedAt)}>{relativeTime(run.finishedAt)}</span>
+            </span>
+          </div>
+        </Panel>
+        {run.capabilitySummary && run.capabilitySummary.length > 0 && (
+          <Panel
+            title={`能力汇总 · ${run.capabilitySummary.length}`}
+            extra={<span className="muted text-sm">计数单位：叶子用例 / 步骤 · 点击成员定位具体结果</span>}
+          >
+            <div className="stack">
+              {run.capabilitySummary.map((group) => {
+                const key = group.moduleId || '__unassigned__';
+                return (
+                  <details
+                    key={key}
+                    className="details capability-row"
+                    open={openCap === key}
+                    onToggle={(e) => {
+                      const isOpen = e.currentTarget.open;
+                      setOpenCap((prev) => (isOpen ? key : prev === key ? null : prev));
+                    }}
+                  >
+                    <summary>
+                      <Badge value={group.status === 'pending' ? 'queued' : group.status}>
+                        {group.status === 'pending' ? '未完成' : undefined}
+                      </Badge>
+                      <span className="result-name">{group.capability}</span>
+                      {group.system && <Badge>{group.system}</Badge>}
+                      <span className="result-meta">
+                        <span className={`meta-assert ${group.failed || group.blocked ? 'bad' : 'ok'}`}>
+                          {group.passed}/{group.total} 通过
+                        </span>
+                        {group.failed > 0 && <span className="meta-assert bad">{group.failed} 失败</span>}
+                        {group.blocked > 0 && <span>{group.blocked} 阻塞</span>}
+                      </span>
+                    </summary>
+                    <div className="details-content stack">
+                      {group.items.map((item, i) => (
+                        <button
+                          key={i}
+                          type="button"
+                          className="capability-item"
+                          title="定位到对应执行结果"
+                          disabled={!item.resultId}
+                          onClick={() => jumpToResult(item.resultId, item.stepId)}
+                        >
+                          <Badge value={item.status} />
+                          <span className="wrap">{item.name}</span>
+                          {item.source && <span className="muted text-sm">{item.source}</span>}
+                        </button>
+                      ))}
+                    </div>
+                  </details>
+                );
+              })}
+            </div>
+          </Panel>
+        )}
+        <Panel
+          title={`执行结果 · ${run.results.length}`}
+          extra={run.results.some((r) => badStatus(r.status)) ? <span className="muted text-sm">失败项已自动展开</span> : undefined}
+        >
+          <div className="stack">
+            <div className="chips" role="group" aria-label="结果筛选">
+              <button type="button" className={`chip ${filter ? '' : 'active'}`} aria-pressed={!filter} onClick={() => setFilter('')}>
+                全部<span className="chip-count">{run.results.length}</span>
+              </button>
+              {Object.entries(resultCounts(run.results)).map(([s, n]) => (
+                <button
+                  type="button"
+                  key={s}
+                  className={`chip ${filter === s ? 'active' : ''}`}
+                  aria-pressed={filter === s}
+                  onClick={() => setFilter(filter === s ? '' : s)}
+                >
+                  {statusLabel(s)}
+                  <span className="chip-count">{n}</span>
+                </button>
+              ))}
+            </div>
+            {results.map((result, i) => {
+              const rid = result.id || `r${i}`;
+              return (
+                <ResultView
+                  key={rid}
+                  result={result}
+                  rid={rid}
+                  target={resultTarget}
+                  open={openResult === rid}
+                  onToggleOpen={(id, isOpen) => setOpenResult((prev) => (isOpen ? id : prev === id ? null : prev))}
+                />
+              );
+            })}
+            {!results.length && (
+              <Empty
+                title={filter ? '没有此状态的结果' : active ? '等待执行器返回结果' : '执行器未返回用例结果'}
+                description={active ? '页面会自动同步，无需手动刷新。' : '请检查运行日志，了解是否在执行前发生错误。'}
+              />
+            )}
+          </div>
+        </Panel>
+        <div className="detail-columns">
+          <details className="details" open={run.status === 'error'}>
+            <summary>运行日志 · {run.logs.length} 条</summary>
+            <div className="details-content">
+              <Code value={run.logs.join('\n') || '执行器尚未写入日志。'} />
+            </div>
+          </details>
+          <Panel title="下载报告">
+            <div className="stack">
+              <div className="inline">
+                {(['html', 'json', 'md'] as const).map((format) => (
+                  <Button
+                    key={format}
+                    disabled={active}
+                    busy={download.busy}
+                    onClick={() => void download.act(() => downloadReport(run.id, format))}
+                  >
+                    <Download size={14} />
+                    {format.toUpperCase()} 报告
+                  </Button>
+                ))}
+              </div>
+              <span className="muted text-sm">{active ? '任务结束后可下载最终报告。' : '从服务端下载真实结果报告。'}</span>
+            </div>
+          </Panel>
+        </div>
+      </div>
+      {retryConfirm && (
+        <Modal title="确认按原快照重试" onClose={() => setRetryConfirm(false)} busy={action.busy}>
+          <div className="stack">
+            <Alert>{action.error}</Alert>
+            <p>仅重试原任务的失败 / 错误项；场景失败时会按原场景快照重跑。不会读取源用例的改动，也不会读取源场景的改动。</p>
+            <p>继承原任务的环境快照、并发数、重试次数与失败即停设置，不使用当前环境配置或最近一次执行偏好。</p>
+            <Alert type="warning">仍会访问真实目标并可能产生业务数据。若要验证刚修改的用例或环境，请取消并选择「按最新配置重跑」。</Alert>
+          </div>
+          <div className="modal-footer">
+            <Button disabled={action.busy} onClick={() => setRetryConfirm(false)}>
+              取消
+            </Button>
+            <Button variant="primary" busy={action.busy} onClick={() => void retryFailed()}>
+              按原快照重试失败项
+            </Button>
+          </div>
+        </Modal>
+      )}
+      {rerun && (
+        <QuickRun
+          initial={{
+            name: `${run.name} · 重跑`,
+            changeId: run.changeId,
+            environmentId: run.environmentId,
+            caseIds: run.caseIds,
+            scenarioIds: run.scenarioIds,
+          }}
+          onClose={() => setRerun(false)}
+        />
+      )}
+    </>
+  );
 }
