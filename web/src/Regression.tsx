@@ -437,22 +437,63 @@ export function RegressionPage() {
               </Panel>
               {analysis && <AnalysisPanel analysis={analysis} />}
             </div>
-            <Panel title="三步如何工作" className="wizard-help">
-              <div className="stack">
-                <ol>
-                  <li>
-                    <strong>变更分析</strong> — 规则或模型分析 Diff 与依赖，推荐回归范围。
-                  </li>
-                  <li>
-                    <strong>选择范围</strong> — 用例与场景去重组合，超大批量自动拦截。
-                  </li>
-                  <li>
-                    <strong>环境执行</strong> — 真实执行器访问目标环境，支持并发与失败重试。
-                  </li>
-                </ol>
-                <p className="muted text-sm">手动 / UNIT 用例不会伪装为通过；执行结束后可下载 HTML / JSON / MD 报告。</p>
-              </div>
-            </Panel>
+            <div className="rail">
+              <Panel title="当前准备情况" className="grow">
+                <div className="stack">
+                  <dl className="rail-facts">
+                    <dt>关联变更</dt>
+                    <dd>{change ? change.title : '不关联 · 手动选择范围'}</dd>
+                    <dt>分析状态</dt>
+                    <dd>
+                      {change ? (
+                        analysis ? (
+                          <Badge value={analysis.provider} />
+                        ) : staleCache ? (
+                          <Badge value="blocked">已过期 · 需重新分析</Badge>
+                        ) : (
+                          <Badge>未分析</Badge>
+                        )
+                      ) : (
+                        '无需分析'
+                      )}
+                    </dd>
+                    <dt>已选范围</dt>
+                    <dd>
+                      {caseIds.length} 个用例 · {scenarioIds.length} 个场景
+                    </dd>
+                    <dt>匹配环境</dt>
+                    <dd>{envOptions.length} 个可用</dd>
+                  </dl>
+                  <p className="muted text-sm">
+                    {!change
+                      ? '下一步直接从用例库与场景库勾选范围；也可以先登记变更，获得推荐范围。'
+                      : !analysis
+                        ? '先点击左侧「分析」按钮获取推荐范围，再进入下一步。'
+                        : '推荐范围已自动选入，下一步可调整勾选，然后选择环境执行。'}
+                    {!envOptions.length && ' 当前还没有匹配环境，第三步可以就地创建，不会清空已选范围。'}
+                  </p>
+                </div>
+              </Panel>
+              <Panel title="流程说明">
+                <details className="details wizard-help">
+                  <summary>三步如何工作</summary>
+                  <div className="details-content stack">
+                    <ol className="text-sm">
+                      <li>
+                        <strong>变更分析</strong> — 规则或模型分析 Diff 与依赖，推荐回归范围。
+                      </li>
+                      <li>
+                        <strong>选择范围</strong> — 用例与场景去重组合，超大批量自动拦截。
+                      </li>
+                      <li>
+                        <strong>环境执行</strong> — 真实执行器访问目标环境，支持并发与失败重试。
+                      </li>
+                    </ol>
+                    <p className="muted text-sm">手动 / UNIT 用例不会伪装为通过；执行结束后可下载 HTML / JSON / MD 报告。</p>
+                  </div>
+                </details>
+              </Panel>
+            </div>
           </div>
         )}
         {step === 1 && (
@@ -571,7 +612,7 @@ export function RegressionPage() {
           </>
         )}
         {step === 2 && (
-          <div className="grid">
+          <div className="detail-columns">
             <Panel title="03 / 执行配置">
               <div className="stack">
                 <TextField label="任务名称 *" value={name} onChange={setName} required />
@@ -592,50 +633,78 @@ export function RegressionPage() {
                   </p>
                 )}
                 {environment && <div className="text-sm muted mono wrap">目标：{environment.baseUrl || '使用用例内的绝对 URL'}</div>}
-                <div className="form-grid">
-                  <Field label="并发数（1–8）">
-                    <input type="number" min={1} max={8} step={1} value={parallel} onChange={(e) => setParallel(Number(e.target.value))} />
-                  </Field>
-                  <Field label="失败重试次数（0–2）">
-                    <input type="number" min={0} max={2} step={1} value={retries} onChange={(e) => setRetries(Number(e.target.value))} />
-                  </Field>
-                </div>
-                <label className="check">
-                  <input type="checkbox" checked={failFast} onChange={(e) => setFailFast(e.target.checked)} />
-                  遇到失败时停止后续任务（Fail fast）
-                </label>
+                <details className="details">
+                  <summary>
+                    高级：并发、重试与失败即停
+                    <span className="details-count">
+                      并发 {parallel} · 重试 {retries}
+                      {failFast ? ' · 失败即停' : ''}
+                    </span>
+                  </summary>
+                  <div className="details-content stack">
+                    <div className="form-grid">
+                      <Field label="并发数（1–8）">
+                        <input
+                          type="number"
+                          min={1}
+                          max={8}
+                          step={1}
+                          value={parallel}
+                          onChange={(e) => setParallel(Number(e.target.value))}
+                        />
+                      </Field>
+                      <Field label="失败重试次数（0–2）">
+                        <input
+                          type="number"
+                          min={0}
+                          max={2}
+                          step={1}
+                          value={retries}
+                          onChange={(e) => setRetries(Number(e.target.value))}
+                        />
+                      </Field>
+                    </div>
+                    <label className="check">
+                      <input type="checkbox" checked={failFast} onChange={(e) => setFailFast(e.target.checked)} />
+                      遇到失败时停止后续任务（Fail fast）
+                    </label>
+                    <p className="muted text-sm">默认沿用上一次执行的偏好；首次使用为并发 1、不重试、不即停。</p>
+                  </div>
+                </details>
                 <Alert type="warning">执行将访问所选环境，可能产生真实业务数据。请确认目标地址、测试数据与清理策略。</Alert>
               </div>
             </Panel>
-            <Panel title="执行范围确认">
-              <div className="stack">
-                <dl className="details-list">
-                  <dt>关联变更</dt>
-                  <dd>{change?.title || '未关联（手动范围）'}</dd>
-                  <dt>独立用例</dt>
-                  <dd>{selectedCases.length} 个</dd>
-                  <dt>业务场景</dt>
-                  <dd>{selectedScenarios.length} 个</dd>
-                  <dt>实际分析来源</dt>
-                  <dd>{analysis ? <Badge value={analysis.provider} /> : '手动选择'}</dd>
-                </dl>
-                <div className="divider" />
-                {selectedCases.map((c) => (
-                  <div className="inline text-sm" key={c.id}>
-                    <Badge value={c.priority} />
-                    {c.title}
-                    <Badge>{c.automation}</Badge>
-                  </div>
-                ))}
-                {selectedScenarios.map((s) => (
-                  <div className="inline text-sm" key={s.id}>
-                    <Badge>场景</Badge>
-                    {s.name}
-                    <span className="muted">{s.steps.length} 步</span>
-                  </div>
-                ))}
-              </div>
-            </Panel>
+            <div className="rail">
+              <Panel title="执行范围确认" className="grow">
+                <div className="stack">
+                  <dl className="details-list">
+                    <dt>关联变更</dt>
+                    <dd>{change?.title || '未关联（手动范围）'}</dd>
+                    <dt>独立用例</dt>
+                    <dd>{selectedCases.length} 个</dd>
+                    <dt>业务场景</dt>
+                    <dd>{selectedScenarios.length} 个</dd>
+                    <dt>实际分析来源</dt>
+                    <dd>{analysis ? <Badge value={analysis.provider} /> : '手动选择'}</dd>
+                  </dl>
+                  <div className="divider" />
+                  {selectedCases.map((c) => (
+                    <div className="inline text-sm" key={c.id}>
+                      <Badge value={c.priority} />
+                      {c.title}
+                      <Badge>{c.automation}</Badge>
+                    </div>
+                  ))}
+                  {selectedScenarios.map((s) => (
+                    <div className="inline text-sm" key={s.id}>
+                      <Badge>场景</Badge>
+                      {s.name}
+                      <span className="muted">{s.steps.length} 步</span>
+                    </div>
+                  ))}
+                </div>
+              </Panel>
+            </div>
           </div>
         )}
       </div>

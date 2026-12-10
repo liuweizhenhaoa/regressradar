@@ -10,6 +10,7 @@ import {
   Button,
   Code,
   DeleteButton,
+  EditableTitle,
   Empty,
   FormFooter,
   Modal,
@@ -32,12 +33,19 @@ export function ChangeEditor({ item, onClose, onSaved }: { item?: Change; onClos
   const [modules, setModules] = useState(item?.modules || []);
   const [prUrl, setPrUrl] = useState(item?.prUrl || '');
   return (
-    <Modal title={item ? '编辑变更' : '登记代码变更'} onClose={onClose} busy={action.busy}>
+    <Modal
+      title={item ? '编辑变更' : '登记代码变更'}
+      heading={
+        <EditableTitle value={title} onChange={setTitle} label="变更标题" fallback="未命名变更" maxLength={200} disabled={action.busy} />
+      }
+      onClose={onClose}
+      busy={action.busy}
+    >
       <form
         onSubmit={(e) => {
           e.preventDefault();
           void action.act(async () => {
-            if (!title.trim()) throw new Error('请输入变更标题。');
+            if (!title.trim()) throw new Error('请点击顶部标题，填写变更标题。');
             if (!diff.trim() && !description.trim() && !modules.length) throw new Error('请提供 diff、变更说明或关联能力，作为分析依据。');
             if (prUrl && !/^https?:\/\//i.test(prUrl)) throw new Error('PR 链接必须为 http(s) URL。');
             const result = await save('changes', { title, description, diff, modules, prUrl: prUrl || undefined }, item?.id);
@@ -49,15 +57,7 @@ export function ChangeEditor({ item, onClose, onSaved }: { item?: Change; onClos
         <Alert>{action.error}</Alert>
         <fieldset className="form-section" disabled={action.busy}>
           <div className="stack">
-            <TextField label="变更标题 *" value={title} onChange={setTitle} required placeholder="例如：调整订单折扣计算" />
             <TextArea label="变更说明" value={description} onChange={setDescription} rows={3} />
-            <TextField
-              label="PR / MR 链接（可选）"
-              value={prUrl}
-              onChange={setPrUrl}
-              placeholder="https://…"
-              hint="链接仅用于追溯，不会自动读取私有代码仓库。"
-            />
             <TextArea
               label="粘贴代码 Diff"
               value={diff}
@@ -75,6 +75,21 @@ export function ChangeEditor({ item, onClose, onSaved }: { item?: Change; onClos
               value={modules}
               onChange={setModules}
             />
+            <details className="details" open={!!item?.prUrl}>
+              <summary>
+                选填：PR / MR 链接
+                {prUrl && <span className="details-count">已填写</span>}
+              </summary>
+              <div className="details-content stack">
+                <TextField
+                  label="PR / MR 链接"
+                  value={prUrl}
+                  onChange={setPrUrl}
+                  placeholder="https://…"
+                  hint="链接仅用于追溯，不会自动读取私有代码仓库。"
+                />
+              </div>
+            </details>
           </div>
         </fieldset>
         <FormFooter busy={action.busy} onClose={onClose} />
@@ -423,45 +438,109 @@ function ChangeDetailView({ id }: { id?: string }) {
         }
       />
       <div className="stack">
-        <div className="inline">
-          <ValidationBadge change={item} />
-          {item.validation?.lastRunId && <Link to={`/runs/${item.validation.lastRunId}`}>查看最近执行依据</Link>}
-          <span className="muted text-sm">通过状态仅代表当前分析对应的执行结果，不保证全部业务分支覆盖。</span>
-        </div>
         <Alert>{action.error}</Alert>
         <Alert>{loadError}</Alert>
         {loadError && <Button onClick={() => setReload((value) => value + 1)}>重新读取分析</Button>}
-        <Panel
-          title="变更上下文"
-          extra={
-            <Button variant="ai" busy={action.busy} onClick={() => void runAnalysis()}>
-              <ScanLine size={14} />
-              {analysis?.stale ? '重新分析' : data.settings.ai.enabled ? '分析影响范围' : '运行规则分析'}
-            </Button>
-          }
-        >
+        <div className="detail-columns">
           <div className="stack">
-            {item.prUrl && /^https?:\/\//.test(item.prUrl) && (
-              <a href={item.prUrl} target="_blank" rel="noreferrer">
-                {item.prUrl} ↗
-              </a>
+            <Panel
+              title="变更上下文"
+              extra={
+                <Button variant="ai" busy={action.busy} onClick={() => void runAnalysis()}>
+                  <ScanLine size={14} />
+                  {analysis?.stale ? '重新分析' : data.settings.ai.enabled ? '分析影响范围' : '运行规则分析'}
+                </Button>
+              }
+            >
+              <div className="stack">
+                {item.prUrl && /^https?:\/\//.test(item.prUrl) && (
+                  <a href={item.prUrl} target="_blank" rel="noreferrer">
+                    {item.prUrl} ↗
+                  </a>
+                )}
+                <div className="inline">
+                  <span className="text-sm muted">关联能力</span>
+                  {item.modules.map((mid) => (
+                    <Badge key={mid}>{data.modules.find((m) => m.id === mid)?.name || mid}</Badge>
+                  ))}
+                  {!item.modules.length && <span className="muted text-sm">未指定，分析时根据 Diff 匹配</span>}
+                </div>
+                <Code value={item.diff || '尚未提供 Diff'} />
+              </div>
+            </Panel>
+            {loading && (
+              <p className="muted text-sm" role="status">
+                正在读取已保存的分析…
+              </p>
             )}
-            <div className="inline">
-              <span className="text-sm muted">关联能力</span>
-              {item.modules.map((mid) => (
-                <Badge key={mid}>{data.modules.find((m) => m.id === mid)?.name || mid}</Badge>
-              ))}
-              {!item.modules.length && <span className="muted text-sm">未指定，分析时根据 Diff 匹配</span>}
-            </div>
-            <Code value={item.diff || '尚未提供 Diff'} />
+            {analysis && <AnalysisPanel analysis={analysis} />}
+            {!analysis && !loading && !loadError && (
+              <Panel title="影响分析">
+                <div className="idle-pane">
+                  <ScanLine size={30} />
+                  <h3>还没有分析结果</h3>
+                  <p>
+                    点击上方「{data.settings.ai.enabled ? '分析影响范围' : '运行规则分析'}」，根据 Diff 与能力路径生成推荐用例与风险提示。
+                  </p>
+                </div>
+              </Panel>
+            )}
           </div>
-        </Panel>
-        {loading && (
-          <p className="muted text-sm" role="status">
-            正在读取已保存的分析…
-          </p>
-        )}
-        {analysis && <AnalysisPanel analysis={analysis} />}
+          <div className="rail">
+            <Panel title="验证状态">
+              <div className="stack">
+                <span className="inline">
+                  <ValidationBadge change={item} />
+                </span>
+                <p className="muted text-sm">通过状态仅代表当前分析对应的执行结果，不保证全部业务分支覆盖。</p>
+                {item.validation?.lastRunId && <Link to={`/runs/${item.validation.lastRunId}`}>查看最近执行依据 →</Link>}
+              </div>
+            </Panel>
+            <Panel title="下一步">
+              <div className="stack text-sm">
+                {['unanalysed', 'stale'].includes(item.validation?.status || 'unanalysed') ? (
+                  <>
+                    <p className="muted">先运行影响分析，拿到推荐用例后再进入回归向导。</p>
+                    <Button variant="small" busy={action.busy} onClick={() => void runAnalysis()}>
+                      <ScanLine size={13} />
+                      {analysis?.stale ? '重新分析' : '立即分析'}
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <p className="muted">
+                      {item.validation?.status === 'failed'
+                        ? '验证未通过：查看报告定位失败，修正后重跑。'
+                        : item.validation?.status === 'running'
+                          ? '验证执行中，结束后可在报告里确认结论。'
+                          : '分析已就绪，发起回归即可获得当前配置下的验证依据。'}
+                    </p>
+                    <Link className="btn small" to={`/regression?change=${item.id}`}>
+                      <Play size={13} />
+                      发起回归验证
+                    </Link>
+                  </>
+                )}
+                <Button variant="ghost small" onClick={() => setEdit(true)}>
+                  编辑变更内容
+                </Button>
+              </div>
+            </Panel>
+            <Panel title={`关联能力 · ${item.modules.length}`}>
+              {item.modules.length ? (
+                <div className="stack text-sm">
+                  {item.modules.map((mid) => (
+                    <Link key={mid} to={`/capabilities/${mid}`}>
+                      {data.modules.find((m) => m.id === mid)?.name || '已删除能力'} →
+                    </Link>
+                  ))}
+                </div>
+              ) : (
+                <p className="muted text-sm">未手动指定能力；分析时会根据 Diff 文件路径自动匹配，也可以在编辑里补充。</p>
+              )}
+            </Panel>
+          </div>
+        </div>
       </div>
       {edit && <ChangeEditor item={item} onClose={() => setEdit(false)} />}
     </>

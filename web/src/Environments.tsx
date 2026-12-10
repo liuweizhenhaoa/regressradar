@@ -10,6 +10,7 @@ import {
   Button,
   Code,
   DeleteButton,
+  EditableTitle,
   Empty,
   FormFooter,
   Modal,
@@ -98,12 +99,20 @@ export function EnvironmentEditor({
   const dirty = current !== initial.current;
   const releaseGuard = useUnsavedChanges(dirty, { busy: action.busy });
   return (
-    <Modal title={item ? '编辑环境' : '新建环境'} onClose={onClose} busy={action.busy} dirty={dirty}>
+    <Modal
+      title={item ? '编辑环境' : '新建环境'}
+      heading={
+        <EditableTitle value={name} onChange={setName} label="环境名称" fallback="未命名环境" maxLength={120} disabled={action.busy} />
+      }
+      onClose={onClose}
+      busy={action.busy}
+      dirty={dirty}
+    >
       <form
         onSubmit={(e) => {
           e.preventDefault();
           void action.act(async () => {
-            if (!name.trim()) throw new Error('请输入环境名称。');
+            if (!name.trim()) throw new Error('请点击顶部标题，填写环境名称。');
             if (baseUrl && !/^https?:\/\//i.test(baseUrl)) throw new Error('基础 URL 必须以 http:// 或 https:// 开头。');
             if (actor.trim()) localStorage.setItem('radar-operator', actor.trim());
             const body = environmentPayload(
@@ -126,14 +135,6 @@ export function EnvironmentEditor({
         <fieldset className="form-section" disabled={action.busy}>
           <div className="stack">
             <EnvironmentPurpose name={name} />
-            <TextField
-              label="本次操作人"
-              value={actor}
-              onChange={setActor}
-              placeholder="例如：张三 / CI 机器人"
-              hint="仅写入环境变更记录（操作人 + 时间 + 变更字段），不做身份认证；留空记为「未记录操作人」。"
-            />
-            <TextField label="环境名称 *" value={name} onChange={setName} required placeholder="例如：本地开发 / staging" />
             <SelectField
               label="所属系统"
               value={systemId}
@@ -161,22 +162,47 @@ export function EnvironmentEditor({
                 即保留原值；需要更换时建议把该变量移到下方密钥中，用例里继续用 {'{{变量名}}'} 引用。
               </Alert>
             )}
-            <Alert type="warning">密钥值不会回显。下方只填写需要新增或替换的密钥；留空对象将保留已有值。不要将敏感值写入普通变量。</Alert>
-            <TextArea
-              label="新增 / 替换密钥 · JSON"
-              value={secrets}
-              onChange={setSecrets}
-              mono
-              hint={'例如 {"apiToken":"new-value"}。保存后仅显示键名。'}
-            />
-            {!!item?.secretKeys?.length && (
-              <MultiSelect
-                label="删除已有密钥（勾选后随保存删除）"
-                options={item.secretKeys.map((id) => ({ id, name: id }))}
-                value={deletions}
-                onChange={setDeletions}
-              />
-            )}
+            <details className="details" open={!!item?.secretKeys?.length}>
+              <summary>
+                密钥：新增 / 替换 / 删除
+                <span className="details-count">{item?.secretKeys?.length || 0} 个已保存</span>
+              </summary>
+              <div className="details-content stack">
+                <Alert type="warning">
+                  密钥值不会回显。下方只填写需要新增或替换的密钥；留空对象将保留已有值。不要将敏感值写入普通变量。
+                </Alert>
+                <TextArea
+                  label="新增 / 替换密钥 · JSON"
+                  value={secrets}
+                  onChange={setSecrets}
+                  mono
+                  hint={'例如 {"apiToken":"new-value"}。保存后仅显示键名。'}
+                />
+                {!!item?.secretKeys?.length && (
+                  <MultiSelect
+                    label="删除已有密钥（勾选后随保存删除）"
+                    options={item.secretKeys.map((id) => ({ id, name: id }))}
+                    value={deletions}
+                    onChange={setDeletions}
+                  />
+                )}
+              </div>
+            </details>
+            <details className="details">
+              <summary>
+                选填：本次操作人
+                {actor.trim() && <span className="details-count">已填写</span>}
+              </summary>
+              <div className="details-content stack">
+                <TextField
+                  label="本次操作人"
+                  value={actor}
+                  onChange={setActor}
+                  placeholder="例如：张三 / CI 机器人"
+                  hint="仅写入环境变更记录（操作人 + 时间 + 变更字段），不做身份认证；留空记为「未记录操作人」。"
+                />
+              </div>
+            </details>
           </div>
         </fieldset>
         <FormFooter busy={action.busy} onClose={onClose} />

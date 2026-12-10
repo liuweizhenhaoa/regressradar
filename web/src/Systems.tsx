@@ -10,6 +10,7 @@ import {
   Badge,
   Button,
   DeleteButton,
+  EditableTitle,
   Empty,
   FormFooter,
   Modal,
@@ -35,12 +36,26 @@ export function SystemEditor({ item, onClose }: { item?: System; onClose: () => 
   });
   const patch = (key: string, value: unknown) => setForm((f) => ({ ...f, [key]: value }));
   return (
-    <Modal title={item ? '编辑系统' : '新建系统'} onClose={onClose} busy={action.busy}>
+    <Modal
+      title={item ? '编辑系统' : '新建系统'}
+      heading={
+        <EditableTitle
+          value={form.name}
+          onChange={(v) => patch('name', v)}
+          label="系统名称"
+          fallback="未命名系统"
+          maxLength={120}
+          disabled={action.busy}
+        />
+      }
+      onClose={onClose}
+      busy={action.busy}
+    >
       <form
         onSubmit={(e) => {
           e.preventDefault();
           void action.act(async () => {
-            if (!form.name.trim() || !form.code.trim()) throw new Error('系统名称和标识不能为空。');
+            if (!form.name.trim() || !form.code.trim()) throw new Error('请点击顶部标题填写系统名称，并填写系统标识。');
             await save('systems', form, item?.id);
             onClose();
           });
@@ -49,18 +64,15 @@ export function SystemEditor({ item, onClose }: { item?: System; onClose: () => 
         <Alert>{action.error}</Alert>
         <fieldset className="form-section" disabled={action.busy}>
           <div className="stack">
-            <div className="form-grid">
-              <TextField label="系统名称 *" value={form.name} onChange={(v) => patch('name', v)} required placeholder="例如：交易中心" />
-              <TextField
-                label="系统标识 *"
-                value={form.code}
-                onChange={(v) => patch('code', v)}
-                required
-                placeholder="例如：trade-service"
-                hint="建议小写字母、数字与连字符，例如 trade-service；用于搜索与展示。"
-              />
-              <TextField label="负责人" value={form.owner} onChange={(v) => patch('owner', v)} />
-            </div>
+            <TextField
+              label="系统标识 *"
+              value={form.code}
+              onChange={(v) => patch('code', v)}
+              required
+              placeholder="例如：trade-service"
+              hint="建议小写字母、数字与连字符，例如 trade-service；用于搜索与展示。"
+              wide
+            />
             {form.code.trim() && !/^[a-z0-9-]+$/.test(form.code.trim()) && (
               <Alert type="warning">
                 系统标识「{form.code.trim()}」包含中文、空格或特殊字符。仍可保存，但建议改为小写字母、数字与连字符（如
@@ -68,14 +80,23 @@ export function SystemEditor({ item, onClose }: { item?: System; onClose: () => 
               </Alert>
             )}
             {!item && <Alert type="info">保存后将自动创建默认域「核心域」，可稍后重命名或拆分。</Alert>}
-            <TextArea label="系统描述" value={form.description} onChange={(v) => patch('description', v)} />
-            <MultiSelect
-              label="依赖系统"
-              options={data.systems.filter((s) => s.id !== item?.id)}
-              value={form.dependencies}
-              onChange={(v) => patch('dependencies', v)}
-              hint="当前系统依赖的上游系统；用于表达跨系统影响关系。"
-            />
+            <details className="details" open={!!(item?.owner || item?.description || item?.dependencies.length)}>
+              <summary>
+                选填：负责人、描述与依赖
+                {(form.owner || form.description || form.dependencies.length > 0) && <span className="details-count">已填写</span>}
+              </summary>
+              <div className="details-content stack">
+                <TextField label="负责人" value={form.owner} onChange={(v) => patch('owner', v)} />
+                <TextArea label="系统描述" value={form.description} onChange={(v) => patch('description', v)} />
+                <MultiSelect
+                  label="依赖系统"
+                  options={data.systems.filter((s) => s.id !== item?.id)}
+                  value={form.dependencies}
+                  onChange={(v) => patch('dependencies', v)}
+                  hint="当前系统依赖的上游系统；用于表达跨系统影响关系。"
+                />
+              </div>
+            </details>
           </div>
         </fieldset>
         <FormFooter busy={action.busy} onClose={onClose} />
@@ -91,12 +112,17 @@ export function DomainEditor({ item, systemId, onClose }: { item?: Domain; syste
   const [system, setSystem] = useState(item?.systemId || systemId || '');
   const [description, setDescription] = useState(item?.description || '');
   return (
-    <Modal title={item ? '编辑域' : '新建域'} onClose={onClose} busy={action.busy}>
+    <Modal
+      title={item ? '编辑域' : '新建域'}
+      heading={<EditableTitle value={name} onChange={setName} label="域名称" fallback="未命名域" maxLength={120} disabled={action.busy} />}
+      onClose={onClose}
+      busy={action.busy}
+    >
       <form
         onSubmit={(e) => {
           e.preventDefault();
           void action.act(async () => {
-            if (!name.trim() || !system) throw new Error('请输入域名称并选择所属系统。');
+            if (!name.trim() || !system) throw new Error('请点击顶部标题填写域名称，并选择所属系统。');
             await save('domains', { name, systemId: system, description }, item?.id);
             onClose();
           });
@@ -105,10 +131,7 @@ export function DomainEditor({ item, systemId, onClose }: { item?: Domain; syste
         <Alert>{action.error}</Alert>
         <fieldset className="form-section" disabled={action.busy}>
           <div className="stack">
-            <div className="form-grid">
-              <TextField label="域名称 *" value={name} onChange={setName} required placeholder="例如：交易域、支付域" />
-              <SelectField label="所属系统 *" value={system} onChange={setSystem} options={data.systems} required />
-            </div>
+            <SelectField label="所属系统 *" value={system} onChange={setSystem} options={data.systems} required />
             <TextArea
               label="域描述"
               value={description}
@@ -143,12 +166,19 @@ export function CapabilityEditor({
   const [paths, setPaths] = useState(item?.paths.join('\n') || '');
   const [deps, setDeps] = useState(item?.dependencies || []);
   return (
-    <Modal title={item ? '编辑能力' : '新建能力'} onClose={onClose} busy={action.busy}>
+    <Modal
+      title={item ? '编辑能力' : '新建能力'}
+      heading={
+        <EditableTitle value={name} onChange={setName} label="能力名称" fallback="未命名能力" maxLength={120} disabled={action.busy} />
+      }
+      onClose={onClose}
+      busy={action.busy}
+    >
       <form
         onSubmit={(e) => {
           e.preventDefault();
           void action.act(async () => {
-            if (!name.trim() || !system || !domain) throw new Error('请输入能力名称并选择所属系统与域。');
+            if (!name.trim() || !system || !domain) throw new Error('请点击顶部标题填写能力名称，并选择所属系统与域。');
             await save('modules', { name, systemId: system, domainId: domain, paths: splitList(paths), dependencies: deps }, item?.id);
             onClose();
           });
@@ -158,7 +188,6 @@ export function CapabilityEditor({
         <fieldset className="form-section" disabled={action.busy}>
           <div className="stack">
             <div className="form-grid">
-              <TextField label="能力名称 *" value={name} onChange={setName} required placeholder="例如：下单、余额支付" />
               <SelectField
                 label="所属系统 *"
                 value={system}
@@ -193,14 +222,22 @@ export function CapabilityEditor({
                 无法命中任何变更，请改为代码路径或前缀。
               </Alert>
             )}
-            <MultiSelect
-              label="依赖能力"
-              options={data.modules
-                .filter((m) => m.id !== item?.id)
-                .map((m) => ({ id: m.id, name: `${data.systems.find((s) => s.id === m.systemId)?.name || '未知系统'} / ${m.name}` }))}
-              value={deps}
-              onChange={setDeps}
-            />
+            <details className="details" open={!!item?.dependencies.length}>
+              <summary>
+                选填：依赖能力
+                {deps.length > 0 && <span className="details-count">{deps.length} 项</span>}
+              </summary>
+              <div className="details-content stack">
+                <MultiSelect
+                  label="依赖能力"
+                  options={data.modules
+                    .filter((m) => m.id !== item?.id)
+                    .map((m) => ({ id: m.id, name: `${data.systems.find((s) => s.id === m.systemId)?.name || '未知系统'} / ${m.name}` }))}
+                  value={deps}
+                  onChange={setDeps}
+                />
+              </div>
+            </details>
           </div>
         </fieldset>
         <FormFooter busy={action.busy} onClose={onClose} />
@@ -565,7 +602,7 @@ export function CapabilityDetail() {
               <Pencil size={14} />
               编辑能力
             </Button>
-            <Button onClick={() => setNewCase(true)}>
+            <Button variant="primary" onClick={() => setNewCase(true)}>
               <Plus size={14} />
               新建分支用例
             </Button>
