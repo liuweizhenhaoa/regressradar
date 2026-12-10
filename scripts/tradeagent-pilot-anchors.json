@@ -1,0 +1,56 @@
+{
+  "createAnchor": {
+    "orderNo": 406431457926582272
+  },
+  "shipAnchor": {
+    "orderNo": 406431458505396224,
+    "itemOrderNo": 406431458895466496,
+    "amount": 58.0
+  },
+  "confirmAnchor": {
+    "orderNo": 406431459344257024,
+    "itemOrderNo": 406431459767881728,
+    "amount": 68.0
+  },
+  "closeAnchor": {
+    "orderNo": 406431460371861504,
+    "itemOrderNo": 406431460833234944,
+    "amount": 78.0
+  },
+  "auditAnchor": {
+    "orderNo": 406431460929703936,
+    "itemOrderNo": 406431461302996992,
+    "amount": 5990.0,
+    "refundNo": 406431461735010304
+  },
+  "returnShipAnchor": {
+    "orderNo": 406431461860839424,
+    "itemOrderNo": 406431462288658432,
+    "amount": 98.0,
+    "returnNo": 406431462808752128
+  },
+  "returnReceiveAnchor": {
+    "orderNo": 406431462901026816,
+    "itemOrderNo": 406431463337234432,
+    "amount": 88.0,
+    "returnNo": 406431463907659776
+  },
+  "query": {
+    "orderNo": 406429831719424000,
+    "itemOrderNo": 406429832772194304,
+    "refundNo": 406430646517501952,
+    "returnNo": 406430644449710080,
+    "traceId": "5709c43c57c2c681456f1bd083e7b4c1",
+    "eventId": "c288e3f26185435cbaa37da872d0c16e",
+    "paymentOrderNo": 406430643619237888
+  },
+  "payAnchor": {
+    "orderNo": 406432967032967168,
+    "itemOrderNo": 406432967758581760,
+    "idempotentKey": "RADAR-PAY-ANCHOR-002",
+    "amount": 120.0
+  },
+  "note": "TradeAgent 试点库 trade_radar_pilot 中预置的锚点资产；用例 body 使用这些已核实存在的 ID。一次性状态用例（确认/关闭/发货/审核/退货发货/退货入库）重跑前需重建对应状态。",
+  "target": "http://host.docker.internal:18080 (TradeAgent 18080, DB trade_radar_pilot)",
+  "createdAt": "2026-12-10T19:09:57+0800"
+}

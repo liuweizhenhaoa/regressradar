@@ -1,4 +1,4 @@
-"""TradeAgent OpenAPI 生产试点（8767）：导入 → 真实执行 → 报告 → 证据落盘。
+"""TradeAgent OpenAPI 回归（8767）：导入 → 真实执行 → 报告 → 证据落盘。
 
 用法：.venv/bin/python scripts/run_tradeagent_prod.py [--base-url http://127.0.0.1:8767]
 前置：生产 api/worker 容器运行新镜像；TradeAgent 试点实例在宿主机 18080。
@@ -112,7 +112,7 @@ def main():
                                'executionBaseUrl': PROD_BASE_URL,
                                'reason': 'worker 运行在容器内，127.0.0.1 指向容器自身；执行地址=%s' % PROD_BASE_URL}
 
-    status, run = api(base, '/runs', {'name': 'TradeAgent OpenAPI 生产试点回归', 'environmentId': environment['id'],
+    status, run = api(base, '/runs', {'name': 'TradeAgent OpenAPI 接口回归', 'environmentId': environment['id'],
                                       'caseIds': [c['id'] for c in cases], 'parallel': 4, 'retries': 0})
     assert status == 200, run
     run_id = run['id']
