@@ -595,6 +595,19 @@ def _append_environment_log(existing, data, actor, action):
     return log[-30:]
 
 
+def _copy_label(store, kind, value, field='name'):
+    """Unique human-readable name for a cloned record; never used as an identifier."""
+    value = (value or '').strip()[:480] or '未命名'
+    existing = {str(record.get(field) or '') for record in store.list(kind)}
+    candidate = value + '（副本）'
+    if candidate not in existing:
+        return candidate
+    index = 2
+    while '%s（副本%d）' % (value, index) in existing:
+        index += 1
+    return '%s（副本%d）' % (value, index)
+
+
 def _snapshot_payload(store, payload):
     data = payload.model_dump()
     if data.get('changeId'):
@@ -1272,12 +1285,37 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
                 store.delete(kind, identifier)
             return {'ok': True}
 
+        async def clone_entity(identifier: str, request: Request):
+            store = request.app.state.store
+            async with request.app.state.mutation_lock:
+                source = _required(store, kind, identifier, 404)
+                actor = _operator(request)
+                data = copy.deepcopy(source)
+                data.pop('id', None)
+                data.pop('createdAt', None)
+                data.pop('updatedAt', None)
+                if kind == 'cases':
+                    data['title'] = _copy_label(store, kind, source.get('title'), 'title')
+                else:
+                    data['name'] = _copy_label(store, kind, source.get('name'), 'name')
+                if kind == 'environments':
+                    # Credential values are never duplicated: the copy keeps the
+                    # address and plain variables, but starts without stored secrets.
+                    data['secrets'] = {}
+                    data.pop('secretKeys', None)
+                    data['changeLog'] = _append_environment_log({}, data, actor, 'clone')
+                _validate_references(store, kind, data)
+                result = store.put(kind, data)
+            return _public(store, result, kind)
+
         path = '/api/' + kind
         application.add_api_route(path, list_entities, methods=['GET'], name='list_' + kind)
         application.add_api_route(path, create_entity, methods=['POST'], name='create_' + kind)
         application.add_api_route(path + '/{identifier}', get_entity, methods=['GET'], name='get_' + kind)
         application.add_api_route(path + '/{identifier}', update_entity, methods=['PUT'], name='update_' + kind)
         application.add_api_route(path + '/{identifier}', delete_entity, methods=['DELETE'], name='delete_' + kind)
+        if kind in ('cases', 'scenarios', 'environments'):
+            application.add_api_route(path + '/{identifier}/clone', clone_entity, methods=['POST'], name='clone_' + kind)
 
     for kind, schema in ENTITY_SCHEMAS.items():
         register_entities(kind, schema)
