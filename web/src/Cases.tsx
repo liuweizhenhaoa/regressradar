@@ -22,6 +22,7 @@ import {
   Badge,
   Button,
   Code,
+  CopyButton,
   DeleteButton,
   Empty,
   Modal,
@@ -436,6 +437,13 @@ export function CasesPage() {
     </>
   );
 }
+function curlFor(item: TestCase): string {
+  const parts = [`curl -X ${item.request.method}`];
+  for (const [key, value] of Object.entries(item.request.headers || {})) parts.push(`-H '${key}: ${value}'`);
+  if (item.request.body) parts.push(`--data '${item.request.body.replace(/'/g, `'\\''`)}'`);
+  parts.push(`'${item.request.url}'`);
+  return parts.join(' \\\n  ');
+}
 export function CaseDetail() {
   const { id } = useParams();
   const data = useData();
@@ -443,6 +451,27 @@ export function CaseDetail() {
   const back = useBackToList('/cases');
   const [edit, setEdit] = useState(false);
   const [quick, setQuick] = useState(false);
+  const [lastRun, setLastRun] = useState<LastRun | null>(null);
+  const [lastRunState, setLastRunState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [lastRunError, setLastRunError] = useState('');
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    setLastRunState('loading');
+    setLastRunError('');
+    api<{ items: Record<string, LastRun> }>('/cases/last-run', { signal: controller.signal })
+      .then((r) => {
+        if (controller.signal.aborted) return;
+        setLastRun(r.items[id || ''] || null);
+        setLastRunState('ready');
+      })
+      .catch((e) => {
+        if (controller.signal.aborted) return;
+        setLastRunError(e instanceof Error ? e.message : '无法获取执行记录');
+        setLastRunState('error');
+      });
+    return () => controller.abort();
+  }, [id, retry, data.runCounts.total, data.runCounts.active]);
   const item = data.cases.find((c) => c.id === id);
   if (!item)
     return (
@@ -460,6 +489,8 @@ export function CaseDetail() {
   const referenced = referencedVariables({ request: item.request, assertions: item.assertions, browserSteps: item.browserSteps }).filter(
     (name) => !selfExtracted.has(name),
   );
+  const capability = data.modules.find((m) => m.id === item.moduleId);
+  const hasManualText = !!(item.steps || item.expected);
   return (
     <>
       <div className="toolbar">
@@ -474,7 +505,7 @@ export function CaseDetail() {
       <PageHeader
         eyebrow="分支用例"
         title={item.title}
-        description={`${data.systems.find((s) => s.id === item.systemId)?.name || '未知系统'} / ${data.domains.find((d) => d.id === data.modules.find((m) => m.id === item.moduleId)?.domainId)?.name || '未归域'} / ${data.modules.find((m) => m.id === item.moduleId)?.name || '未关联能力'}`}
+        description={`${data.systems.find((s) => s.id === item.systemId)?.name || '未知系统'} / ${data.domains.find((d) => d.id === capability?.domainId)?.name || '未归域'} / ${capability?.name || '未关联能力'}`}
         actions={
           <>
             <Link className="btn primary" to={`/regression?case=${item.id}`}>
@@ -498,142 +529,238 @@ export function CaseDetail() {
           </>
         }
       />
-      <div className="stack">
-        <div className="inline">
-          <Badge value={item.priority} />
-          <Badge>{item.type}</Badge>
-          <Badge>{automationLabel(item.automation)}</Badge>
-          {item.moduleId && (
-            <Link className="tag" to={`/capabilities/${item.moduleId}`}>
-              能力：{data.modules.find((m) => m.id === item.moduleId)?.name || item.moduleId}
-            </Link>
+      <div className="detail-columns">
+        <div className="stack">
+          {hasManualText &&
+            (item.steps && item.expected ? (
+              <div className="grid">
+                <Panel title="测试步骤">
+                  <p className="text-sm wrap" style={{ whiteSpace: 'pre-wrap' }}>
+                    {item.steps}
+                  </p>
+                </Panel>
+                <Panel title="预期结果">
+                  <p className="text-sm wrap" style={{ whiteSpace: 'pre-wrap' }}>
+                    {item.expected}
+                  </p>
+                </Panel>
+              </div>
+            ) : (
+              <Panel title={item.steps ? '测试步骤' : '预期结果'}>
+                <p className="text-sm wrap" style={{ whiteSpace: 'pre-wrap' }}>
+                  {item.steps || item.expected}
+                </p>
+              </Panel>
+            ))}
+          {item.automation === 'http' && (
+            <Panel
+              title="HTTP 请求"
+              extra={
+                <span className="inline">
+                  <Badge>{item.request.method}</Badge>
+                  <CopyButton text={curlFor(item)} label="复制 curl" />
+                </span>
+              }
+            >
+              <div className="stack">
+                <p className="mono wrap">{item.request.url}</p>
+                {Object.keys(item.request.headers).length > 0 && <Code value={item.request.headers} />}
+                {item.request.body && <Code value={item.request.body} />}
+                <details className="details">
+                  <summary>
+                    可复制的 curl 命令
+                    <span className="details-count">超时 {item.request.timeout} 秒</span>
+                  </summary>
+                  <div className="details-content stack">
+                    <Code value={curlFor(item)} />
+                    <p className="muted text-sm">
+                      命令中的 {'{{变量}}'} 占位符需替换为目标环境的真实值；密钥不会出现在这里。
+                    </p>
+                  </div>
+                </details>
+              </div>
+            </Panel>
           )}
-          {item.tags.map((t) => (
-            <span className="tag" key={t}>
-              {t}
-            </span>
-          ))}
-        </div>
-        <div className="grid">
-          <Panel title="测试步骤">
-            <p className="text-sm wrap" style={{ whiteSpace: 'pre-wrap' }}>
-              {item.steps || '未填写步骤说明'}
-            </p>
-          </Panel>
-          <Panel title="预期结果">
-            <p className="text-sm wrap" style={{ whiteSpace: 'pre-wrap' }}>
-              {item.expected || '未填写结果说明'}
-            </p>
-          </Panel>
-        </div>
-        {item.automation === 'http' && (
-          <Panel title="HTTP 请求" extra={<Badge>{item.request.method}</Badge>}>
-            <div className="stack">
-              <p className="mono wrap">{item.request.url}</p>
+          {item.automation === 'browser' && (
+            <Panel title="浏览器步骤">
+              <Code value={item.browserSteps} />
+            </Panel>
+          )}
+          {item.automation === 'postman' && (
+            <Panel title="Postman 来源">
               <dl className="details-list">
-                <dt>超时</dt>
-                <dd>{item.request.timeout} 秒</dd>
+                <dt>Collection</dt>
+                <dd className="mono">{item.collectionId}</dd>
+                <dt>Item</dt>
+                <dd className="mono">{item.itemId}</dd>
               </dl>
-              {Object.keys(item.request.headers).length > 0 && <Code value={item.request.headers} />}
-              {item.request.body && <Code value={item.request.body} />}
-            </div>
-          </Panel>
-        )}
-        {item.automation === 'browser' && (
-          <Panel title="浏览器步骤">
-            <Code value={item.browserSteps} />
-          </Panel>
-        )}
-        {item.automation === 'postman' && (
-          <Panel title="Postman 来源">
-            <dl className="details-list">
-              <dt>Collection</dt>
-              <dd className="mono">{item.collectionId}</dd>
-              <dt>Item</dt>
-              <dd className="mono">{item.itemId}</dd>
-            </dl>
-            <p className="muted text-sm">执行时使用导入的原始 Collection 与脚本。</p>
-          </Panel>
-        )}
-        <div className="grid">
-          <Panel title="执行断言">
-            {item.assertions.length ? (
-              <div className="stack">
-                {item.assertions.map((a, i) => (
-                  <div className="assertion" key={i}>
-                    <Badge>{assertionLabel(a.type)}</Badge>
-                    <div className="wrap">
-                      <span className="mono">{a.path || '响应整体'}</span>
-                      <span className="muted"> 期望 </span>
-                      <span className="mono">{typeof a.expected === 'string' ? a.expected : JSON.stringify(a.expected)}</span>
+              <p className="muted text-sm">执行时使用导入的原始 Collection 与脚本。</p>
+            </Panel>
+          )}
+          <div className="grid">
+            <Panel title="执行断言">
+              {item.assertions.length ? (
+                <div className="stack">
+                  {item.assertions.map((a, i) => (
+                    <div className="assertion" key={i}>
+                      <Badge>{assertionLabel(a.type)}</Badge>
+                      <div className="wrap">
+                        <span className="mono">{a.path || '响应整体'}</span>
+                        <span className="muted"> 期望 </span>
+                        <span className="mono">{typeof a.expected === 'string' ? a.expected : JSON.stringify(a.expected)}</span>
+                      </div>
                     </div>
-                  </div>
-                ))}
-                <details className="details">
-                  <summary>查看 JSON</summary>
-                  <div className="details-content">
-                    <Code value={item.assertions} />
-                  </div>
-                </details>
+                  ))}
+                  <details className="details">
+                    <summary>查看 JSON</summary>
+                    <div className="details-content">
+                      <Code value={item.assertions} />
+                    </div>
+                  </details>
+                </div>
+              ) : (
+                <p className="muted text-sm">未配置断言。编辑用例可添加 status / json / contains 判定。</p>
+              )}
+            </Panel>
+            <Panel title="提取变量">
+              {item.extract.length ? (
+                <div className="stack">
+                  {item.extract.map((x, i) => (
+                    <div className="assertion" key={i}>
+                      <span className="tag">{x.name}</span>
+                      <span className="mono muted wrap">{x.path}</span>
+                    </div>
+                  ))}
+                  <details className="details">
+                    <summary>查看 JSON</summary>
+                    <div className="details-content">
+                      <Code value={item.extract} />
+                    </div>
+                  </details>
+                </div>
+              ) : (
+                <p className="muted text-sm">未配置提取：后续场景步骤无法引用本用例的响应字段。</p>
+              )}
+            </Panel>
+          </div>
+        </div>
+        <div className="rail">
+          <Panel title="用例概要">
+            <dl className="rail-facts">
+              <div>
+                <dt>优先级</dt>
+                <dd>
+                  <Badge value={item.priority} />
+                </dd>
+              </div>
+              <div>
+                <dt>类型</dt>
+                <dd>
+                  <Badge>{item.type}</Badge>
+                </dd>
+              </div>
+              <div>
+                <dt>执行方式</dt>
+                <dd>
+                  <Badge>{automationLabel(item.automation)}</Badge>
+                </dd>
+              </div>
+              {capability && (
+                <div>
+                  <dt>验证能力</dt>
+                  <dd>
+                    <Link to={`/capabilities/${capability.id}`}>{capability.name}</Link>
+                  </dd>
+                </div>
+              )}
+              {item.tags.length > 0 && (
+                <div>
+                  <dt>标签</dt>
+                  <dd>
+                    {item.tags.map((t) => (
+                      <span className="tag" key={t}>
+                        {t}
+                      </span>
+                    ))}
+                  </dd>
+                </div>
+              )}
+            </dl>
+          </Panel>
+          <Panel
+            title="最近执行"
+            className="grow"
+            extra={
+              lastRunState === 'error' ? (
+                <Button variant="small" onClick={() => setRetry((n) => n + 1)}>
+                  重试
+                </Button>
+              ) : undefined
+            }
+          >
+            {lastRunState === 'loading' ? (
+              <p className="muted text-sm">正在读取最近一次真实执行结果…</p>
+            ) : lastRunState === 'error' ? (
+              <Alert>最近执行加载失败：{lastRunError}</Alert>
+            ) : lastRun ? (
+              <div className="stack">
+                <div className="inline">
+                  <Badge value={lastRun.status} />
+                  <span className="text-sm muted" title={formatDate(lastRun.at)}>
+                    {relativeTime(lastRun.at)}
+                  </span>
+                </div>
+                <Link className="cell-title" to={`/runs/${lastRun.runId}`}>
+                  {lastRun.runName}
+                </Link>
+                <Link className="btn small" to={`/runs/${lastRun.runId}`}>
+                  查看报告与失败定位
+                </Link>
               </div>
             ) : (
-              <p className="muted text-sm">未配置断言。编辑用例可添加 status / json / contains 判定。</p>
+              <div className="stack">
+                <p className="muted text-sm">还没有执行记录。发起一次真实执行后，这里会显示最近结果与报告入口。</p>
+                <Button variant="small" onClick={() => setQuick(true)}>
+                  <Zap size={13} />
+                  立即快速执行
+                </Button>
+              </div>
             )}
           </Panel>
-          <Panel title="提取变量">
-            {item.extract.length ? (
+          {referenced.length > 0 && (
+            <Panel title={`引用变量 · ${referenced.length}`}>
               <div className="stack">
-                {item.extract.map((x, i) => (
-                  <div className="assertion" key={i}>
-                    <span className="tag">{x.name}</span>
-                    <span className="mono muted wrap">{x.path}</span>
-                  </div>
+                {referenced.map((name) => {
+                  const sources = variableSources(name, data.cases, data.scenarios);
+                  const guidance = isDynamicVariable(name)
+                    ? '执行时动态生成，无需配置。'
+                    : sources.length
+                      ? `由${sources.join('、')}提取，需执行上游步骤或配置到环境。`
+                      : '请在环境的变量/密钥中配置。';
+                  return (
+                    <div className="assertion" key={name}>
+                      <span className="tag">{`{{${name}}}`}</span>
+                      <span className="text-sm wrap">{guidance}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </Panel>
+          )}
+          <Panel title={`关联场景 · ${scenarios.length}`}>
+            {scenarios.length ? (
+              <div className="stack">
+                {scenarios.map((s) => (
+                  <Link key={s.id} to={`/scenarios/${s.id}`}>
+                    {s.name} →
+                  </Link>
                 ))}
-                <details className="details">
-                  <summary>查看 JSON</summary>
-                  <div className="details-content">
-                    <Code value={item.extract} />
-                  </div>
-                </details>
               </div>
             ) : (
-              <p className="muted text-sm">未配置提取：后续场景步骤无法引用本用例的响应字段。</p>
+              <p className="muted text-sm">此用例尚未被场景引用。</p>
             )}
           </Panel>
         </div>
-        {referenced.length > 0 && (
-          <Panel title={`引用变量 · ${referenced.length}`}>
-            <div className="stack">
-              {referenced.map((name) => {
-                const sources = variableSources(name, data.cases, data.scenarios);
-                const guidance = isDynamicVariable(name)
-                  ? '执行时动态生成（当前时间 / 随机字符串），无需在环境配置；同一请求内同一占位符取值一致。'
-                  : sources.length
-                    ? `由${sources.join('、')}在响应中提取：需执行包含上游步骤的场景，或把该变量配置到环境的变量/密钥。`
-                    : '没有用例或场景步骤提取它：请在环境的变量/密钥中配置，或检查变量名拼写。';
-                return (
-                  <div className="assertion" key={name}>
-                    <span className="tag">{`{{${name}}}`}</span>
-                    <span className="text-sm wrap">{guidance}</span>
-                  </div>
-                );
-              })}
-            </div>
-          </Panel>
-        )}
-        <Panel title={`关联场景 · ${scenarios.length}`}>
-          {scenarios.length ? (
-            <div className="stack">
-              {scenarios.map((s) => (
-                <Link key={s.id} to={`/scenarios/${s.id}`}>
-                  {s.name} →
-                </Link>
-              ))}
-            </div>
-          ) : (
-            <p className="muted text-sm">此用例尚未被场景引用。</p>
-          )}
-        </Panel>
       </div>
       {edit && <CaseEditor item={item} onClose={() => setEdit(false)} />}
       {quick && (
