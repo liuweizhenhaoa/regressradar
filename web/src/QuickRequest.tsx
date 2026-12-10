@@ -3,7 +3,7 @@ import { Clock, Globe2, Save, Send } from 'lucide-react';
 import { api } from './api';
 import { parseStringMap } from './domain';
 import { useAction, useData, useStore } from './store';
-import { Alert, Badge, Button, Code, Modal, PageHeader, Panel, SelectField, TextArea, TextField } from './ui';
+import { Alert, Badge, Button, Code, CopyButton, Loading, Modal, PageHeader, Panel, SelectField, TextArea, TextField } from './ui';
 import type { QuickRequestResult } from './types';
 
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'].map((id) => ({ id, name: id }));
@@ -67,20 +67,28 @@ export function QuickRequestPage() {
       setSaving(false);
     });
 
+  const resolvedUrl = url.startsWith('/') && environment?.baseUrl ? `${environment.baseUrl.replace(/\/$/, '')}${url}` : url;
+  let headerEntries: [string, string][] = [];
+  try {
+    headerEntries = Object.entries(parseStringMap(headers, '请求头'));
+  } catch {
+    headerEntries = [];
+  }
+  const curlText = [
+    `curl -X ${method}`,
+    ...headerEntries.map(([key, value]) => `-H '${key}: ${value}'`),
+    ...(body ? [`--data '${body.replace(/'/g, `'\\''`)}'`] : []),
+    `'${resolvedUrl}'`,
+  ].join(' \\\n  ');
+
   return (
     <>
       <PageHeader
         eyebrow="执行配置"
         title="接口快速测"
-        description="选环境、填方法 / 路径 / 请求头 / 请求体，直接发一次真实 HTTP 请求并查看状态、耗时与响应；不需要先建系统 → 域 → 能力 → 用例四层模型。响应中的环境密钥会被脱敏。"
-        actions={
-          <Button variant="primary" busy={action.busy} onClick={() => void send()}>
-            <Send size={14} />
-            发送请求
-          </Button>
-        }
+        description="选环境、填方法 / 路径，直接发一次真实 HTTP 请求；右侧常驻响应区显示状态、耗时与响应体。不需要先建系统 → 域 → 能力 → 用例四层模型。响应中的环境密钥会被脱敏。"
       />
-      <div className="stack">
+      <div className="detail-columns">
         <Panel title="请求">
           <form
             onSubmit={(event) => {
@@ -103,42 +111,54 @@ export function QuickRequestPage() {
                 ) : (
                   <Alert type="warning">{data.environments.length ? '请选择执行环境。' : '还没有环境，请先到环境管理创建。'}</Alert>
                 )}
-                <div className="form-grid">
-                  <TextField
-                    label="路径或完整 URL *"
-                    value={url}
-                    onChange={setUrl}
-                    placeholder="/health 或 https://api.example.com/health"
-                    hint="以 / 开头时拼接到环境基础地址；支持 {{变量}} 引用。"
-                    wide
-                  />
-                  <TextField label="超时（秒）" value={timeout} onChange={setTimeout} type="number" hint="1–60 秒。" />
-                </div>
-                <TextArea
-                  label="请求头 · JSON"
-                  value={headers}
-                  onChange={setHeaders}
-                  mono
-                  rows={3}
-                  hint={'例如 {"Authorization":"Bearer {{token}}","Content-Type":"application/json"}'}
+                <TextField
+                  label="路径或完整 URL *"
+                  value={url}
+                  onChange={setUrl}
+                  placeholder="/health 或 https://api.example.com/health"
+                  hint="以 / 开头时拼接到环境基础地址；支持 {{变量}} 引用。"
+                  wide
                 />
                 <TextArea
                   label="请求体"
                   value={body}
                   onChange={setBody}
                   mono
-                  rows={5}
+                  rows={4}
                   hint="直接按文本发送；JSON 请自行保证格式。支持 {{变量}} 与动态变量。"
                 />
+                <details className="details">
+                  <summary>
+                    高级：请求头与超时
+                    {headerEntries.length > 0 && <span className="details-count">{headerEntries.length} 个请求头</span>}
+                  </summary>
+                  <div className="details-content stack">
+                    <TextArea
+                      label="请求头 · JSON"
+                      value={headers}
+                      onChange={setHeaders}
+                      mono
+                      rows={3}
+                      hint={'例如 {"Authorization":"Bearer {{token}}","Content-Type":"application/json"}'}
+                    />
+                    <TextField label="超时（秒）" value={timeout} onChange={setTimeout} type="number" hint="1–60 秒，默认 30。" />
+                  </div>
+                </details>
                 <Alert type="warning">这会向所选环境发送一次真实请求，可能产生业务数据；请确认目标地址与可写范围。</Alert>
+                <div className="actions">
+                  <Button type="submit" variant="primary" busy={action.busy}>
+                    <Send size={14} />
+                    发送请求
+                  </Button>
+                </div>
               </div>
             </fieldset>
           </form>
         </Panel>
-        {result && (
-          <Panel
-            title="响应"
-            extra={
+        <Panel
+          title="响应"
+          extra={
+            result ? (
               <span className="inline">
                 <Badge value={result.executionStatus} />
                 {result.httpStatus !== null && <Badge>HTTP {result.httpStatus}</Badge>}
@@ -147,8 +167,18 @@ export function QuickRequestPage() {
                   {result.durationMs} ms
                 </Badge>
               </span>
-            }
-          >
+            ) : undefined
+          }
+        >
+          {action.busy ? (
+            <Loading text="正在向所选环境发送真实请求…" />
+          ) : !result ? (
+            <div className="idle-pane">
+              <Globe2 size={30} />
+              <h3>等待发送请求</h3>
+              <p>选择环境并点击「发送请求」后，这里会显示真实的状态码、耗时、响应头与响应体，并可一键另存为用例。</p>
+            </div>
+          ) : (
             <div className="stack">
               {result.error && <Alert>{result.error}</Alert>}
               <p className="text-sm mono wrap">
@@ -156,17 +186,16 @@ export function QuickRequestPage() {
               </p>
               {result.response && (
                 <>
-                  <div className="inline">
-                    <Globe2 size={14} className="muted" />
-                    <span className="text-sm muted">响应头 {Object.keys(result.response.headers).length} 项</span>
-                  </div>
                   <details className="details">
-                    <summary className="text-sm">查看响应头</summary>
+                    <summary className="text-sm">响应头 · {Object.keys(result.response.headers).length} 项</summary>
                     <div className="details-content">
                       <Code value={result.response.headers} />
                     </div>
                   </details>
-                  <h3>响应体</h3>
+                  <div className="copy-row">
+                    <span className="compare-label">响应体</span>
+                    <CopyButton text={typeof result.response.body === 'string' ? result.response.body : JSON.stringify(result.response.body, null, 2)} label="复制响应" />
+                  </div>
                   <Code value={result.response.body} />
                 </>
               )}
@@ -179,7 +208,7 @@ export function QuickRequestPage() {
               )}
               {result.logs.length > 0 && (
                 <details className="details">
-                  <summary className="text-sm">执行日志</summary>
+                  <summary className="text-sm">执行日志 · {result.logs.length} 行</summary>
                   <div className="details-content">
                     <ul className="text-sm">
                       {result.logs.map((line, index) => (
@@ -189,6 +218,16 @@ export function QuickRequestPage() {
                   </div>
                 </details>
               )}
+              <details className="details">
+                <summary className="text-sm">可复制的 curl 命令</summary>
+                <div className="details-content stack">
+                  <Code value={curlText} />
+                  <div className="copy-row">
+                    <span className="muted text-sm">变量占位符需替换为真实值。</span>
+                    <CopyButton text={curlText} label="复制 curl" />
+                  </div>
+                </div>
+              </details>
               <div className="actions">
                 <Button onClick={openSave}>
                   <Save size={14} />
@@ -196,8 +235,8 @@ export function QuickRequestPage() {
                 </Button>
               </div>
             </div>
-          </Panel>
-        )}
+          )}
+        </Panel>
       </div>
       {saving && (
         <Modal title="另存为测试用例" onClose={() => setSaving(false)} busy={saveAction.busy}>
