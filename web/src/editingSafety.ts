@@ -61,7 +61,7 @@ export function guardNavigator(navigator: GuardedNavigator, state: () => EditSta
 // Memory only: form values can contain secrets and must never be persisted.
 export function formSnapshot(root: HTMLElement): string {
   return JSON.stringify(
-    Array.from(root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('form input, form textarea, form select'))
+    Array.from(root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('form input, form textarea, form select, input[data-snapshot]'))
       .filter((el) => !['submit', 'button', 'reset'].includes(el.type) && (root.tagName !== 'DIALOG' || el.closest('dialog') === root))
       .map((el) => [
         el.tagName,

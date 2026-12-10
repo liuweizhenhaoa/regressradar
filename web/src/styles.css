@@ -578,6 +578,11 @@ kbd {
   min-width: 0;
   overflow: hidden;
   box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+}
+.panel>.panel-body {
+  flex: 1 1 auto;
 }
 .panel-header {
   display: flex;
@@ -593,6 +598,7 @@ kbd {
 .panel-footer {
   padding: 12px 18px;
   border-top: 1px solid var(--ln1);
+  margin-top: auto;
 }
 .panel-title {
   font-size: 13.5px;
@@ -1703,9 +1709,9 @@ tbody tr:has(.badge.P2) td:first-child {
 }
 .overview-columns {
   display: grid;
-  grid-template-columns: minmax(0,1.85fr) minmax(0,1fr);
+  grid-template-columns: minmax(0,1fr) 318px;
   gap: 14px;
-  align-items: start;
+  align-items: stretch;
 }
 .workspace-inventory {
   display: flex;
@@ -1894,15 +1900,15 @@ tbody tr:has(.badge.P2) td:first-child {
 }
 .detail-columns {
   display: grid;
-  grid-template-columns: minmax(0,1.6fr) minmax(0,1fr);
+  grid-template-columns: minmax(0,1fr) 318px;
   gap: 14px;
-  align-items: start;
+  align-items: stretch;
 }
 .wizard-columns {
   display: grid;
-  grid-template-columns: minmax(0,1.7fr) minmax(0,1fr);
+  grid-template-columns: minmax(0,1fr) 318px;
   gap: 14px;
-  align-items: start;
+  align-items: stretch;
 }
 .summary-stats {
   max-width: 600px;
@@ -2604,4 +2610,200 @@ a.compose-cap:hover {
 }
 .suggest-item .mono {
   font-size: 12px;
+}
+/* ---- 统一布局语法（UI 走查改造）：318px 右栏、等高面板、内联标题、对照视图 ---- */
+.rail {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+.rail>.panel {
+  flex: 0 0 auto;
+}
+.rail>.panel.grow {
+  flex: 1 1 auto;
+}
+.rail .panel-body {
+  padding: 14px 16px;
+}
+.rail .panel-header {
+  padding: 11px 16px;
+}
+.editable-title {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+.editable-title-view {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  max-width: 100%;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: text;
+  padding: 2px 7px;
+  margin: -2px -7px;
+  border-radius: 7px;
+  transition: background .13s;
+}
+.editable-title-view>span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.editable-title-view svg {
+  flex: none;
+  color: var(--tx3);
+  opacity: 0;
+  transition: opacity .13s;
+}
+.editable-title-view:hover,
+.editable-title-view:focus-visible {
+  background: var(--bg2);
+}
+.editable-title-view:hover svg,
+.editable-title-view:focus-visible svg {
+  opacity: 1;
+}
+.editable-title-input {
+  font: inherit;
+  color: inherit;
+  width: min(430px,58vw);
+  max-width: 100%;
+  padding: 2px 7px;
+  margin: -2px -7px;
+  border: 1px solid var(--cy-bd);
+  border-radius: 7px;
+  background: var(--bg1);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--cy-bg);
+}
+.compare-grid {
+  display: grid;
+  grid-template-columns: repeat(2,minmax(0,1fr));
+  gap: 12px;
+  align-items: stretch;
+}
+.compare-col {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.compare-col .code {
+  flex: 1;
+  margin: 0;
+}
+.compare-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  letter-spacing: .8px;
+  text-transform: uppercase;
+  color: var(--tx3);
+  font-weight: 650;
+}
+.idle-pane {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  text-align: center;
+  min-height: 280px;
+  height: 100%;
+  color: var(--tx3);
+  padding: 24px;
+}
+.idle-pane svg {
+  color: var(--ln3);
+}
+.idle-pane h3 {
+  color: var(--tx2);
+  font-size: 13.5px;
+}
+.idle-pane p {
+  font-size: 12.5px;
+  max-width: 34ch;
+}
+.copy-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.cell-clip {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.details-count {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--tx3);
+  border: 1px solid var(--ln1);
+  border-radius: 99px;
+  padding: 0 7px;
+  line-height: 17px;
+}
+.rail-facts {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+.rail-facts>div {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+  min-width: 0;
+}
+.rail-facts dt {
+  color: var(--tx2);
+  flex: none;
+}
+.rail-facts dd {
+  margin: 0;
+  text-align: right;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--ln3) transparent;
+}
+::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--ln2);
+  border-radius: 99px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--ln3);
+  background-clip: content-box;
+}
+@media (max-width:900px) {
+  .compare-grid {
+    grid-template-columns: 1fr;
+  }
+  .idle-pane {
+    min-height: 180px;
+  }
 }

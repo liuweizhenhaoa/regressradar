@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, u
 import type { ButtonHTMLAttributes, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
 import { UNSAFE_NavigationContext, useNavigate } from 'react-router-dom';
 import { allowLeave, formSnapshot, guardNavigator, UNSAVED_MESSAGE } from './editingSafety';
-import { AlertCircle, AlertTriangle, Ban, CheckCircle2, Clock, Inbox, LoaderCircle, Trash2, X, XCircle } from 'lucide-react';
+import { AlertCircle, AlertTriangle, Ban, Check, CheckCircle2, Clock, Copy, Inbox, LoaderCircle, Pencil, Trash2, X, XCircle } from 'lucide-react';
 import { canGoBack, toggleId, isDiff, diffLineKind } from './domain';
 import type { VariableSuggestion } from './domain';
 import { useAction, useStore } from './store';
@@ -137,6 +137,111 @@ export function Badge({ value, children }: { value?: string; children?: ReactNod
       {Icon && <Icon size={12} aria-hidden={true} />}
       {children || statuses[value || ''] || value}
     </span>
+  );
+}
+/** 标题即编辑入口：点击查看态 → 输入框，Enter / 失焦提交，Esc 还原。
+ * 隐藏镜像 input 带 data-snapshot，让 Modal 的表单脏检查能感知标题修改。 */
+export function EditableTitle({
+  value,
+  onChange,
+  label,
+  fallback = '未命名',
+  maxLength = 120,
+  disabled,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  label: string;
+  fallback?: string;
+  maxLength?: number;
+  disabled?: boolean;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(value);
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (editing) {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    }
+  }, [editing]);
+  const commit = () => {
+    const next = draft.trim() || fallback;
+    setEditing(false);
+    if (next !== value) onChange(next);
+  };
+  return (
+    <span className="editable-title">
+      <input type="hidden" data-snapshot value={value} readOnly />
+      {editing ? (
+        <input
+          ref={inputRef}
+          className="editable-title-input"
+          value={draft}
+          maxLength={maxLength}
+          aria-label={label}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              commit();
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              setDraft(value);
+              setEditing(false);
+            }
+          }}
+        />
+      ) : (
+        <button
+          type="button"
+          className="editable-title-view"
+          disabled={disabled}
+          title="点击编辑标题"
+          aria-label={`${label}：${value || fallback}，点击编辑`}
+          onClick={() => {
+            setDraft(value);
+            setEditing(true);
+          }}
+        >
+          <span className={value ? '' : 'muted'}>{value || fallback}</span>
+          <Pencil size={13} aria-hidden={true} />
+        </button>
+      )}
+    </span>
+  );
+}
+export function CopyButton({ text, label = '复制', small = true }: { text: string; label?: string; small?: boolean }) {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
+  async function copy() {
+    try {
+      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
+      else {
+        const area = document.createElement('textarea');
+        area.value = text;
+        area.style.position = 'fixed';
+        area.style.opacity = '0';
+        document.body.append(area);
+        area.select();
+        document.execCommand('copy');
+        area.remove();
+      }
+      setCopied(true);
+      if (timer.current) clearTimeout(timer.current);
+      timer.current = setTimeout(() => setCopied(false), 1800);
+    } catch {
+      window.prompt('自动复制失败，请手动复制：', text);
+    }
+  }
+  return (
+    <Button variant={`ghost ${small ? 'small' : ''}`} onClick={() => void copy()} aria-live="polite">
+      {copied ? <Check size={13} /> : <Copy size={13} />}
+      {copied ? '已复制' : label}
+    </Button>
   );
 }
 export function Field({ label, hint, children, wide }: { label: string; hint?: ReactNode; children: ReactNode; wide?: boolean }) {
@@ -432,6 +537,7 @@ export function useUnsavedChanges(dirty: boolean, { busy = false }: { busy?: boo
 const ModalCloseContext = createContext<{ close: () => void; busy: boolean } | null>(null);
 export function Modal({
   title,
+  heading,
   children,
   onClose,
   busy = false,
@@ -439,6 +545,8 @@ export function Modal({
   onDirtyClose,
 }: {
   title: string;
+  /** 可选：标题区内联编辑节点；对话框可访问名称仍保持 title 不变。 */
+  heading?: ReactNode;
   children: ReactNode;
   onClose: () => void;
   busy?: boolean;
@@ -487,7 +595,8 @@ export function Modal({
       <dialog
         ref={ref}
         className="modal"
-        aria-labelledby={id}
+        aria-labelledby={heading ? undefined : id}
+        aria-label={heading ? title : undefined}
         aria-busy={busy || undefined}
         onInputCapture={changed}
         onChangeCapture={changed}
@@ -504,7 +613,7 @@ export function Modal({
         }}
       >
         <div className="modal-header">
-          <h2 id={id}>{title}</h2>
+          <h2 id={id}>{heading ?? title}</h2>
           <Button variant="ghost icon" aria-label="关闭对话框" disabled={busy} onClick={close}>
             <X size={18} />
           </Button>
