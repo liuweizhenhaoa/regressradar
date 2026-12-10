@@ -195,6 +195,7 @@ export interface QuickRequestResult {
 }
 export interface Bootstrap {
   mode: 'local' | 'standalone';
+  database: 'sqlite' | 'postgresql';
   enterprise: { identity: 'reserved'; authorization: 'reserved'; audit: 'reserved' };
   systems: System[];
   domains: Domain[];

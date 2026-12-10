@@ -37,6 +37,11 @@ class Config:
         if self.database_url.startswith('postgresql://'):
             self.database_url = self.database_url.replace('postgresql://', 'postgresql+psycopg://', 1)
 
+    @property
+    def database_kind(self) -> str:
+        """Coarse storage label for the workspace banner; never exposes credentials or paths."""
+        return 'postgresql' if self.database_url.startswith('postgresql') else 'sqlite'
+
     @classmethod
     def from_env(cls):
         mode = os.getenv('RADAR_MODE', 'local')

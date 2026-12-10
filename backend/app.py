@@ -763,7 +763,8 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
         status = 'connected' if enterprise is not None else 'reserved'
         secrets = _known_secrets(store)
         page = store.list_runs_page(limit=5)
-        data = {'mode': config.mode, 'enterprise': {'identity': status, 'authorization': status, 'audit': status},
+        data = {'mode': config.mode, 'database': config.database_kind,
+                'enterprise': {'identity': status, 'authorization': status, 'audit': status},
                 'settings': _public_settings(store), 'runs': _run_summaries(store, page['items'], secrets=secrets),
                 'runCounts': {'total': page['total'], 'active': page['activeTotal']}}
         for kind in ENTITY_SCHEMAS:

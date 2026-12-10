@@ -12,6 +12,7 @@
 - **本地 dev 进程不是常驻服务**：终端/会话结束即退出，「昨天还好好的今天打不开」多半是它停了；重新 `bash scripts/dev.sh` 即可。需要开机常驻请自行配置 launchd/systemd（属系统级变更，仓库不默认安装）。
 - **两套环境各自一套库**：8765 建的用例/环境/执行记录在 8767 看不到，反之亦然。请固定在一个入口工作。
 - **端口以 `.env` 为准**：compose 的 `RADAR_PORT` 默认 8765，本机 `.env` 覆盖为 8767。新环境先跑 `scripts/setup.sh` 生成 `.env`，再按需改 `RADAR_PORT`（参考 `.env.example`）。
+- **页头横幅常驻显示连接信息**：每个页面顶部都会标明当前是「本地工作区」还是「独立部署工作区」、存储是本地 SQLite 还是容器 PostgreSQL，以及浏览器实际访问的入口端口（本机为 8765 / 8767）；以横幅为准确认自己正在操作哪一套库。
 
 ## 快速开始
 
@@ -49,7 +50,8 @@ curl http://127.0.0.1:8767/api/health # {"status":"ok","mode":"standalone","work
 - **批量改环境地址**：环境页「批量改地址」（或 `POST /api/environments/bulk-update`）按字面量预览/替换所有环境的 `baseUrl`，先预览命中清单再应用，变更写入环境变更记录。命令行等价脚本：`scripts/migrate_baseurl.py`（默认预览 `host.docker.internal` → `127.0.0.1`，`--apply` 执行；`--force` 才允许在独立部署内改成回环地址）。
 - **环境变更记录**：环境详情显示最近一次变更的操作人、时间与字段（如 `secrets.token`），可展开历史；只记录字段名，从不回显密钥值。操作人可来自请求头 `X-Radar-Actor` 或界面「本次操作人」。
 - **验收残留清理**：设置页「运维与企业集成 → 验收残留清理」（或 `POST /api/maintenance/cleanup`）按系统 code 前缀识别 `scripts/verify_compose.py` 留下的验收资产，先预览将删除的清单，再执行；被真实资产或历史执行引用的对象会保留并说明原因，执行记录永不删除。
-- **容器内访问宿主机**：macOS Docker Desktop 下容器内 `127.0.0.1` 指向容器自身，访问宿主机服务必须用 `host.docker.internal`。独立部署环境不要盲目把 baseUrl 改成 `127.0.0.1`；`migrate_baseurl.py` 默认只预览，且在独立部署下拒绝无 `--force` 的回环迁移。
+- **容器内访问宿主机**：macOS Docker Desktop 下容器内 `127.0.0.1` 指向容器自身，访问宿主机服务默认用 `host.docker.internal`。独立部署环境不要盲目把 baseUrl 改成 `127.0.0.1`；`migrate_baseurl.py` 默认只预览，且在独立部署下拒绝无 `--force` 的回环迁移。
+- **工作区地址可注入，不写死宿主机别名**：`scripts/run_tradeagent_prod.py` 的执行地址优先读环境变量 `TRADEAGENT_PROD_BASE_URL`，未设置时回退到现有默认值 `http://host.docker.internal:18080`，因此现状不受影响。需要切换已有环境的 baseUrl 时，先用 `scripts/migrate_baseurl.py --from host.docker.internal --to <新地址>` 预览，确认后再加 `--apply`。**迁移前必须在容器内实测新地址能连通目标端口**，例如 `docker compose exec api python -c "import socket; socket.create_connection(('<主机>', <端口>), 3)"`；实测不通就保留默认值，只保留注入能力。
 
 ## 备份与恢复
 
@@ -86,9 +88,10 @@ UI 验收套件在 `scripts/verify_*.py`（Playwright，隔离工作区 + 真实
 
 ## 安全边界
 
+- **默认无鉴权，仅限本机使用**：仓库不内置登录、会话和角色权限，任何能访问 API 端口的客户端都可以读写工作区。local 模式只绑定回环，standalone 也只映射到 `127.0.0.1`，所以默认仅适合本机单人使用。**在共享给他人、接入局域网/内网、或放到反向代理之后以前，必须先接入 `backend/enterprise.py` 的 `authenticate` / `authorize` / `audit` 钩子**，否则等于无条件开放全部用例、环境变量与真实执行能力。
 - 仅回环暴露：local 模式强制 loopback；standalone 端口绑定 `127.0.0.1`，`RADAR_ALLOWED_HOSTS` 只接受显式主机名/IP 白名单（不接受 URL、端口、通配符）。
 - 密钥写后不可读：环境 secrets 与 AI API Key 只写不回显，界面与报告一律 `[REDACTED]`（执行时仍用原值）。
-- 登录、角色权限、操作审计**预留不自建**（`backend/enterprise.py` 适配钩子），待接入公司权限体系。
+- 登录、角色权限、操作审计不自建，仅由 `backend/enterprise.py` 适配钩子预留，待接入公司权限体系。
 - 执行器会真实发送请求并执行 Postman 脚本：只导入可信 Collection，环境 baseUrl 不要指向生产系统。
 
 ## 目录速览

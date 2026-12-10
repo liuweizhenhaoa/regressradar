@@ -5,11 +5,13 @@ import {
   Activity,
   Boxes,
   CircleHelp,
+  Database,
   FileCheck2,
   FileDiff,
   Gauge,
   GitBranch,
   Globe2,
+  HardDrive,
   LayoutDashboard,
   Menu,
   Moon,
@@ -248,6 +250,9 @@ export function App() {
       trigger?.focus({ preventScroll: true });
     };
   }, [open, mobile]);
+  const entryHost = window.location.host || (data?.mode === 'standalone' ? '127.0.0.1:8767' : '127.0.0.1:8765');
+  const standalone = data?.mode === 'standalone';
+  const usesPostgres = data?.database === 'postgresql' || (data?.database !== 'sqlite' && standalone);
   return (
     <>
       <a className="skip-link" href="#main" inert={mobile && open}>
@@ -285,10 +290,6 @@ export function App() {
           ))}
         </nav>
         <div className="sidebar-foot">
-          <div className="inline">
-            <span className={`dot ${healthy ? 'online' : healthy === false ? 'offline' : ''}`} />
-            {data ? (data.mode === 'local' ? '本地工作区' : '独立部署工作区') : '连接工作区'}
-          </div>
           <p>企业身份 / 权限 / 审计 · 预留</p>
         </div>
       </aside>
@@ -440,7 +441,6 @@ export function App() {
           <div className="topbar-status">
             <span className={`dot ${healthy ? 'online' : healthy === false ? 'offline' : ''}`} />
             <span>{healthy === null ? '连接中' : healthy ? 'API 在线' : 'API 离线'}</span>
-            <span className="mode-text"> / {data?.mode || '…'}</span>
           </div>
           <Button variant="ghost icon" aria-label="打开新手指南" title="新手指南" onClick={() => setHelp(true)}>
             <CircleHelp size={15} />
@@ -456,6 +456,28 @@ export function App() {
           <Button variant="ghost icon" aria-label="刷新工作区数据" title="刷新工作区数据" busy={refreshing} onClick={() => void refresh()}>
             {!refreshing && <RefreshCw size={15} />}
           </Button>
+        </div>
+        <div className={`mode-banner ${standalone ? 'standalone' : 'local'}`} role="status" aria-label="当前工作区连接、存储与入口">
+          <span className="mode-name">
+            {usesPostgres ? <Database size={13} /> : <HardDrive size={13} />}
+            {data ? (standalone ? '独立部署工作区' : '本地工作区') : '正在连接工作区'}
+          </span>
+          <span className="mode-sep" aria-hidden="true">
+            /
+          </span>
+          <span>
+            <span className="mode-key">存储</span> {data ? (usesPostgres ? '容器 PostgreSQL' : '本地 SQLite') : '待确认'}
+          </span>
+          <span className="mode-sep" aria-hidden="true">
+            /
+          </span>
+          <span>
+            <span className="mode-key">入口</span>{' '}
+            <code className="mode-endpoint" title="当前浏览器访问的工作区地址">
+              {entryHost}
+            </code>
+          </span>
+          <span className="mode-banner-note">两套工作区数据互不相通，请固定在一个入口操作</span>
         </div>
         <main className="content" id="main" tabIndex={-1}>
           <ErrorBoundary key={location.pathname}>
