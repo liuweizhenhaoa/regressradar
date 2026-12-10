@@ -26,15 +26,18 @@ import {
   Button,
   Code,
   CopyButton,
+  DetailSide,
   Empty,
   Loading,
   Modal,
   PageHeader,
   Panel,
+  RailFacts,
   SelectField,
   TextField,
   statusLabel,
   useBackToList,
+  useSelection,
 } from './ui';
 import type { Result, Run, RunPage, RunSummary } from './types';
 export function RunTable({
@@ -43,12 +46,16 @@ export function RunTable({
   onRerun,
   onCancel,
   onReport,
+  selectedId = '',
+  onSelect,
 }: {
   runs: RunSummary[];
   compact?: boolean;
   onRerun?: (run: RunSummary) => void;
   onCancel?: (run: RunSummary) => void;
   onReport?: (run: RunSummary) => void;
+  selectedId?: string;
+  onSelect?: (run: RunSummary) => void;
 }) {
   const data = useData();
   const navigate = useNavigate();
@@ -74,16 +81,25 @@ export function RunTable({
             return (
               <tr
                 key={run.id}
-                className={`row-link ${run.status === 'failed' || run.status === 'error' ? 'row-bad' : ''}`}
+                className={`row-link ${run.status === 'failed' || run.status === 'error' ? 'row-bad' : ''} ${
+                  run.id === selectedId ? 'row-selected' : ''
+                }`}
                 onClick={(e) => {
                   if ((e.target as HTMLElement).closest('a,button')) return;
-                  navigate(`/runs/${run.id}`);
+                  if (onSelect) onSelect(run);
+                  else navigate(`/runs/${run.id}`);
                 }}
               >
                 <td>
-                  <Link className="cell-title" to={`/runs/${run.id}`}>
-                    {run.name}
-                  </Link>
+                  {onSelect ? (
+                    <button type="button" className="cell-title" aria-pressed={run.id === selectedId} onClick={() => onSelect(run)}>
+                      {run.name}
+                    </button>
+                  ) : (
+                    <Link className="cell-title" to={`/runs/${run.id}`}>
+                      {run.name}
+                    </Link>
+                  )}
                   <div className="cell-sub">
                     {duration ? `耗时 ${duration} · ` : ''}
                     {change ? `变更：${change.title}` : '未关联变更'}
@@ -147,6 +163,7 @@ export function RunsPage() {
   const data = useData();
   const { refresh, mutate, notify } = useStore();
   const [params, setParams] = useSearchParams();
+  const [selectedId, select] = useSelection();
   const action = useAction();
   const report = useAction();
   const rerunAction = useAction();
@@ -171,15 +188,22 @@ export function RunsPage() {
   }, [list.query]);
   useEffect(() => {
     const timer = setTimeout(() => {
-      if (query !== list.query) setParams(runListSearch({ query, status, offset: 0, size }), { replace: true });
+      if (query !== list.query) writeList({ query, offset: 0 });
     }, 300);
     return () => clearTimeout(timer);
   }, [query, list.query, status, size, setParams]);
   function writeList(next: { query?: string; status?: string; offset?: number; size?: number }) {
-    setParams(
-      runListSearch({ query: next.query ?? list.query, status: next.status ?? status, offset: next.offset ?? 0, size: next.size ?? size }),
-      { replace: true },
+    const searchParams = new URLSearchParams(
+      runListSearch({
+        query: next.query ?? list.query,
+        status: next.status ?? status,
+        offset: next.offset ?? 0,
+        size: next.size ?? size,
+      }).replace(/^\?/, ''),
     );
+    const sel = params.get('sel');
+    if (sel) searchParams.set('sel', sel);
+    setParams(searchParams, { replace: true });
   }
   useEffect(() => {
     const controller = new AbortController();
@@ -289,76 +313,130 @@ export function RunsPage() {
             </button>
           </div>
         </div>
-        <Panel title={`回归任务${page ? ` · ${page.total}` : ''}`} padded={false}>
-          {!page && !error ? (
-            <Loading />
-          ) : !page ? (
-            <Empty title="无法加载执行记录" description="请求失败不代表没有执行历史。请使用上方重试按钮重新获取。" />
-          ) : page.items.length ? (
-            <RunTable
-              runs={page.items}
-              onRerun={(r) =>
-                void rerunAction.act(async () => {
-                  setRerun(await api<Run>(`/runs/${encodeURIComponent(r.id)}`));
-                })
-              }
-              onReport={(r) => void report.act(() => downloadReport(r.id, 'html'))}
-              onCancel={(r) =>
-                void action.act(async () => {
-                  await mutate<Run>(`/runs/${encodeURIComponent(r.id)}/cancel`);
-                  notify('执行已取消');
-                  setReload((n) => n + 1);
-                })
-              }
-            />
-          ) : (
-            <Empty
-              title={search || status || offset ? '没有匹配的任务' : '尚未执行回归'}
-              description={search || status ? '请调整搜索条件或清除状态筛选。' : '创建真实任务后，执行记录会出现在这里。不展示模拟历史。'}
-              action={
-                search || status || offset ? (
-                  <Button
-                    onClick={() => {
-                      setQuery('');
-                      writeList({ query: '', status: '', offset: 0 });
-                    }}
-                  >
-                    清除筛选
-                  </Button>
-                ) : (
-                  <Link className="btn primary" to="/regression">
-                    发起回归
-                  </Link>
-                )
-              }
-            />
-          )}
-        </Panel>
-        {page && (
-          <nav className="inline" aria-label="执行记录分页">
-            <Button disabled={offset === 0} onClick={() => writeList({ offset: Math.max(0, offset - size) })}>
-              上一页
-            </Button>
-            <span className="muted text-sm">
-              第 {Math.floor(offset / size) + 1} / {pageCount} 页 · 共 {page.total} 条
-            </span>
-            <Button disabled={offset + size >= page.total} onClick={() => writeList({ offset: offset + size })}>
-              下一页
-            </Button>
-            <SelectField
-              label="跳至页"
-              value={String(Math.floor(offset / size) + 1)}
-              onChange={(v) => writeList({ offset: (Number(v) - 1) * size })}
-              options={Array.from({ length: pageCount }, (_, i) => ({ id: String(i + 1), name: `第 ${i + 1} 页` }))}
-            />
-            <SelectField
-              label="每页条数"
-              value={String(size)}
-              onChange={(v) => writeList({ offset: 0, size: Number(v) })}
-              options={RUN_PAGE_SIZES.map((n) => ({ id: String(n), name: `${n} 条 / 页` }))}
-            />
-          </nav>
-        )}
+        <div className="md-columns">
+          <div className="md-main">
+            <Panel title={`回归任务${page ? ` · ${page.total}` : ''}`} padded={false}>
+              {!page && !error ? (
+                <Loading />
+              ) : !page ? (
+                <Empty title="无法加载执行记录" description="请求失败不代表没有执行历史。请使用上方重试按钮重新获取。" />
+              ) : page.items.length ? (
+                <RunTable
+                  runs={page.items}
+                  selectedId={selectedId}
+                  onSelect={(r) => select(r.id === selectedId ? null : r.id)}
+                  onRerun={(r) =>
+                    void rerunAction.act(async () => {
+                      setRerun(await api<Run>(`/runs/${encodeURIComponent(r.id)}`));
+                    })
+                  }
+                  onReport={(r) => void report.act(() => downloadReport(r.id, 'html'))}
+                  onCancel={(r) =>
+                    void action.act(async () => {
+                      await mutate<Run>(`/runs/${encodeURIComponent(r.id)}/cancel`);
+                      notify('执行已取消');
+                      setReload((n) => n + 1);
+                    })
+                  }
+                />
+              ) : (
+                <Empty
+                  title={search || status || offset ? '没有匹配的任务' : '尚未执行回归'}
+                  description={
+                    search || status ? '请调整搜索条件或清除状态筛选。' : '创建真实任务后，执行记录会出现在这里。不展示模拟历史。'
+                  }
+                  action={
+                    search || status || offset ? (
+                      <Button
+                        onClick={() => {
+                          setQuery('');
+                          writeList({ query: '', status: '', offset: 0 });
+                        }}
+                      >
+                        清除筛选
+                      </Button>
+                    ) : (
+                      <Link className="btn primary" to="/regression">
+                        发起回归
+                      </Link>
+                    )
+                  }
+                />
+              )}
+            </Panel>
+            {page && (
+              <nav className="inline" aria-label="执行记录分页">
+                <Button disabled={offset === 0} onClick={() => writeList({ offset: Math.max(0, offset - size) })}>
+                  上一页
+                </Button>
+                <span className="muted text-sm">
+                  第 {Math.floor(offset / size) + 1} / {pageCount} 页 · 共 {page.total} 条
+                </span>
+                <Button disabled={offset + size >= page.total} onClick={() => writeList({ offset: offset + size })}>
+                  下一页
+                </Button>
+                <SelectField
+                  label="跳至页"
+                  value={String(Math.floor(offset / size) + 1)}
+                  onChange={(v) => writeList({ offset: (Number(v) - 1) * size })}
+                  options={Array.from({ length: pageCount }, (_, i) => ({ id: String(i + 1), name: `第 ${i + 1} 页` }))}
+                />
+                <SelectField
+                  label="每页条数"
+                  value={String(size)}
+                  onChange={(v) => writeList({ offset: 0, size: Number(v) })}
+                  options={RUN_PAGE_SIZES.map((n) => ({ id: String(n), name: `${n} 条 / 页` }))}
+                />
+              </nav>
+            )}
+          </div>
+          <DetailSide
+            open={!!selectedId}
+            onClose={() => select(null)}
+            title={page?.items.find((r) => r.id === selectedId)?.name || '执行详情'}
+            idle={
+              <>
+                <Panel title="执行概览">
+                  <RailFacts
+                    items={[
+                      ['历史任务', page?.total ?? data.runCounts.total],
+                      ['进行中', data.runCounts.active],
+                      ['本页失败', page ? page.items.filter((r) => r.status === 'failed' || r.status === 'error').length : '…'],
+                      ['每页条数', size],
+                    ]}
+                  />
+                </Panel>
+                <Panel title="选中一条看详情" className="grow">
+                  <div className="stack">
+                    <p className="muted text-sm">
+                      点击任务行：右侧给出状态、失败概览与报告 / 重跑动作，不再跳整页；完整断言与请求 / 响应对照仍在报告页。
+                    </p>
+                    <p className="muted text-sm">窄屏（≤1100）时详情改为侧滑抽屉。</p>
+                    <Link className="btn small" to="/regression">
+                      <Play size={13} />
+                      发起回归
+                    </Link>
+                  </div>
+                </Panel>
+              </>
+            }
+          >
+            {selectedId && (
+              <RunSide
+                runId={selectedId}
+                onRerun={(r) => setRerun(r)}
+                onReport={(id) => void report.act(() => downloadReport(id, 'html'))}
+                onCancel={(id) =>
+                  void action.act(async () => {
+                    await mutate<Run>(`/runs/${encodeURIComponent(id)}/cancel`);
+                    notify('执行已取消');
+                    setReload((n) => n + 1);
+                  })
+                }
+              />
+            )}
+          </DetailSide>
+        </div>
       </div>
       {rerun && (
         <QuickRun
@@ -372,6 +450,126 @@ export function RunsPage() {
           onClose={() => setRerun(null)}
         />
       )}
+    </>
+  );
+}
+function RunSide({
+  runId,
+  onRerun,
+  onReport,
+  onCancel,
+}: {
+  runId: string;
+  onRerun: (run: Run) => void;
+  onReport: (id: string) => void;
+  onCancel: (id: string) => void;
+}) {
+  const data = useData();
+  const [run, setRun] = useState<Run | null>(null);
+  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [error, setError] = useState('');
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    setState('loading');
+    setError('');
+    api<Run>(`/runs/${encodeURIComponent(runId)}`, { signal: controller.signal })
+      .then((next) => {
+        if (!controller.signal.aborted) {
+          setRun(next);
+          setState('ready');
+        }
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted) {
+          setError(errorMessage(e));
+          setState('error');
+        }
+      });
+    return () => controller.abort();
+  }, [runId, tick]);
+  if (state === 'error')
+    return (
+      <Panel title="执行详情">
+        <div className="stack">
+          <Alert>无法加载该任务：{error}</Alert>
+          <Button variant="small" onClick={() => setTick((n) => n + 1)}>
+            重试
+          </Button>
+        </div>
+      </Panel>
+    );
+  if (!run)
+    return (
+      <Panel title="执行详情">
+        <Loading text="正在读取任务概要…" />
+      </Panel>
+    );
+  const active = isActive(run.status);
+  const failures = run.results.filter((r) => r.status !== 'passed');
+  const change = run.changeId ? data.changes.find((c) => c.id === run.changeId) : undefined;
+  return (
+    <>
+      <Panel title="常用动作">
+        <div className="stack">
+          <Link className="btn primary" to={`/runs/${run.id}`}>
+            <CheckCircle2 size={14} />
+            查看完整报告
+          </Link>
+          <Button disabled={active} title={active ? '任务结束后可下载报告' : '下载 HTML 报告'} onClick={() => onReport(run.id)}>
+            <Download size={14} />
+            下载 HTML 报告
+          </Button>
+          <div className="inline">
+            <Button variant="ghost small" title="按最新配置重跑" onClick={() => onRerun(run)}>
+              <RotateCw size={13} />
+              重跑
+            </Button>
+            {active && (
+              <Button variant="ghost small" title="取消执行" onClick={() => onCancel(run.id)}>
+                <Square size={13} />
+                取消
+              </Button>
+            )}
+            <CopyButton text={run.id} label="复制 ID" />
+          </div>
+        </div>
+      </Panel>
+      <Panel title="任务概要">
+        <RailFacts
+          items={[
+            ['状态', <Badge value={run.status} />],
+            ['结果', `${run.stats.passed} / ${run.stats.total} 通过`],
+            ['失败 / 阻塞', `${run.stats.failed} / ${run.stats.blocked}`],
+            ['耗时', durationLabel(run.startedAt, run.finishedAt) || '—'],
+            ['执行环境', data.environments.find((e) => e.id === run.environmentId)?.name || '环境已删除'],
+            ['创建时间', <span title={formatDate(run.createdAt)}>{relativeTime(run.createdAt)}</span>],
+            ['关联变更', change ? <Link to={`/changes?sel=${change.id}`}>{change.title}</Link> : <span className="muted">未关联</span>],
+          ]}
+        />
+      </Panel>
+      <Panel title={failures.length ? `失败概览 · ${failures.length}` : '失败概览'} className="grow">
+        {failures.length ? (
+          <div className="stack">
+            {failures.slice(0, 6).map((r) => (
+              <div className="coverage-item" key={r.id}>
+                <span className="cell-clip" title={r.name}>
+                  {r.name}
+                </span>
+                <Badge value={r.status} />
+              </div>
+            ))}
+            {failures.length > 6 && <span className="muted text-sm">其余 {failures.length - 6} 条见完整报告</span>}
+            <Link className="btn small" to={`/runs/${run.id}`}>
+              定位失败与请求 / 响应对照
+            </Link>
+          </div>
+        ) : (
+          <p className="muted text-sm">
+            {active ? '任务仍在执行，结束后这里汇总未通过项。' : '全部执行项通过；完整报告含每条断言与请求 / 响应快照。'}
+          </p>
+        )}
+      </Panel>
     </>
   );
 }

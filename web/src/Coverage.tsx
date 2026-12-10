@@ -5,7 +5,8 @@ import { api } from './api';
 import { coverageRollup, errorMessage, formatDate } from './domain';
 import type { CoverageStat } from './domain';
 import { useData } from './store';
-import { Alert, Badge, Button, Empty, Loading, PageHeader, Panel, SelectField } from './ui';
+import { CapabilitySide } from './Systems';
+import { Alert, Badge, Button, DetailSide, Empty, Loading, PageHeader, Panel, RailFacts, SelectField, useSelection } from './ui';
 
 interface CoverageResponse {
   days: number;
@@ -18,6 +19,8 @@ interface CoverageResponse {
 export function CoveragePage() {
   const data = useData();
   const [params, setParams] = useSearchParams();
+  const [capSel, selectCap] = useSelection();
+  const capFocus = capSel ? data.modules.find((m) => m.id === capSel) : undefined;
   const days = ['7', '14', '30'].includes(params.get('days') || '') ? params.get('days')! : '7';
   const systemId = params.get('system') || '';
   const domainId = params.get('domain') || '';
@@ -242,97 +245,137 @@ export function CoveragePage() {
                 </table>
               </div>
             </details>
-            <Panel
-              title={
-                <span className="inline">
-                  <Component size={15} />
-                  能力覆盖明细
-                </span>
-              }
-              extra={
-                <span className="muted text-sm">
-                  {rows.length} / {modules.length} 个能力
-                </span>
-              }
-              padded={false}
-            >
-              <div className="panel-body inline">
-                <label className="check">
-                  <input type="checkbox" checked={gapsOnly} onChange={(e) => update({ view: e.target.checked ? '' : 'all' })} />
-                  只看缺口与最近未通过
-                </label>
-                {(systemId || domainId) && (
-                  <Button variant="ghost small" onClick={() => update({ system: '', domain: '' })}>
-                    清除系统与域筛选
-                  </Button>
-                )}
-              </div>
-              {rows.length ? (
-                <div className="table-scroll">
-                  <table className="coverage-table">
-                    <thead>
-                      <tr>
-                        <th>能力</th>
-                        <th>域</th>
-                        <th>用例 / 可执行</th>
-                        <th>场景组合</th>
-                        <th>能力执行次数</th>
-                        <th>最近状态</th>
-                        <th>操作</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {rows.map((r) => (
-                        <tr key={r.capability.id}>
-                          <td>
-                            <Link className="cell-title" to={`/capabilities/${r.capability.id}`}>
-                              {r.capability.name}
-                            </Link>
-                            <div className="cell-sub">{data.systems.find((s) => s.id === r.capability.systemId)?.name}</div>
-                          </td>
-                          <td>{data.domains.find((d) => d.id === r.capability.domainId)?.name || '未归域'}</td>
-                          <td>
-                            {r.caseCount} / {r.executableCount}
-                          </td>
-                          <td>{r.scenarioCount}</td>
-                          <td>
-                            {r.runs}
-                            <div className="cell-sub">
-                              通过 {r.passed} / 失败 {r.failed} / 阻塞 {r.blocked}
-                            </div>
-                          </td>
-                          <td>
-                            {r.lastStatus ? (
-                              <>
-                                <Badge value={r.lastStatus} />
-                                <div className="cell-sub">{formatDate(r.lastRunAt || undefined)}</div>
-                              </>
-                            ) : (
-                              <span className="muted">窗口未执行</span>
-                            )}
-                          </td>
-                          <td>
-                            <Link className="btn ghost small" to={`/capabilities/${r.capability.id}`}>
-                              查看能力
-                            </Link>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <Empty
-                  title={gapsOnly && modules.length ? '当前范围没有待处理缺口' : '没有匹配的能力'}
-                  description={
-                    gapsOnly && modules.length
-                      ? '这些能力有可执行用例，且窗口内最近一次结果通过；不代表所有分支已验证。'
-                      : '调整系统与域筛选，或新增能力。'
+            <div className="md-columns">
+              <div className="md-main">
+                <Panel
+                  title={
+                    <span className="inline">
+                      <Component size={15} />
+                      能力覆盖明细
+                    </span>
                   }
-                  action={<Button onClick={() => update({ view: 'all', system: '', domain: '' })}>查看全部能力</Button>}
-                />
-              )}
-            </Panel>
+                  extra={
+                    <span className="muted text-sm">
+                      {rows.length} / {modules.length} 个能力
+                    </span>
+                  }
+                  padded={false}
+                >
+                  <div className="panel-body inline">
+                    <label className="check">
+                      <input type="checkbox" checked={gapsOnly} onChange={(e) => update({ view: e.target.checked ? '' : 'all' })} />
+                      只看缺口与最近未通过
+                    </label>
+                    {(systemId || domainId) && (
+                      <Button variant="ghost small" onClick={() => update({ system: '', domain: '' })}>
+                        清除系统与域筛选
+                      </Button>
+                    )}
+                  </div>
+                  {rows.length ? (
+                    <div className="table-scroll">
+                      <table className="coverage-table">
+                        <thead>
+                          <tr>
+                            <th>能力</th>
+                            <th>域</th>
+                            <th>用例 / 可执行</th>
+                            <th>场景组合</th>
+                            <th>能力执行次数</th>
+                            <th>最近状态</th>
+                            <th>操作</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {rows.map((r) => (
+                            <tr
+                              key={r.capability.id}
+                              className={r.capability.id === capSel ? 'row-selected' : ''}
+                              onClick={(e) => {
+                                if ((e.target as HTMLElement).closest('a,button,input,summary,details,label')) return;
+                                selectCap(r.capability.id === capSel ? null : r.capability.id);
+                              }}
+                            >
+                              <td>
+                                <button
+                                  type="button"
+                                  className="cell-title"
+                                  aria-pressed={r.capability.id === capSel}
+                                  onClick={() => selectCap(r.capability.id === capSel ? null : r.capability.id)}
+                                >
+                                  {r.capability.name}
+                                </button>
+                                <div className="cell-sub">{data.systems.find((s) => s.id === r.capability.systemId)?.name}</div>
+                              </td>
+                              <td>{data.domains.find((d) => d.id === r.capability.domainId)?.name || '未归域'}</td>
+                              <td>
+                                {r.caseCount} / {r.executableCount}
+                              </td>
+                              <td>{r.scenarioCount}</td>
+                              <td>
+                                {r.runs}
+                                <div className="cell-sub">
+                                  通过 {r.passed} / 失败 {r.failed} / 阻塞 {r.blocked}
+                                </div>
+                              </td>
+                              <td>
+                                {r.lastStatus ? (
+                                  <>
+                                    <Badge value={r.lastStatus} />
+                                    <div className="cell-sub">{formatDate(r.lastRunAt || undefined)}</div>
+                                  </>
+                                ) : (
+                                  <span className="muted">窗口未执行</span>
+                                )}
+                              </td>
+                              <td>
+                                <Link className="btn ghost small" to={`/capabilities/${r.capability.id}`}>
+                                  查看能力
+                                </Link>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <Empty
+                      title={gapsOnly && modules.length ? '当前范围没有待处理缺口' : '没有匹配的能力'}
+                      description={
+                        gapsOnly && modules.length
+                          ? '这些能力有可执行用例，且窗口内最近一次结果通过；不代表所有分支已验证。'
+                          : '调整系统与域筛选，或新增能力。'
+                      }
+                      action={<Button onClick={() => update({ view: 'all', system: '', domain: '' })}>查看全部能力</Button>}
+                    />
+                  )}
+                </Panel>
+              </div>
+              <DetailSide
+                open={!!capFocus}
+                onClose={() => selectCap(null)}
+                title={capFocus?.name || ''}
+                idle={
+                  <>
+                    <Panel title="覆盖概览">
+                      <RailFacts
+                        items={[
+                          ['能力总数', modules.length],
+                          ['当前明细', rows.length],
+                          ['最近未通过', rows.filter((r) => r.lastStatus && r.lastStatus !== 'passed').length],
+                          ['统计窗口', `${days} 天`],
+                        ]}
+                      />
+                    </Panel>
+                    <Panel title="选中一条看详情" className="grow">
+                      <p className="muted text-sm">点击能力行：右侧给出概要、分支用例与编辑入口；覆盖数字含义见上方汇总。</p>
+                    </Panel>
+                  </>
+                }
+              >
+                {capFocus && <CapabilitySide item={capFocus} />}
+              </DetailSide>
+            </div>
           </>
         )}
       </div>

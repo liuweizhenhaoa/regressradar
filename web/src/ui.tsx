@@ -1,8 +1,22 @@
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ButtonHTMLAttributes, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
-import { UNSAFE_NavigationContext, useNavigate } from 'react-router-dom';
+import { UNSAFE_NavigationContext, useNavigate, useSearchParams } from 'react-router-dom';
 import { allowLeave, formSnapshot, guardNavigator, UNSAVED_MESSAGE } from './editingSafety';
-import { AlertCircle, AlertTriangle, Ban, Check, CheckCircle2, Clock, Copy, Inbox, LoaderCircle, Pencil, Trash2, X, XCircle } from 'lucide-react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  Ban,
+  Check,
+  CheckCircle2,
+  Clock,
+  Copy,
+  Inbox,
+  LoaderCircle,
+  Pencil,
+  Trash2,
+  X,
+  XCircle,
+} from 'lucide-react';
 import { canGoBack, toggleId, isDiff, diffLineKind } from './domain';
 import type { VariableSuggestion } from './domain';
 import { useAction, useStore } from './store';
@@ -216,7 +230,12 @@ export function EditableTitle({
 export function CopyButton({ text, label = '复制', small = true }: { text: string; label?: string; small?: boolean }) {
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
+  useEffect(
+    () => () => {
+      if (timer.current) clearTimeout(timer.current);
+    },
+    [],
+  );
   async function copy() {
     try {
       if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
@@ -671,6 +690,111 @@ export function DeleteButton({ entity, id, name, onDeleted }: { entity: EntityNa
         </Modal>
       )}
     </>
+  );
+}
+/** 列表选中项走 URL（?sel=id）：刷新可恢复、回退可回到上一次选中；push 保留历史。 */
+export function useSelection(key = 'sel'): [string, (id: string | null) => void] {
+  const [params, setParams] = useSearchParams();
+  const selected = params.get(key) || '';
+  const select = (id: string | null) =>
+    setParams((previous) => {
+      const next = new URLSearchParams(previous);
+      if (id) next.set(key, id);
+      else next.delete(key);
+      return next;
+    });
+  return [selected, select];
+}
+export function useNarrow(query = '(max-width: 1100px)') {
+  const [narrow, setNarrow] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const media = window.matchMedia(query);
+    const update = () => setNarrow(media.matches);
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, [query]);
+  return narrow;
+}
+/** master-detail 右栏：宽屏 sticky 侧栏（未选中展示 idle 概览），≤1100 侧滑抽屉。 */
+export function DetailSide({
+  open,
+  onClose,
+  title,
+  idle,
+  children,
+}: {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  idle?: ReactNode;
+  children?: ReactNode;
+}) {
+  const narrow = useNarrow();
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    if (!open || !narrow) return;
+    const previous = document.activeElement as HTMLElement | null;
+    closeRef.current?.focus();
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const key = (event: KeyboardEvent) => {
+      // 编辑器对话框打开时 Esc 归对话框处理，不连带关掉抽屉。
+      if (event.key === 'Escape' && !document.querySelector('dialog[open]')) close.current();
+    };
+    window.addEventListener('keydown', key);
+    return () => {
+      document.body.style.overflow = overflow;
+      window.removeEventListener('keydown', key);
+      if (previous?.isConnected) previous.focus({ preventScroll: true });
+    };
+  }, [open, narrow]);
+  if (narrow) {
+    if (!open) return null;
+    return (
+      <div className="md-drawer-layer">
+        <button type="button" className="md-scrim" aria-label="关闭详情抽屉" tabIndex={-1} onClick={onClose} />
+        <aside className="md-drawer" role="dialog" aria-modal="true" aria-label={title}>
+          <div className="md-drawer-header">
+            <h2 className="md-side-title" title={title}>
+              {title}
+            </h2>
+            <button ref={closeRef} type="button" className="btn ghost icon" aria-label="关闭详情抽屉" onClick={onClose}>
+              <X size={18} />
+            </button>
+          </div>
+          <div className="md-drawer-body rail">{children}</div>
+        </aside>
+      </div>
+    );
+  }
+  return (
+    <aside className="md-side" aria-label={open ? title : '列表概览'}>
+      {open && (
+        <div className="md-side-header">
+          <h2 className="md-side-title" title={title}>
+            {title}
+          </h2>
+          <Button variant="ghost icon" aria-label="取消选中" onClick={onClose}>
+            <X size={16} />
+          </Button>
+        </div>
+      )}
+      <div className="md-side-body rail">{open ? children : idle}</div>
+    </aside>
+  );
+}
+export function RailFacts({ items }: { items: [ReactNode, ReactNode][] }) {
+  return (
+    <dl className="rail-facts">
+      {items.map(([term, value], i) => (
+        <div key={i}>
+          <dt>{term}</dt>
+          <dd>{value}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 export function Code({ value }: { value: unknown }) {

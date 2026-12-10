@@ -157,11 +157,18 @@ export function App() {
   }, []);
   const navigationType = useNavigationType();
   const scrollPositions = useRef<Record<string, number>>({});
+  const scrollContext = useRef('');
   useEffect(() => {
     setOpen(false);
     // History keys are absent on entries created before the first router navigation,
     // so key positions by URL instead to survive POP back to the initial entry.
     const key = location.pathname + location.search;
+    // 仅列表选中项（?sel=）变化时不重置滚动：选中行不应把长列表拉回顶部。
+    const contextParams = new URLSearchParams(location.search);
+    contextParams.delete('sel');
+    const context = `${location.pathname}?${contextParams.toString()}`;
+    const sameContext = scrollContext.current === context;
+    scrollContext.current = context;
     let timer: ReturnType<typeof setTimeout>;
     // Cleanup runs after the next route's DOM commit, when the browser has already
     // clamped scrollY to the shorter document; trust the last scroll event instead.
@@ -175,7 +182,7 @@ export function App() {
         if (window.scrollY < target - 4 && tries++ < 30) timer = setTimeout(attempt, 50);
       };
       attempt();
-    } else window.scrollTo({ top: 0 });
+    } else if (!sameContext) window.scrollTo({ top: 0 });
     const save = () => {
       last = window.scrollY;
       scrollPositions.current[key] = last;

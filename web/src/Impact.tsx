@@ -89,7 +89,7 @@ export function ImpactPage() {
                       <div className="eyebrow">Test cases</div>
                       <h3>直接验证 · {cases.length}</h3>
                       {cases.map((c) => (
-                        <Link className="flow-link" key={c.id} to={`/cases/${c.id}`}>
+                        <Link className="flow-link" key={c.id} to={`/cases?sel=${c.id}`}>
                           {c.title}
                         </Link>
                       ))}
@@ -100,7 +100,7 @@ export function ImpactPage() {
                       <div className="eyebrow">Scenarios</div>
                       <h3>业务链路 · {scenarios.length}</h3>
                       {scenarios.map((s) => (
-                        <Link className="flow-link" key={s.id} to={`/scenarios/${s.id}`}>
+                        <Link className="flow-link" key={s.id} to={`/scenarios?sel=${s.id}`}>
                           {s.name}
                         </Link>
                       ))}

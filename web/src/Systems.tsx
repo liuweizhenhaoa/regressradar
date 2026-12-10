@@ -10,6 +10,7 @@ import {
   Badge,
   Button,
   DeleteButton,
+  DetailSide,
   EditableTitle,
   Empty,
   FormFooter,
@@ -17,10 +18,12 @@ import {
   MultiSelect,
   PageHeader,
   Panel,
+  RailFacts,
   SelectField,
   TextArea,
   TextField,
   useBackToList,
+  useSelection,
 } from './ui';
 import type { Domain, Module, System, TestCase } from './types';
 export function SystemEditor({ item, onClose }: { item?: System; onClose: () => void }) {
@@ -252,6 +255,8 @@ export function SystemsPage() {
   const [capabilityEdit, setCapabilityEdit] = useState<Module | 'new' | null>(null);
   const [selected, setSelected] = useState('');
   const [domainSelected, setDomainSelected] = useState('');
+  const [capSel, selectCap] = useSelection();
+  const capFocus = capSel ? data.modules.find((m) => m.id === capSel) : undefined;
   const [query, setQuery] = useState('');
   const systems = data.systems.filter((s) => `${s.name} ${s.code} ${s.owner}`.toLowerCase().includes(query.trim().toLowerCase()));
   const scopedSystems = systems.filter((s) => !selected || s.id === selected);
@@ -433,111 +438,154 @@ export function SystemsPage() {
           )}
         </Panel>
         <div id="capability-directory">
-          <Panel
-            title={
-              <span className="inline">
-                <Component size={15} />
-                能力目录{selected && <Badge>{data.systems.find((s) => s.id === selected)?.name || selected}</Badge>}
-                {domainSelected && <Badge>{domainOptions.find((d) => d.id === domainSelected)?.name || domainSelected}</Badge>}
-              </span>
-            }
-            extra={<Link to="/impact">查看影响关系 →</Link>}
-            padded={false}
-          >
-            <div className="panel-body">
-              <div className="form-grid">
-                <SelectField
-                  label="筛选所属系统"
-                  value={selected}
-                  onChange={(v) => {
-                    setSelected(v);
-                    setDomainSelected('');
-                  }}
-                  options={systems}
-                  placeholder={query ? '搜索结果内全部系统' : '全部系统'}
-                />
-                <SelectField
-                  label="筛选所属域"
-                  value={domainSelected}
-                  onChange={setDomainSelected}
-                  options={domainOptions}
-                  placeholder="全部域"
-                />
-              </div>
-            </div>
-            {capabilities.length ? (
-              <div className="table-scroll">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>能力</th>
-                      <th>所属域</th>
-                      <th>代码路径</th>
-                      <th>依赖 / 分支用例</th>
-                      <th>操作</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {capabilities.map((m) => (
-                      <tr key={m.id}>
-                        <td>
-                          <Link className="cell-title" to={`/capabilities/${m.id}`}>
-                            {systemName(m.systemId)} / {m.name}
-                          </Link>
-                        </td>
-                        <td>
-                          {systemName(m.systemId)} / {data.domains.find((d) => d.id === m.domainId)?.name || '未归域'}
-                        </td>
-                        <td>
-                          {m.paths.length ? (
-                            m.paths.map((p) => (
-                              <div key={p} className="mono text-sm">
-                                {p}
-                              </div>
-                            ))
-                          ) : (
-                            <span className="muted">未映射</span>
-                          )}
-                        </td>
-                        <td>
-                          {m.dependencies.length} /{' '}
-                          <Link to={`/cases?module=${m.id}`}>{data.cases.filter((c) => c.moduleId === m.id).length}</Link>
-                        </td>
-                        <td>
-                          <div className="table-actions">
-                            <Link className="btn ghost small" to={`/capabilities/${m.id}`}>
-                              分支用例
-                            </Link>
-                            <Button
-                              variant="ghost small"
-                              onClick={() => setCapabilityEdit(m)}
-                              aria-label={`编辑能力 ${systemName(m.systemId)} / ${m.name}`}
-                            >
-                              <Pencil size={13} />
-                              编辑
-                            </Button>
-                            <DeleteButton entity="modules" id={m.id} name={`${systemName(m.systemId)} / ${m.name}`} />
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <Empty
-                title={selected || domainSelected ? '该范围还没有能力' : '暂无能力'}
-                description="为域添加能力和代码路径，规则分析才能关联变更；分支用例随后挂在能力下。"
-                action={
-                  selected && (
-                    <Button onClick={() => setCapabilityEdit('new')}>
-                      为「{data.systems.find((s) => s.id === selected)?.name || selected}」新建能力
-                    </Button>
-                  )
+          <div className="md-columns">
+            <div className="md-main">
+              <Panel
+                title={
+                  <span className="inline">
+                    <Component size={15} />
+                    能力目录{selected && <Badge>{data.systems.find((s) => s.id === selected)?.name || selected}</Badge>}
+                    {domainSelected && <Badge>{domainOptions.find((d) => d.id === domainSelected)?.name || domainSelected}</Badge>}
+                  </span>
                 }
-              />
-            )}
-          </Panel>
+                extra={<Link to="/impact">查看影响关系 →</Link>}
+                padded={false}
+              >
+                <div className="panel-body">
+                  <div className="form-grid">
+                    <SelectField
+                      label="筛选所属系统"
+                      value={selected}
+                      onChange={(v) => {
+                        setSelected(v);
+                        setDomainSelected('');
+                      }}
+                      options={systems}
+                      placeholder={query ? '搜索结果内全部系统' : '全部系统'}
+                    />
+                    <SelectField
+                      label="筛选所属域"
+                      value={domainSelected}
+                      onChange={setDomainSelected}
+                      options={domainOptions}
+                      placeholder="全部域"
+                    />
+                  </div>
+                </div>
+                {capabilities.length ? (
+                  <div className="table-scroll">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>能力</th>
+                          <th>所属域</th>
+                          <th>代码路径</th>
+                          <th>依赖 / 分支用例</th>
+                          <th>操作</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {capabilities.map((m) => (
+                          <tr
+                            key={m.id}
+                            className={m.id === capSel ? 'row-selected' : ''}
+                            onClick={(e) => {
+                              if ((e.target as HTMLElement).closest('a,button,input,summary,details,label')) return;
+                              selectCap(m.id === capSel ? null : m.id);
+                            }}
+                          >
+                            <td>
+                              <button
+                                type="button"
+                                className="cell-title"
+                                aria-pressed={m.id === capSel}
+                                onClick={() => selectCap(m.id === capSel ? null : m.id)}
+                              >
+                                {systemName(m.systemId)} / {m.name}
+                              </button>
+                            </td>
+                            <td>
+                              {systemName(m.systemId)} / {data.domains.find((d) => d.id === m.domainId)?.name || '未归域'}
+                            </td>
+                            <td>
+                              {m.paths.length ? (
+                                m.paths.map((p) => (
+                                  <div key={p} className="mono text-sm">
+                                    {p}
+                                  </div>
+                                ))
+                              ) : (
+                                <span className="muted">未映射</span>
+                              )}
+                            </td>
+                            <td>
+                              {m.dependencies.length} /{' '}
+                              <Link to={`/cases?module=${m.id}`}>{data.cases.filter((c) => c.moduleId === m.id).length}</Link>
+                            </td>
+                            <td>
+                              <div className="table-actions">
+                                <Link className="btn ghost small" to={`/capabilities/${m.id}`}>
+                                  分支用例
+                                </Link>
+                                <Button
+                                  variant="ghost small"
+                                  onClick={() => setCapabilityEdit(m)}
+                                  aria-label={`编辑能力 ${systemName(m.systemId)} / ${m.name}`}
+                                >
+                                  <Pencil size={13} />
+                                  编辑
+                                </Button>
+                                <DeleteButton entity="modules" id={m.id} name={`${systemName(m.systemId)} / ${m.name}`} />
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <Empty
+                    title={selected || domainSelected ? '该范围还没有能力' : '暂无能力'}
+                    description="为域添加能力和代码路径，规则分析才能关联变更；分支用例随后挂在能力下。"
+                    action={
+                      selected && (
+                        <Button onClick={() => setCapabilityEdit('new')}>
+                          为「{data.systems.find((s) => s.id === selected)?.name || selected}」新建能力
+                        </Button>
+                      )
+                    }
+                  />
+                )}
+              </Panel>
+            </div>
+            <DetailSide
+              open={!!capFocus}
+              onClose={() => selectCap(null)}
+              title={capFocus ? `${systemName(capFocus.systemId)} / ${capFocus.name}` : ''}
+              idle={
+                <>
+                  <Panel title="资产概览">
+                    <RailFacts
+                      items={[
+                        ['系统', data.systems.length],
+                        ['域', data.domains.length],
+                        ['能力', data.modules.length],
+                        ['分支用例', data.cases.length],
+                      ]}
+                    />
+                  </Panel>
+                  <Panel title="选中一条看详情" className="grow">
+                    <div className="stack">
+                      <p className="muted text-sm">点击能力行：右侧给出概要、分支用例与编辑 / 用例库动作，不再跳整页。</p>
+                      <p className="muted text-sm">窄屏（≤1100）时详情改为侧滑抽屉。</p>
+                    </div>
+                  </Panel>
+                </>
+              }
+            >
+              {capFocus && <CapabilitySide item={capFocus} onEdit={() => setCapabilityEdit(capFocus)} />}
+            </DetailSide>
+          </div>
         </div>
       </div>
       {systemEdit && <SystemEditor item={systemEdit === 'new' ? undefined : systemEdit} onClose={() => setSystemEdit(null)} />}{' '}
@@ -552,6 +600,77 @@ export function SystemsPage() {
           onClose={() => setCapabilityEdit(null)}
         />
       )}
+    </>
+  );
+}
+export function CapabilitySide({ item, onEdit }: { item: Module; onEdit?: () => void }) {
+  const data = useData();
+  const systemName = (id: string) => data.systems.find((s) => s.id === id)?.name || '未知系统';
+  const branchCases = data.cases.filter((c) => c.moduleId === item.id);
+  return (
+    <>
+      <Panel title="常用动作">
+        <div className="stack">
+          <Link className="btn primary" to={`/cases?module=${item.id}`}>
+            <Zap size={14} />
+            查看分支用例 · {branchCases.length}
+          </Link>
+          {onEdit && (
+            <Button onClick={onEdit}>
+              <Pencil size={14} />
+              编辑能力
+            </Button>
+          )}
+          <div className="inline">
+            <Link className="btn ghost small" to={`/capabilities/${item.id}`}>
+              完整详情
+            </Link>
+            <DeleteButton entity="modules" id={item.id} name={`${systemName(item.systemId)} / ${item.name}`} />
+          </div>
+        </div>
+      </Panel>
+      <Panel title="能力概要">
+        <RailFacts
+          items={[
+            ['所属系统', systemName(item.systemId)],
+            ['所属域', data.domains.find((d) => d.id === item.domainId)?.name || '未归域'],
+            ['代码路径', `${item.paths.length} 条`],
+            ['依赖能力', `${item.dependencies.length} 个`],
+            ['可执行用例', `${branchCases.filter(canExecuteCase).length} / ${branchCases.length}`],
+          ]}
+        />
+      </Panel>
+      <Panel title={`分支用例 · ${branchCases.length}`} className="grow">
+        {branchCases.length ? (
+          <div className="stack">
+            {branchCases.slice(0, 6).map((c) => (
+              <Link key={c.id} className="text-sm" to={`/cases?sel=${c.id}`}>
+                {c.title} →
+              </Link>
+            ))}
+            {branchCases.length > 6 && (
+              <Link className="text-sm muted" to={`/cases?module=${item.id}`}>
+                其余 {branchCases.length - 6} 条在用例库查看
+              </Link>
+            )}
+          </div>
+        ) : (
+          <p className="muted text-sm">该能力还没有分支用例；在用例库新建或导入后挂到此能力。</p>
+        )}
+      </Panel>
+      <Panel title="代码路径">
+        {item.paths.length ? (
+          <div className="stack">
+            {item.paths.map((p) => (
+              <span key={p} className="mono text-sm wrap">
+                {p}
+              </span>
+            ))}
+          </div>
+        ) : (
+          <p className="muted text-sm">未映射代码路径；规则分析无法通过文件匹配关联变更。</p>
+        )}
+      </Panel>
     </>
   );
 }

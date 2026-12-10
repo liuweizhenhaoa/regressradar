@@ -24,14 +24,17 @@ import {
   Code,
   CopyButton,
   DeleteButton,
+  DetailSide,
   Empty,
   Modal,
   PageHeader,
   Panel,
+  RailFacts,
   SelectField,
   TextField,
   options,
   useBackToList,
+  useSelection,
 } from './ui';
 import type { TestCase } from './types';
 type LastRun = { runId: string; runName: string; status: string; at: string };
@@ -58,6 +61,8 @@ export function CasesPage() {
     })();
   }
   const { selectedCaseIds: selected, setSelectedCaseIds: setSelected } = useStore();
+  const [selectedId, select] = useSelection();
+  const focus = selectedId ? data.cases.find((c) => c.id === selectedId) : undefined;
   const [quickBulk, setQuickBulk] = useState(false);
   const [bulkDelete, setBulkDelete] = useState(false);
   const [lastRun, setLastRun] = useState<Record<string, LastRun>>({});
@@ -207,187 +212,254 @@ export function CasesPage() {
           </Alert>
         </div>
       )}
-      <Panel
-        title={`用例库 · ${cases.length}`}
-        extra={
-          <div className="inline">
-            <span className="muted text-sm">
-              筛选内 {cases.filter(canExecuteCase).length} 个可自动执行 · 全库 {data.cases.length} 个用例
-            </span>
-            <Button variant="ghost small" aria-expanded={showSecondary} onClick={() => setShowSecondary((v) => !v)}>
-              {showSecondary ? '收起次要列' : '显示更多列'}
-            </Button>
-          </div>
-        }
-        padded={false}
-      >
-        {cases.length ? (
-          <div className="table-scroll">
-            <table className={`cases-table ${showSecondary ? 'expanded' : ''}`}>
-              <thead>
-                <tr>
-                  <th>
-                    <input
-                      type="checkbox"
-                      aria-label="全选筛选结果"
-                      checked={allSelected}
-                      onChange={() =>
-                        setSelected((ids) =>
-                          allSelected
-                            ? ids.filter((id) => !cases.some((c) => c.id === id))
-                            : [...new Set([...ids, ...cases.map((c) => c.id)])],
-                        )
-                      }
-                    />
-                  </th>
-                  <th>用例 / 标签</th>
-                  <th className="case-secondary" hidden={!showSecondary}>
-                    系统 / 域 / 能力
-                  </th>
-                  <th className="case-secondary" hidden={!showSecondary}>
-                    类型
-                  </th>
-                  <th>优先级</th>
-                  <th className="case-secondary" hidden={!showSecondary}>
-                    执行方式
-                  </th>
-                  <th className="case-secondary" hidden={!showSecondary}>
-                    最近执行
-                  </th>
-                  <th>操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                {cases.map((c) => (
-                  <tr key={c.id}>
-                    <td>
-                      <input
-                        type="checkbox"
-                        aria-label={`选择用例 ${c.title}`}
-                        checked={selected.includes(c.id)}
-                        onChange={() => setSelected((ids) => toggleId(ids, c.id))}
-                      />
-                    </td>
-                    <td>
-                      <Link className="cell-title" to={`/cases/${c.id}`}>
-                        {c.title}
-                      </Link>
-                      <div className="inline cell-sub">
-                        {c.tags.map((t) => (
-                          <span className="tag" key={t}>
-                            {t}
-                          </span>
-                        ))}
-                        {!c.tags.length && <span className="muted">无标签</span>}
-                      </div>
-                    </td>
-                    <td className="case-secondary" hidden={!showSecondary}>
-                      {data.systems.find((s) => s.id === c.systemId)?.name || '未知系统'}
-                      <div className="cell-sub">
-                        {data.domains.find((d) => d.id === data.modules.find((m) => m.id === c.moduleId)?.domainId)?.name || '未归域'} /{' '}
-                        {data.modules.find((m) => m.id === c.moduleId)?.name || '未关联能力'}
-                      </div>
-                    </td>
-                    <td className="case-secondary" hidden={!showSecondary}>
-                      <Badge>{c.type}</Badge>
-                    </td>
-                    <td>
-                      <Badge value={c.priority} />
-                    </td>
-                    <td className="case-secondary" hidden={!showSecondary}>
-                      {canExecuteCase(c) ? <Badge>{automationLabel(c.automation)}</Badge> : <Badge>需人工处理</Badge>}
-                    </td>
-                    <td className="case-secondary" hidden={!showSecondary}>
-                      {lastRunLoading ? (
-                        <span className="muted text-sm">加载中…</span>
-                      ) : lastRunError ? (
-                        <span className="muted text-sm">暂不可用</span>
-                      ) : lastRun[c.id] ? (
-                        <Link className="inline text-sm" to={`/runs/${lastRun[c.id].runId}`} title={lastRun[c.id].runName}>
-                          <Badge value={lastRun[c.id].status} />
-                          <span className="muted text-sm" title={formatDate(lastRun[c.id].at)}>
-                            {relativeTime(lastRun[c.id].at)}
-                          </span>
-                        </Link>
-                      ) : (
-                        <span className="muted text-sm">未执行</span>
-                      )}
-                    </td>
-                    <td>
-                      <div className="table-actions">
-                        <Button
-                          variant="primary small"
-                          onClick={() => setQuick(c)}
-                          aria-label={`快速执行 ${c.title}`}
-                          title="快速执行（一步发起）"
-                        >
-                          <Zap size={13} />
-                          执行
-                        </Button>
-                        <details className="details">
-                          <summary>更多操作</summary>
-                          <div className="details-content stack">
-                            <Link className="btn ghost small" to={`/regression?case=${c.id}`} aria-label={`执行用例 ${c.title}`}>
-                              <Play size={13} />
-                              执行向导
-                            </Link>
-                            <Button variant="ghost small" onClick={() => setEditing(c)} aria-label={`编辑用例 ${c.title}`}>
-                              <Pencil size={13} />
-                              编辑
-                            </Button>
-                            <Button
-                              variant="ghost small"
-                              busy={cloning === c.id}
-                              onClick={() => cloneCase(c)}
-                              aria-label={`复制用例 ${c.title}`}
-                              title="复制为新用例（名称加「副本」）"
-                            >
-                              <Copy size={13} />
-                              复制
-                            </Button>
-                            <DeleteButton entity="cases" id={c.id} name={c.title} />
-                          </div>
-                        </details>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <Empty
-            title={data.cases.length ? '没有匹配的用例' : '用例库尚为空'}
-            description={
-              data.cases.length
-                ? '用例库中已有资产，当前筛选没有匹配结果。清除筛选后可恢复查看。'
-                : data.systems.length
-                  ? '新建用例，或导入 Postman、JSON、CSV 测试资产。不会自动生成演示用例。'
-                  : '请先创建一个系统，再建立测试用例。'
-            }
-            action={
-              data.cases.length ? (
-                <Button
-                  onClick={() => {
-                    setParams({}, { replace: true });
-                    setSelected([]);
-                  }}
-                >
-                  清除筛选
+      <div className="md-columns">
+        <div className="md-main">
+          <Panel
+            title={`用例库 · ${cases.length}`}
+            extra={
+              <div className="inline">
+                <span className="muted text-sm">
+                  筛选内 {cases.filter(canExecuteCase).length} 个可自动执行 · 全库 {data.cases.length} 个用例
+                </span>
+                <Button variant="ghost small" aria-expanded={showSecondary} onClick={() => setShowSecondary((v) => !v)}>
+                  {showSecondary ? '收起次要列' : '显示更多列'}
                 </Button>
-              ) : data.systems.length ? (
-                <Link className="btn" to="/import">
-                  导入测试资产
-                </Link>
-              ) : (
-                <Link className="btn" to="/systems">
-                  创建系统
-                </Link>
-              )
+              </div>
             }
-          />
-        )}
-      </Panel>
+            padded={false}
+          >
+            {cases.length ? (
+              <div className="table-scroll">
+                <table className={`cases-table ${showSecondary ? 'expanded' : ''}`}>
+                  <thead>
+                    <tr>
+                      <th>
+                        <input
+                          type="checkbox"
+                          aria-label="全选筛选结果"
+                          checked={allSelected}
+                          onChange={() =>
+                            setSelected((ids) =>
+                              allSelected
+                                ? ids.filter((id) => !cases.some((c) => c.id === id))
+                                : [...new Set([...ids, ...cases.map((c) => c.id)])],
+                            )
+                          }
+                        />
+                      </th>
+                      <th>用例 / 标签</th>
+                      <th className="case-secondary" hidden={!showSecondary}>
+                        系统 / 域 / 能力
+                      </th>
+                      <th className="case-secondary" hidden={!showSecondary}>
+                        类型
+                      </th>
+                      <th>优先级</th>
+                      <th className="case-secondary" hidden={!showSecondary}>
+                        执行方式
+                      </th>
+                      <th className="case-secondary" hidden={!showSecondary}>
+                        最近执行
+                      </th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {cases.map((c) => (
+                      <tr
+                        key={c.id}
+                        className={c.id === selectedId ? 'row-selected' : ''}
+                        onClick={(e) => {
+                          if ((e.target as HTMLElement).closest('a,button,input,summary,details,label')) return;
+                          select(c.id === selectedId ? null : c.id);
+                        }}
+                      >
+                        <td>
+                          <input
+                            type="checkbox"
+                            aria-label={`选择用例 ${c.title}`}
+                            checked={selected.includes(c.id)}
+                            onChange={() => setSelected((ids) => toggleId(ids, c.id))}
+                          />
+                        </td>
+                        <td>
+                          <button
+                            type="button"
+                            className="cell-title"
+                            onClick={() => select(c.id === selectedId ? null : c.id)}
+                            aria-pressed={c.id === selectedId}
+                          >
+                            {c.title}
+                          </button>
+                          <div className="inline cell-sub">
+                            {c.tags.map((t) => (
+                              <span className="tag" key={t}>
+                                {t}
+                              </span>
+                            ))}
+                            {!c.tags.length && <span className="muted">无标签</span>}
+                          </div>
+                        </td>
+                        <td className="case-secondary" hidden={!showSecondary}>
+                          {data.systems.find((s) => s.id === c.systemId)?.name || '未知系统'}
+                          <div className="cell-sub">
+                            {data.domains.find((d) => d.id === data.modules.find((m) => m.id === c.moduleId)?.domainId)?.name || '未归域'} /{' '}
+                            {data.modules.find((m) => m.id === c.moduleId)?.name || '未关联能力'}
+                          </div>
+                        </td>
+                        <td className="case-secondary" hidden={!showSecondary}>
+                          <Badge>{c.type}</Badge>
+                        </td>
+                        <td>
+                          <Badge value={c.priority} />
+                        </td>
+                        <td className="case-secondary" hidden={!showSecondary}>
+                          {canExecuteCase(c) ? <Badge>{automationLabel(c.automation)}</Badge> : <Badge>需人工处理</Badge>}
+                        </td>
+                        <td className="case-secondary" hidden={!showSecondary}>
+                          {lastRunLoading ? (
+                            <span className="muted text-sm">加载中…</span>
+                          ) : lastRunError ? (
+                            <span className="muted text-sm">暂不可用</span>
+                          ) : lastRun[c.id] ? (
+                            <Link className="inline text-sm" to={`/runs?sel=${lastRun[c.id].runId}`} title={lastRun[c.id].runName}>
+                              <Badge value={lastRun[c.id].status} />
+                              <span className="muted text-sm" title={formatDate(lastRun[c.id].at)}>
+                                {relativeTime(lastRun[c.id].at)}
+                              </span>
+                            </Link>
+                          ) : (
+                            <span className="muted text-sm">未执行</span>
+                          )}
+                        </td>
+                        <td>
+                          <div className="table-actions">
+                            <Button
+                              variant="primary small"
+                              onClick={() => setQuick(c)}
+                              aria-label={`快速执行 ${c.title}`}
+                              title="快速执行（一步发起）"
+                            >
+                              <Zap size={13} />
+                              执行
+                            </Button>
+                            <details className="details">
+                              <summary>更多操作</summary>
+                              <div className="details-content stack">
+                                <Link className="btn ghost small" to={`/regression?case=${c.id}`} aria-label={`执行用例 ${c.title}`}>
+                                  <Play size={13} />
+                                  执行向导
+                                </Link>
+                                <Button variant="ghost small" onClick={() => setEditing(c)} aria-label={`编辑用例 ${c.title}`}>
+                                  <Pencil size={13} />
+                                  编辑
+                                </Button>
+                                <Button
+                                  variant="ghost small"
+                                  busy={cloning === c.id}
+                                  onClick={() => cloneCase(c)}
+                                  aria-label={`复制用例 ${c.title}`}
+                                  title="复制为新用例（名称加「副本」）"
+                                >
+                                  <Copy size={13} />
+                                  复制
+                                </Button>
+                                <DeleteButton entity="cases" id={c.id} name={c.title} />
+                              </div>
+                            </details>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <Empty
+                title={data.cases.length ? '没有匹配的用例' : '用例库尚为空'}
+                description={
+                  data.cases.length
+                    ? '用例库中已有资产，当前筛选没有匹配结果。清除筛选后可恢复查看。'
+                    : data.systems.length
+                      ? '新建用例，或导入 Postman、JSON、CSV 测试资产。不会自动生成演示用例。'
+                      : '请先创建一个系统，再建立测试用例。'
+                }
+                action={
+                  data.cases.length ? (
+                    <Button
+                      onClick={() => {
+                        setParams({}, { replace: true });
+                        setSelected([]);
+                      }}
+                    >
+                      清除筛选
+                    </Button>
+                  ) : data.systems.length ? (
+                    <Link className="btn" to="/import">
+                      导入测试资产
+                    </Link>
+                  ) : (
+                    <Link className="btn" to="/systems">
+                      创建系统
+                    </Link>
+                  )
+                }
+              />
+            )}
+          </Panel>
+        </div>
+        <DetailSide
+          open={!!focus}
+          onClose={() => select(null)}
+          title={focus?.title || ''}
+          idle={
+            <>
+              <Panel title="用例库概览">
+                <RailFacts
+                  items={[
+                    ['全库用例', data.cases.length],
+                    ['可自动执行', data.cases.filter(canExecuteCase).length],
+                    ['P0 用例', data.cases.filter((c) => c.priority === 'P0').length],
+                    ['筛选命中', cases.length],
+                  ]}
+                />
+              </Panel>
+              <Panel title="选中一条看详情" className="grow">
+                <div className="stack">
+                  <p className="muted text-sm">
+                    点击任意行：右侧即时给出概要、最近执行与常用动作，不再跳整页；勾选复选框用于批量执行 / 删除。
+                  </p>
+                  <p className="muted text-sm">窄屏（≤1100）时详情改为侧滑抽屉，列表保持完整宽度。</p>
+                  <div className="inline">
+                    <Link className="btn small" to="/import">
+                      <Upload size={13} />
+                      导入资产
+                    </Link>
+                    <Button variant="small" onClick={() => setEditing('new')} disabled={!data.systems.length}>
+                      <Plus size={13} />
+                      新建用例
+                    </Button>
+                  </div>
+                </div>
+              </Panel>
+            </>
+          }
+        >
+          {focus && (
+            <CaseSide
+              item={focus}
+              lastRun={lastRun[focus.id]}
+              lastRunLoading={lastRunLoading}
+              lastRunError={lastRunError}
+              onRetryLastRun={() => setLastRunRetry((n) => n + 1)}
+              onEdit={() => setEditing(focus)}
+              onQuick={() => setQuick(focus)}
+              onClone={() => cloneCase(focus)}
+              cloning={cloning === focus.id}
+            />
+          )}
+        </DetailSide>
+      </div>
       {editing && <CaseEditor item={editing === 'new' ? undefined : editing} onClose={() => setEditing(null)} />}
       {quick && (
         <QuickRun initial={{ name: `${quick.title} · 快速执行`, caseIds: [quick.id], scenarioIds: [] }} onClose={() => setQuick(null)} />
@@ -434,6 +506,148 @@ export function CasesPage() {
           </div>
         </Modal>
       )}
+    </>
+  );
+}
+function CaseSide({
+  item,
+  lastRun,
+  lastRunLoading,
+  lastRunError,
+  onRetryLastRun,
+  onEdit,
+  onQuick,
+  onClone,
+  cloning,
+}: {
+  item: TestCase;
+  lastRun?: LastRun;
+  lastRunLoading: boolean;
+  lastRunError: string;
+  onRetryLastRun: () => void;
+  onEdit: () => void;
+  onQuick: () => void;
+  onClone: () => void;
+  cloning: boolean;
+}) {
+  const data = useData();
+  const capability = data.modules.find((m) => m.id === item.moduleId);
+  const scenarios = data.scenarios.filter((s) => s.steps.some((step) => step.caseId === item.id));
+  return (
+    <>
+      <Panel title="常用动作">
+        <div className="stack">
+          <Button variant="primary" onClick={onQuick} title="跳过向导，一步发起">
+            <Zap size={14} />
+            立即执行
+          </Button>
+          <Button onClick={onEdit}>
+            <Pencil size={14} />
+            编辑用例
+          </Button>
+          <div className="inline">
+            <Link className="btn ghost small" to={`/regression?case=${item.id}`}>
+              <Play size={13} />
+              执行向导
+            </Link>
+            <Link className="btn ghost small" to={`/cases/${item.id}`}>
+              完整详情
+            </Link>
+          </div>
+          <div className="inline">
+            <Button variant="ghost small" busy={cloning} onClick={onClone} title="复制为新用例（名称加「副本」）">
+              <Copy size={13} />
+              复制
+            </Button>
+            <CopyButton text={curlFor(item)} label="复制 curl" />
+            <DeleteButton entity="cases" id={item.id} name={item.title} />
+          </div>
+        </div>
+      </Panel>
+      <Panel title="用例概要">
+        <RailFacts
+          items={[
+            ['优先级', <Badge value={item.priority} />],
+            ['类型', <Badge>{item.type}</Badge>],
+            ['执行方式', <Badge>{automationLabel(item.automation)}</Badge>],
+            ['断言 / 提取', `${item.assertions.length} / ${item.extract.length}`],
+            [
+              '验证能力',
+              capability ? <Link to={`/systems?sel=${capability.id}`}>{capability.name}</Link> : <span className="muted">未关联</span>,
+            ],
+            [
+              '标签',
+              item.tags.length ? (
+                item.tags.map((t) => (
+                  <span className="tag" key={t}>
+                    {t}
+                  </span>
+                ))
+              ) : (
+                <span className="muted">无</span>
+              ),
+            ],
+          ]}
+        />
+        {item.automation === 'http' && (
+          <p className="mono text-sm wrap md-url">
+            {item.request.method} {item.request.url}
+          </p>
+        )}
+      </Panel>
+      <Panel
+        title="最近执行"
+        className="grow"
+        extra={
+          lastRunError ? (
+            <Button variant="small" onClick={onRetryLastRun}>
+              重试
+            </Button>
+          ) : undefined
+        }
+      >
+        {lastRunLoading ? (
+          <p className="muted text-sm">正在读取最近一次真实执行结果…</p>
+        ) : lastRunError ? (
+          <Alert>最近执行加载失败：{lastRunError}</Alert>
+        ) : lastRun ? (
+          <div className="stack">
+            <div className="inline">
+              <Badge value={lastRun.status} />
+              <span className="text-sm muted" title={formatDate(lastRun.at)}>
+                {relativeTime(lastRun.at)}
+              </span>
+            </div>
+            <Link className="cell-title" to={`/runs?sel=${lastRun.runId}`}>
+              {lastRun.runName}
+            </Link>
+            <Link className="btn small" to={`/runs/${lastRun.runId}`}>
+              查看报告与失败定位
+            </Link>
+          </div>
+        ) : (
+          <div className="stack">
+            <p className="muted text-sm">还没有执行记录。发起一次真实执行后，这里会显示最近结果与报告入口。</p>
+            <Button variant="small" onClick={onQuick}>
+              <Zap size={13} />
+              立即快速执行
+            </Button>
+          </div>
+        )}
+      </Panel>
+      <Panel title={`关联场景 · ${scenarios.length}`}>
+        {scenarios.length ? (
+          <div className="stack">
+            {scenarios.map((s) => (
+              <Link key={s.id} to={`/scenarios?sel=${s.id}`}>
+                {s.name} →
+              </Link>
+            ))}
+          </div>
+        ) : (
+          <p className="muted text-sm">此用例尚未被场景引用。</p>
+        )}
+      </Panel>
     </>
   );
 }
@@ -573,9 +787,7 @@ export function CaseDetail() {
                   </summary>
                   <div className="details-content stack">
                     <Code value={curlFor(item)} />
-                    <p className="muted text-sm">
-                      命令中的 {'{{变量}}'} 占位符需替换为目标环境的真实值；密钥不会出现在这里。
-                    </p>
+                    <p className="muted text-sm">命令中的 {'{{变量}}'} 占位符需替换为目标环境的真实值；密钥不会出现在这里。</p>
                   </div>
                 </details>
               </div>

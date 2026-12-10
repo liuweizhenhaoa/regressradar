@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { errorMessage } from './domain';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, FileDiff, Play, Plus, ScanLine } from 'lucide-react';
+import { ArrowLeft, FileDiff, Pencil, Play, Plus, ScanLine } from 'lucide-react';
 import { useAction, useData, useStore } from './store';
 import {
   Alert,
@@ -10,6 +10,7 @@ import {
   Button,
   Code,
   DeleteButton,
+  DetailSide,
   EditableTitle,
   Empty,
   FormFooter,
@@ -17,10 +18,12 @@ import {
   MultiSelect,
   PageHeader,
   Panel,
+  RailFacts,
   SelectField,
   TextArea,
   TextField,
   useBackToList,
+  useSelection,
 } from './ui';
 import type { Analysis, Change } from './types';
 export function ChangeEditor({ item, onClose, onSaved }: { item?: Change; onClose: () => void; onSaved?: (change: Change) => void }) {
@@ -200,6 +203,8 @@ export function ChangesPage() {
   const { changes, modules } = useData();
   const [editing, setEditing] = useState<Change | 'new' | null>(null);
   const [params, setParams] = useSearchParams();
+  const [selectedId, select] = useSelection();
+  const focus = selectedId ? changes.find((c) => c.id === selectedId) : undefined;
   const query = params.get('q') || '';
   const status = params.get('status') || '';
   const update = (key: string, value: string) =>
@@ -238,91 +243,272 @@ export function ChangesPage() {
         />
         {(query || status) && <Button onClick={() => setParams({})}>清除筛选</Button>}
       </div>
-      <Panel title={`变更记录 · ${list.length} / ${changes.length}`} padded={false}>
-        {list.length ? (
-          <div className="table-scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th>变更</th>
-                  <th>验证状态</th>
-                  <th>关联能力</th>
-                  <th>下一步</th>
-                </tr>
-              </thead>
-              <tbody>
-                {list.map((c) => (
-                  <tr key={c.id}>
-                    <td>
-                      <Link className="cell-title" to={`/changes/${c.id}`}>
-                        {c.title}
-                      </Link>
-                      <div className="cell-sub">{c.description.slice(0, 70) || '未提供变更说明'}</div>
-                    </td>
-                    <td>
-                      <ValidationBadge change={c} />
-                      {c.validation?.lastRunId && (
-                        <div>
-                          <Link className="text-sm" to={`/runs/${c.validation.lastRunId}`}>
-                            最近执行
-                          </Link>
-                        </div>
-                      )}
-                    </td>
-                    <td>
-                      <div className="inline">
-                        {c.modules.map((id) => (
-                          <Link className="tag" key={id} to={`/capabilities/${id}`}>
-                            {modules.find((m) => m.id === id)?.name || '已删除能力'}
-                          </Link>
-                        ))}
-                        {!c.modules.length && <span className="muted">待分析匹配</span>}
-                      </div>
-                    </td>
-                    <td>
-                      <div className="table-actions">
-                        <Link
-                          className="btn small"
-                          to={
-                            ['unanalysed', 'stale'].includes(c.validation?.status || '') ? `/changes/${c.id}` : `/regression?change=${c.id}`
-                          }
-                        >
-                          {['unanalysed', 'stale'].includes(c.validation?.status || '') ? '分析影响' : '发起回归'}
-                        </Link>
-                        <details className="row-more">
-                          <summary className="btn ghost small">更多</summary>
-                          <div>
-                            <Button variant="ghost small" onClick={() => setEditing(c)}>
-                              编辑
-                            </Button>
-                            <DeleteButton entity="changes" id={c.id} name={c.title} />
+      <div className="md-columns">
+        <div className="md-main">
+          <Panel title={`变更记录 · ${list.length} / ${changes.length}`} padded={false}>
+            {list.length ? (
+              <div className="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>变更</th>
+                      <th>验证状态</th>
+                      <th>关联能力</th>
+                      <th>下一步</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {list.map((c) => (
+                      <tr
+                        key={c.id}
+                        className={c.id === selectedId ? 'row-selected' : ''}
+                        onClick={(e) => {
+                          if ((e.target as HTMLElement).closest('a,button,input,summary,details,label')) return;
+                          select(c.id === selectedId ? null : c.id);
+                        }}
+                      >
+                        <td>
+                          <button
+                            type="button"
+                            className="cell-title"
+                            aria-pressed={c.id === selectedId}
+                            onClick={() => select(c.id === selectedId ? null : c.id)}
+                          >
+                            {c.title}
+                          </button>
+                          <div className="cell-sub">{c.description.slice(0, 70) || '未提供变更说明'}</div>
+                        </td>
+                        <td>
+                          <ValidationBadge change={c} />
+                          {c.validation?.lastRunId && (
+                            <div>
+                              <Link className="text-sm" to={`/runs?sel=${c.validation.lastRunId}`}>
+                                最近执行
+                              </Link>
+                            </div>
+                          )}
+                        </td>
+                        <td>
+                          <div className="inline">
+                            {c.modules.map((id) => (
+                              <Link className="tag" key={id} to={`/capabilities/${id}`}>
+                                {modules.find((m) => m.id === id)?.name || '已删除能力'}
+                              </Link>
+                            ))}
+                            {!c.modules.length && <span className="muted">待分析匹配</span>}
                           </div>
-                        </details>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                        </td>
+                        <td>
+                          <div className="table-actions">
+                            {['unanalysed', 'stale'].includes(c.validation?.status || '') ? (
+                              <Button variant="small" onClick={() => select(c.id)}>
+                                分析影响
+                              </Button>
+                            ) : (
+                              <Link className="btn small" to={`/regression?change=${c.id}`}>
+                                发起回归
+                              </Link>
+                            )}
+                            <details className="row-more">
+                              <summary className="btn ghost small">更多</summary>
+                              <div>
+                                <Button variant="ghost small" onClick={() => setEditing(c)}>
+                                  编辑
+                                </Button>
+                                <DeleteButton entity="changes" id={c.id} name={c.title} />
+                              </div>
+                            </details>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <Empty
+                title={query || status ? '没有匹配的变更' : '还没有变更记录'}
+                description={query || status ? '调整筛选条件即可恢复已有变更。' : '粘贴真实 Diff，或说明本次修改的能力与业务行为。'}
+                action={
+                  query || status ? (
+                    <Button onClick={() => setParams({})}>清除筛选</Button>
+                  ) : (
+                    <Button onClick={() => setEditing('new')}>
+                      <FileDiff size={14} />
+                      登记第一条变更
+                    </Button>
+                  )
+                }
+              />
+            )}
+          </Panel>
+        </div>
+        <DetailSide
+          open={!!focus}
+          onClose={() => select(null)}
+          title={focus?.title || ''}
+          idle={
+            <>
+              <Panel title="变更概览">
+                <RailFacts
+                  items={[
+                    ['变更总数', changes.length],
+                    ['未分析 / 过期', changes.filter((c) => ['unanalysed', 'stale'].includes(c.validation?.status || 'unanalysed')).length],
+                    ['验证未通过', changes.filter((c) => c.validation?.status === 'failed').length],
+                    ['验证通过', changes.filter((c) => c.validation?.status === 'passed').length],
+                  ]}
+                />
+              </Panel>
+              <Panel title="选中一条看详情" className="grow">
+                <div className="stack">
+                  <p className="muted text-sm">点击变更行：右侧给出验证状态、影响分析摘要与分析 / 回归 / 编辑动作，不再跳整页。</p>
+                  <p className="muted text-sm">窄屏（≤1100）时详情改为侧滑抽屉。</p>
+                  <Button variant="small" onClick={() => setEditing('new')}>
+                    <FileDiff size={13} />
+                    登记变更
+                  </Button>
+                </div>
+              </Panel>
+            </>
+          }
+        >
+          {focus && <ChangeSide item={focus} onEdit={() => setEditing(focus)} />}
+        </DetailSide>
+      </div>
+      {editing && <ChangeEditor item={editing === 'new' ? undefined : editing} onClose={() => setEditing(null)} />}
+    </>
+  );
+}
+function ChangeSide({ item, onEdit }: { item: Change; onEdit: () => void }) {
+  const data = useData();
+  const { refresh } = useStore();
+  const action = useAction();
+  const [analysis, setAnalysis] = useState<Analysis | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [tick, setTick] = useState(0);
+  const inputsKey = JSON.stringify([item, data.modules, data.cases, data.scenarios, data.settings]);
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setLoadError('');
+    setAnalysis(null);
+    api<Analysis | null>(`/changes/${encodeURIComponent(item.id)}/analysis`, { signal: controller.signal })
+      .then((result) => {
+        if (!controller.signal.aborted) setAnalysis(result);
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted) setLoadError(errorMessage(e));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [item.id, inputsKey, tick]);
+  async function runAnalysis() {
+    await action.act(async () => {
+      try {
+        const result = await api<Analysis>('/analyze', { method: 'POST', body: { changeId: item.id } });
+        setAnalysis(result);
+        await refresh();
+      } catch (e) {
+        // 409：已有更新的结果落库，读回持久化状态，不自动重试提供方。
+        setTick((n) => n + 1);
+        throw e;
+      }
+    });
+  }
+  const needsAnalysis = ['unanalysed', 'stale'].includes(item.validation?.status || 'unanalysed');
+  return (
+    <>
+      <Panel title="常用动作">
+        <div className="stack">
+          {needsAnalysis ? (
+            <Button variant="primary" busy={action.busy} onClick={() => void runAnalysis()}>
+              <ScanLine size={14} />
+              立即分析
+            </Button>
+          ) : (
+            <Link className="btn primary" to={`/regression?change=${item.id}`}>
+              <Play size={14} />
+              发起回归验证
+            </Link>
+          )}
+          <Button onClick={onEdit}>
+            <Pencil size={14} />
+            编辑变更
+          </Button>
+          <div className="inline">
+            <Link className="btn ghost small" to={`/changes/${item.id}`}>
+              完整详情
+            </Link>
+            <DeleteButton entity="changes" id={item.id} name={item.title} />
           </div>
-        ) : (
-          <Empty
-            title={query || status ? '没有匹配的变更' : '还没有变更记录'}
-            description={query || status ? '调整筛选条件即可恢复已有变更。' : '粘贴真实 Diff，或说明本次修改的能力与业务行为。'}
-            action={
-              query || status ? (
-                <Button onClick={() => setParams({})}>清除筛选</Button>
+          <Alert>{action.error}</Alert>
+        </div>
+      </Panel>
+      <Panel title="验证状态">
+        <RailFacts
+          items={[
+            ['当前验证', <ValidationBadge change={item} />],
+            [
+              '最近执行',
+              item.validation?.lastRunId ? (
+                <Link to={`/runs?sel=${item.validation.lastRunId}`}>查看报告</Link>
               ) : (
-                <Button onClick={() => setEditing('new')}>
-                  <FileDiff size={14} />
-                  登记第一条变更
-                </Button>
-              )
-            }
-          />
+                <span className="muted">尚无</span>
+              ),
+            ],
+            ['关联能力', `${item.modules.length} 个`],
+            ['影响能力', analysis ? `${analysis.impactedModuleIds.length} 个` : '…'],
+          ]}
+        />
+      </Panel>
+      <Panel
+        title="影响分析摘要"
+        className="grow"
+        extra={
+          loadError ? (
+            <Button variant="small" onClick={() => setTick((n) => n + 1)}>
+              重试
+            </Button>
+          ) : undefined
+        }
+      >
+        {loading ? (
+          <p className="muted text-sm">正在读取影响分析…</p>
+        ) : loadError ? (
+          <Alert>分析加载失败：{loadError}</Alert>
+        ) : !analysis ? (
+          <p className="muted text-sm">尚未分析。点击「立即分析」根据 diff、关联能力与用例关联生成建议。</p>
+        ) : (
+          <div className="stack">
+            {analysis.stale && <Alert type="warning">分析已过期，请重新分析后再选入回归范围。</Alert>}
+            <p className="text-sm wrap">{analysis.summary}</p>
+            <div className="inline">
+              {analysis.impactedModuleIds.slice(0, 6).map((id) => (
+                <Link key={id} className="tag" to={`/systems?sel=${id}`}>
+                  {data.modules.find((m) => m.id === id)?.name || id}
+                </Link>
+              ))}
+              {!analysis.impactedModuleIds.length && <span className="muted text-sm">未匹配到能力</span>}
+            </div>
+            {analysis.recommendations.length > 0 && (
+              <div className="stack">
+                <span className="text-sm muted">推荐用例 · {analysis.recommendations.length}</span>
+                {analysis.recommendations.slice(0, 3).map((rec) => (
+                  <Link key={rec.caseId} className="text-sm" to={`/cases?sel=${rec.caseId}`}>
+                    {data.cases.find((c) => c.id === rec.caseId)?.title || rec.caseId} →
+                  </Link>
+                ))}
+              </div>
+            )}
+            <Link className="btn small" to={`/changes/${item.id}`}>
+              查看完整分析与文件匹配
+            </Link>
+          </div>
         )}
       </Panel>
-      {editing && <ChangeEditor item={editing === 'new' ? undefined : editing} onClose={() => setEditing(null)} />}
     </>
   );
 }

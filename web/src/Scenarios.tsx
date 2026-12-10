@@ -1,8 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowDown, ArrowLeft, ArrowUp, Copy, GitBranch, Play, Plus, Trash2, Zap } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowUp, Copy, GitBranch, Pencil, Play, Plus, Trash2, Zap } from 'lucide-react';
 import { api } from './api';
-import { automationLabel, capabilityOf, errorMessage, moveItem, parseArray, parseStringMap, pretty, relativeTime, validExtract } from './domain';
+import {
+  automationLabel,
+  capabilityOf,
+  errorMessage,
+  moveItem,
+  parseArray,
+  parseStringMap,
+  pretty,
+  relativeTime,
+  validExtract,
+} from './domain';
 import { QuickRun } from './QuickRun';
 import { useAction, useData, useStore } from './store';
 import {
@@ -11,6 +21,7 @@ import {
   Button,
   Code,
   DeleteButton,
+  DetailSide,
   EditableTitle,
   Empty,
   Field,
@@ -18,11 +29,13 @@ import {
   Modal,
   PageHeader,
   Panel,
+  RailFacts,
   SelectField,
   TextArea,
   TextField,
   options,
   useBackToList,
+  useSelection,
 } from './ui';
 import type { Extract, Module, Scenario, TestCase } from './types';
 interface StepDraft {
@@ -143,13 +156,7 @@ function ScenarioEditor({ item, onClose }: { item?: Scenario; onClose: () => voi
         )}
         <fieldset className="form-section" disabled={action.busy}>
           <div className="stack">
-            <SelectField
-              label="所属系统（可选）"
-              value={systemId}
-              onChange={setSystemId}
-              options={data.systems}
-              placeholder="跨系统场景"
-            />
+            <SelectField label="所属系统（可选）" value={systemId} onChange={setSystemId} options={data.systems} placeholder="跨系统场景" />
             <details className="details">
               <summary>
                 选填：描述与优先级
@@ -277,6 +284,23 @@ export function ScenariosPage() {
   const query = params.get('q') || '';
   const systemId = params.get('system') || '';
   const priority = params.get('priority') || '';
+  const [selectedId, select] = useSelection();
+  const focus = selectedId ? data.scenarios.find((s) => s.id === selectedId) : undefined;
+  const [lastRuns, setLastRuns] = useState<Record<string, LastRunItem> | null>(null);
+  const [lastRunError, setLastRunError] = useState('');
+  const [lastRunTick, setLastRunTick] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    setLastRunError('');
+    api<{ items: Record<string, LastRunItem> }>('/cases/last-run', { signal: controller.signal })
+      .then((next) => {
+        if (!controller.signal.aborted) setLastRuns(next.items);
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted) setLastRunError(errorMessage(e));
+      });
+    return () => controller.abort();
+  }, [lastRunTick, data.runCounts.total, data.runCounts.active]);
   function update(key: string, value: string) {
     const next = new URLSearchParams(params);
     if (value) next.set(key, value);
@@ -319,79 +343,143 @@ export function ScenariosPage() {
           placeholder="全部优先级"
         />
       </div>
-      {list.length ? (
-        <div className="grid">
-          {list.map((s) => (
-            <Panel
-              key={s.id}
-              title={
-                <Link className="cell-title" to={`/scenarios/${s.id}`}>
-                  {s.name}
-                </Link>
-              }
-              extra={<Badge value={s.priority} />}
-            >
-              <div className="stack">
-                <p className="muted text-sm">{s.description || '未填写场景描述'}</p>
-                <div className="inline">
-                  <GitBranch size={15} className="muted" />
-                  <span className="text-sm">{s.steps.length} 个有序步骤</span>
-                  <Badge>{data.systems.find((sys) => sys.id === s.systemId)?.name || '跨系统'}</Badge>
+      <div className="md-columns">
+        <div className="md-main">
+          {list.length ? (
+            <div className="grid">
+              {list.map((s) => (
+                <div
+                  key={s.id}
+                  className={`pick-card ${s.id === selectedId ? 'selected' : ''}`}
+                  onClick={(e) => {
+                    if ((e.target as HTMLElement).closest('a,button,input,summary,details,label')) return;
+                    select(s.id === selectedId ? null : s.id);
+                  }}
+                >
+                  <Panel
+                    title={
+                      <button
+                        type="button"
+                        className="cell-title"
+                        aria-pressed={s.id === selectedId}
+                        onClick={() => select(s.id === selectedId ? null : s.id)}
+                      >
+                        {s.name}
+                      </button>
+                    }
+                    extra={<Badge value={s.priority} />}
+                  >
+                    <div className="stack">
+                      <p className="muted text-sm">{s.description || '未填写场景描述'}</p>
+                      <div className="inline">
+                        <GitBranch size={15} className="muted" />
+                        <span className="text-sm">{s.steps.length} 个有序步骤</span>
+                        <Badge>{data.systems.find((sys) => sys.id === s.systemId)?.name || '跨系统'}</Badge>
+                      </div>
+                      <div className="inline">
+                        {s.steps.slice(0, 4).map((step, i) => {
+                          const c = data.cases.find((x) => x.id === step.caseId);
+                          return (
+                            <span className="tag" key={i} title={c?.title}>
+                              {i + 1}. {c?.title || '用例已删除'}
+                            </span>
+                          );
+                        })}
+                        {s.steps.length > 4 && <span className="muted text-sm">+{s.steps.length - 4}</span>}
+                      </div>
+                      <div className="actions">
+                        <DeleteButton entity="scenarios" id={s.id} name={s.name} />
+                        <Button
+                          variant="small"
+                          busy={cloning === s.id}
+                          onClick={() => cloneScenario(s)}
+                          title="复制为新场景（名称加「副本」）"
+                        >
+                          <Copy size={13} />
+                          复制
+                        </Button>
+                        <Button variant="small" onClick={() => setEditing(s)}>
+                          编辑场景
+                        </Button>
+                        <Button variant="small" onClick={() => setQuick(s)} title="跳过向导，一步发起">
+                          <Zap size={13} />
+                          快速执行
+                        </Button>
+                        <Link className="btn small" to={`/regression?scenario=${s.id}`}>
+                          <Play size={13} />
+                          执行
+                        </Link>
+                      </div>
+                    </div>
+                  </Panel>
                 </div>
-                <div className="inline">
-                  {s.steps.slice(0, 4).map((step, i) => {
-                    const c = data.cases.find((x) => x.id === step.caseId);
-                    return (
-                      <span className="tag" key={i} title={c?.title}>
-                        {i + 1}. {c?.title || '用例已删除'}
-                      </span>
-                    );
-                  })}
-                  {s.steps.length > 4 && <span className="muted text-sm">+{s.steps.length - 4}</span>}
-                </div>
-                <div className="actions">
-                  <DeleteButton entity="scenarios" id={s.id} name={s.name} />
-                  <Button variant="small" busy={cloning === s.id} onClick={() => cloneScenario(s)} title="复制为新场景（名称加「副本」）">
-                    <Copy size={13} />
-                    复制
-                  </Button>
-                  <Button variant="small" onClick={() => setEditing(s)}>
-                    编辑场景
-                  </Button>
-                  <Button variant="small" onClick={() => setQuick(s)} title="跳过向导，一步发起">
-                    <Zap size={13} />
-                    快速执行
-                  </Button>
-                  <Link className="btn small" to={`/regression?scenario=${s.id}`}>
-                    <Play size={13} />
-                    执行
-                  </Link>
-                </div>
-              </div>
+              ))}
+            </div>
+          ) : (
+            <Panel padded={false}>
+              <Empty
+                title={data.scenarios.length ? '没有匹配的场景' : '还没有回归场景'}
+                description={
+                  data.scenarios.length
+                    ? '当前筛选没有匹配结果，清除筛选可恢复查看已有场景。'
+                    : '先创建用例，再将它们组织成有序业务链路；Postman 导入也会生成场景。'
+                }
+                action={
+                  data.scenarios.length ? (
+                    <Button onClick={() => setParams({}, { replace: true })}>清除筛选</Button>
+                  ) : (
+                    <Link className="btn" to="/cases">
+                      前往用例库
+                    </Link>
+                  )
+                }
+              />
             </Panel>
-          ))}
+          )}
         </div>
-      ) : (
-        <Panel padded={false}>
-          <Empty
-            title={data.scenarios.length ? '没有匹配的场景' : '还没有回归场景'}
-            description={
-              data.scenarios.length
-                ? '当前筛选没有匹配结果，清除筛选可恢复查看已有场景。'
-                : '先创建用例，再将它们组织成有序业务链路；Postman 导入也会生成场景。'
-            }
-            action={
-              data.scenarios.length ? (
-                <Button onClick={() => setParams({}, { replace: true })}>清除筛选</Button>
-              ) : (
-                <Link className="btn" to="/cases">
-                  前往用例库
-                </Link>
-              )
-            }
-          />
-        </Panel>
-      )}
+        <DetailSide
+          open={!!focus}
+          onClose={() => select(null)}
+          title={focus?.name || ''}
+          idle={
+            <>
+              <Panel title="场景库概览">
+                <RailFacts
+                  items={[
+                    ['场景总数', data.scenarios.length],
+                    ['跨系统场景', data.scenarios.filter((s) => !s.systemId).length],
+                    ['P0 链路', data.scenarios.filter((s) => s.priority === 'P0').length],
+                    ['筛选命中', list.length],
+                  ]}
+                />
+              </Panel>
+              <Panel title="选中一条看详情" className="grow">
+                <div className="stack">
+                  <p className="muted text-sm">点击场景卡片：右侧给出能力组合链、步骤最近执行与执行 / 编辑动作，不再跳整页。</p>
+                  <p className="muted text-sm">窄屏（≤1100）时详情改为侧滑抽屉。</p>
+                  <Button variant="small" onClick={() => setEditing('new')} disabled={!data.cases.length}>
+                    <Plus size={13} />
+                    新建场景
+                  </Button>
+                </div>
+              </Panel>
+            </>
+          }
+        >
+          {focus && (
+            <ScenarioSide
+              item={focus}
+              lastRuns={lastRuns}
+              lastRunError={lastRunError}
+              onRetryLastRun={() => setLastRunTick((n) => n + 1)}
+              onEdit={() => setEditing(focus)}
+              onQuick={() => setQuick(focus)}
+              onClone={() => cloneScenario(focus)}
+              cloning={cloning === focus.id}
+            />
+          )}
+        </DetailSide>
+      </div>
       {editing && <ScenarioEditor item={editing === 'new' ? undefined : editing} onClose={() => setEditing(null)} />}
       {quick && (
         <QuickRun initial={{ name: `${quick.name} · 快速执行`, caseIds: [], scenarioIds: [quick.id] }} onClose={() => setQuick(null)} />
@@ -404,6 +492,154 @@ interface LastRunItem {
   runName: string;
   status: string;
   at: string;
+}
+function ScenarioSide({
+  item,
+  lastRuns,
+  lastRunError,
+  onRetryLastRun,
+  onEdit,
+  onQuick,
+  onClone,
+  cloning,
+}: {
+  item: Scenario;
+  lastRuns: Record<string, LastRunItem> | null;
+  lastRunError: string;
+  onRetryLastRun: () => void;
+  onEdit: () => void;
+  onQuick: () => void;
+  onClone: () => void;
+  cloning: boolean;
+}) {
+  const data = useData();
+  const stepCases = item.steps.map((step) => data.cases.find((c) => c.id === step.caseId));
+  const stepRuns = item.steps.map((step) => lastRuns?.[step.caseId]);
+  const latestRun = stepRuns.filter((r): r is LastRunItem => !!r).sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())[0];
+  const extractCount = item.steps.reduce((n, s) => n + (s.extract?.length || 0), 0);
+  return (
+    <>
+      <Panel title="常用动作">
+        <div className="stack">
+          <Button variant="primary" onClick={onQuick} title="跳过向导，一步发起">
+            <Zap size={14} />
+            立即执行
+          </Button>
+          <Button onClick={onEdit}>
+            <Pencil size={14} />
+            编辑与排序
+          </Button>
+          <div className="inline">
+            <Link className="btn ghost small" to={`/regression?scenario=${item.id}`}>
+              <Play size={13} />
+              执行向导
+            </Link>
+            <Link className="btn ghost small" to={`/scenarios/${item.id}`}>
+              完整详情
+            </Link>
+          </div>
+          <div className="inline">
+            <Button variant="ghost small" busy={cloning} onClick={onClone} title="复制为新场景（名称加「副本」）">
+              <Copy size={13} />
+              复制
+            </Button>
+            <DeleteButton entity="scenarios" id={item.id} name={item.name} />
+          </div>
+        </div>
+      </Panel>
+      <Panel title="场景概要">
+        <RailFacts
+          items={[
+            ['所属系统', data.systems.find((s) => s.id === item.systemId)?.name || '跨系统'],
+            ['优先级', <Badge value={item.priority} />],
+            ['有序步骤', `${item.steps.length} 步`],
+            ['提取变量', `${extractCount} 个`],
+            [
+              '最近验证',
+              latestRun ? (
+                <Link to={`/runs?sel=${latestRun.runId}`}>
+                  <Badge value={latestRun.status} /> {relativeTime(latestRun.at)}
+                </Link>
+              ) : (
+                <span className="muted">尚无执行记录</span>
+              ),
+            ],
+          ]}
+        />
+      </Panel>
+      <Panel
+        title={
+          <span className="inline">
+            <GitBranch size={15} />
+            能力组合链
+          </span>
+        }
+        className="grow"
+      >
+        <div className="compose-rail">
+          {item.steps.map((_step, i) => {
+            const c = stepCases[i];
+            const cap = c ? capabilityOf(data.modules, c) : undefined;
+            return (
+              <div className="compose-node" key={i}>
+                <span className="step-index">{i + 1}</span>
+                {cap ? (
+                  <Link className="compose-cap" to={`/systems?sel=${cap.id}`}>
+                    {cap.name}
+                  </Link>
+                ) : (
+                  <span className="compose-cap">{c ? '未关联能力' : '用例已删除'}</span>
+                )}
+                {c ? (
+                  <Link className="compose-branch" to={`/cases?sel=${c.id}`}>
+                    {c.title}
+                  </Link>
+                ) : (
+                  <span className="compose-branch">—</span>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </Panel>
+      <Panel
+        title="步骤最近执行"
+        extra={
+          lastRunError ? (
+            <Button variant="small" onClick={onRetryLastRun}>
+              重试
+            </Button>
+          ) : undefined
+        }
+      >
+        {lastRunError ? (
+          <Alert>最近执行加载失败：{lastRunError}</Alert>
+        ) : !lastRuns ? (
+          <p className="muted text-sm">正在读取各步骤最近一次真实执行结果…</p>
+        ) : (
+          <div className="coverage-list">
+            {item.steps.map((_step, i) => {
+              const run = stepRuns[i];
+              return (
+                <div className="coverage-item" key={i}>
+                  <span className="cell-clip" title={stepCases[i]?.title || '用例已删除'}>
+                    {i + 1}. {stepCases[i]?.title || '用例已删除'}
+                  </span>
+                  {run ? (
+                    <Link className="inline" to={`/runs?sel=${run.runId}`} title={run.runName}>
+                      <Badge value={run.status} />
+                    </Link>
+                  ) : (
+                    <span className="muted text-sm">未执行</span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </Panel>
+    </>
+  );
 }
 export function ScenarioDetail() {
   const { id } = useParams();
@@ -442,9 +678,7 @@ export function ScenarioDetail() {
     );
   const stepCases = item.steps.map((step) => data.cases.find((c) => c.id === step.caseId));
   const stepRuns = item.steps.map((step) => lastRuns?.[step.caseId]);
-  const latestRun = stepRuns
-    .filter((r): r is LastRunItem => !!r)
-    .sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())[0];
+  const latestRun = stepRuns.filter((r): r is LastRunItem => !!r).sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())[0];
   const extractCount = item.steps.reduce((n, s) => n + (s.extract?.length || 0), 0);
   const variableLinks = item.steps.flatMap((step, i) =>
     (step.extract || []).map((x) => ({
@@ -613,7 +847,17 @@ export function ScenarioDetail() {
               </div>
             </dl>
           </Panel>
-          <Panel title="步骤最近执行" className="grow" extra={lastRunError ? <Button variant="small" onClick={() => setTick((t) => t + 1)}>重试</Button> : undefined}>
+          <Panel
+            title="步骤最近执行"
+            className="grow"
+            extra={
+              lastRunError ? (
+                <Button variant="small" onClick={() => setTick((t) => t + 1)}>
+                  重试
+                </Button>
+              ) : undefined
+            }
+          >
             {lastRunError ? (
               <Alert>最近执行加载失败：{lastRunError}</Alert>
             ) : !lastRuns ? (

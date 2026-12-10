@@ -136,7 +136,7 @@ export function OverviewPage() {
               {pendingChanges.slice(0, 3).map((c) => (
                 <div className="attention-row" key={c.id}>
                   <div>
-                    <Link className="cell-title" to={`/changes/${c.id}`}>
+                    <Link className="cell-title" to={`/changes?sel=${c.id}`}>
                       {c.title}
                     </Link>
                     <p className="text-sm muted">
@@ -208,7 +208,7 @@ export function OverviewPage() {
                 {uncovered.length ? (
                   <div className="coverage-list">
                     {uncovered.slice(0, 5).map((m) => (
-                      <Link className="coverage-item" key={m.id} to={`/capabilities/${m.id}`}>
+                      <Link className="coverage-item" key={m.id} to={`/systems?sel=${m.id}`}>
                         {m.name}
                         <span className="text-sm muted">补充用例 →</span>
                       </Link>
@@ -228,7 +228,7 @@ export function OverviewPage() {
                 {p0Out.length ? (
                   <div className="coverage-list">
                     {p0Out.slice(0, 4).map((c) => (
-                      <Link className="coverage-item" key={c.id} to={`/cases/${c.id}`}>
+                      <Link className="coverage-item" key={c.id} to={`/cases?sel=${c.id}`}>
                         {c.title}
                       </Link>
                     ))}
@@ -277,7 +277,7 @@ export function OverviewPage() {
                     <Link
                       key={t.id}
                       className={`trend-bar ${t.status}`}
-                      to={`/runs/${t.id}`}
+                      to={`/runs?sel=${t.id}`}
                       style={{ height: `${Math.max(12, Math.round(t.rate * 100))}%` }}
                       title={`${t.name} · 执行项通过率 ${Math.round(t.rate * 100)}%`}
                       aria-label={`${t.name}，执行项通过率 ${Math.round(t.rate * 100)}%`}
