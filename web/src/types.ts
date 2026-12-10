@@ -96,6 +96,9 @@ export interface Change {
   diff: string;
   modules: string[];
   prUrl?: string;
+  repoPath?: string;
+  baseRef?: string;
+  headRef?: string;
   validation?: ChangeValidation;
 }
 export interface Analysis {

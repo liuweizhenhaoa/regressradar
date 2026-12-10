@@ -190,6 +190,18 @@ class ChangeInput(Entity):
     diff: str = ''
     modules: List[Identifier] = Field(default_factory=list)
     prUrl: Optional[str] = None
+    # 分支范围来源：保存后可在编辑页回读，分析仍以实际读取到的 diff 为准。
+    repoPath: str = Field(default='', max_length=1000)
+    baseRef: str = Field(default='', max_length=200)
+    headRef: str = Field(default='', max_length=200)
+
+
+class GitDiffInput(Input):
+    repoPath: str = Field(min_length=1, max_length=1000)
+    baseRef: str = Field(min_length=1, max_length=200)
+    # 留空表示对比起始点与当前工作区（不含未跟踪文件）。
+    headRef: str = Field(default='', max_length=200)
+    maxBytes: int = Field(default=1_000_000, ge=10_000, le=5_000_000, strict=True)
 
 
 class AISettingsInput(Input):

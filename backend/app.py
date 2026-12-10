@@ -21,13 +21,14 @@ from starlette.staticfiles import StaticFiles
 from backend.analysis import AnalysisError, analyze
 from backend.config import Config
 from backend.enterprise import EnterpriseAdapter
+from backend.gitdiff import GitDiffError, read_diff
 from backend.openapi import (OpenApiError, PENDING_TAG, VARIANT_LABELS, build_plan,
                              fetch_document, parse_document)
 from backend.postman import prepare_import
 from backend.report import is_scope_metadata
 from backend.case_import import CaseImportError, parse_cases
 from backend.schemas import (AnalyzeInput, CaseImportInput, CaseInput, CleanupInput, ENTITY_SCHEMAS,
-                             EnvironmentBulkUpdateInput, EnvironmentInput, OpenApiImportInput,
+                             EnvironmentBulkUpdateInput, EnvironmentInput, GitDiffInput, OpenApiImportInput,
                              PostmanImportInput, PruneInput, QuickRequestInput, RunInput, ScenarioInput,
                              SECRET_REFERENCE, SettingsInput, SystemInput, sensitive_browser_step)
 from backend.maintenance import apply_plan, build_plan as plan_cleanup
@@ -943,6 +944,15 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
         return {'systemId': system_id, 'count': len(saved), 'capabilityCount': len(capability_ids),
                 'scenarioIds': scenario_ids, 'environmentId': environment_id, 'sourceTag': plan['sourceTag'],
                 'warnings': warnings, 'cases': _public_list(store, saved)}
+
+    @application.post('/api/git/diff')
+    async def git_diff(payload: GitDiffInput):
+        # 只读 git 操作放到线程池，避免阻塞事件循环；错误统一转为 400 供前端展示。
+        try:
+            return await asyncio.to_thread(read_diff, payload.repoPath, payload.baseRef,
+                                           payload.headRef, payload.maxBytes)
+        except GitDiffError as error:
+            raise HTTPException(400, str(error)) from None
 
     @application.get('/api/changes/{identifier}/analysis')
     async def get_analysis(identifier: str, request: Request):

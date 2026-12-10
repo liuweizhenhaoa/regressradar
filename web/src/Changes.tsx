@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { errorMessage, formatDate } from './domain';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, FileDiff, Pencil, Play, Plus, ScanLine } from 'lucide-react';
+import { ArrowLeft, FileDiff, GitBranch, Pencil, Play, Plus, ScanLine } from 'lucide-react';
 import { useAction, useData, useStore } from './store';
 import {
   Alert,
@@ -35,6 +35,33 @@ export function ChangeEditor({ item, onClose, onSaved }: { item?: Change; onClos
   const [diff, setDiff] = useState(item?.diff || '');
   const [modules, setModules] = useState(item?.modules || []);
   const [prUrl, setPrUrl] = useState(item?.prUrl || '');
+  const [repoPath, setRepoPath] = useState(item?.repoPath || '');
+  const [baseRef, setBaseRef] = useState(item?.baseRef || '');
+  const [headRef, setHeadRef] = useState(item?.headRef || '');
+  const [diffBusy, setDiffBusy] = useState(false);
+  const [diffNote, setDiffNote] = useState('');
+  const loadDiff = async () => {
+    if (!repoPath.trim() || !baseRef.trim()) {
+      setDiffNote('请填写仓库路径和起始分支/提交。');
+      return;
+    }
+    setDiffBusy(true);
+    setDiffNote('');
+    try {
+      const result = await api<{ diff: string; fileCount: number; range: string }>('/git/diff', {
+        method: 'POST',
+        body: { repoPath, baseRef, headRef },
+      });
+      setDiff(result.diff);
+      setDiffNote(
+        result.diff ? `已读取 ${result.range} · ${result.fileCount} 个文件` : `范围 ${result.range} 内没有变更`,
+      );
+    } catch (error) {
+      setDiffNote(`读取失败：${errorMessage(error)}`);
+    } finally {
+      setDiffBusy(false);
+    }
+  };
   return (
     <Modal
       title={item ? '编辑变更' : '登记代码变更'}
@@ -51,7 +78,7 @@ export function ChangeEditor({ item, onClose, onSaved }: { item?: Change; onClos
             if (!title.trim()) throw new Error('请点击顶部标题，填写变更标题。');
             if (!diff.trim() && !description.trim() && !modules.length) throw new Error('请提供 diff、变更说明或关联能力，作为分析依据。');
             if (prUrl && !/^https?:\/\//i.test(prUrl)) throw new Error('PR 链接必须为 http(s) URL。');
-            const result = await save('changes', { title, description, diff, modules, prUrl: prUrl || undefined }, item?.id);
+            const result = await save('changes', { title, description, diff, modules, repoPath, baseRef, headRef, prUrl: prUrl || undefined }, item?.id);
             onSaved?.(result);
             onClose();
           });
@@ -78,6 +105,42 @@ export function ChangeEditor({ item, onClose, onSaved }: { item?: Change; onClos
               value={modules}
               onChange={setModules}
             />
+            <details className="details" open={!!(repoPath || baseRef)}>
+              <summary>
+                从 Git 分支读取 Diff
+                {diffNote && <span className="details-count">{diff.trim() ? '已填充' : '待读取'}</span>}
+              </summary>
+              <div className="details-content stack">
+                <TextField
+                  label="代码仓库路径"
+                  value={repoPath}
+                  onChange={setRepoPath}
+                  placeholder="/Users/me/code/service"
+                  hint="服务端本机路径；也可填仓库内子目录，会自动解析到仓库根目录。"
+                />
+                <div className="inline">
+                  <TextField
+                    label="起始分支 / 提交"
+                    value={baseRef}
+                    onChange={setBaseRef}
+                    placeholder="main"
+                  />
+                  <TextField
+                    label="结束分支 / 提交"
+                    value={headRef}
+                    onChange={setHeadRef}
+                    placeholder="feature/order-filter（留空则对比工作区）"
+                  />
+                </div>
+                <div className="inline">
+                  <Button onClick={() => void loadDiff()} busy={diffBusy}>
+                    <GitBranch size={14} />
+                    读取 Diff
+                  </Button>
+                  {diffNote && <span className="text-sm muted wrap">{diffNote}</span>}
+                </div>
+              </div>
+            </details>
             <details className="details" open={!!item?.prUrl}>
               <summary>
                 选填：PR / MR 链接
