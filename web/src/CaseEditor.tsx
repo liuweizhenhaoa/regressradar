@@ -16,7 +16,7 @@ import {
   variableSuggestions,
 } from './domain';
 import { useAction, useData, useStore } from './store';
-import { Alert, Button, Field, FormFooter, Modal, SelectField, TextArea, TextField, options, useUnsavedChanges } from './ui';
+import { Alert, Button, EditableTitle, Field, FormFooter, Modal, SelectField, TextArea, TextField, options, useUnsavedChanges } from './ui';
 import type { Assertion, BrowserStep, Extract, TestCase } from './types';
 const defaults: Omit<TestCase, 'id'> = {
   title: '',
@@ -382,6 +382,7 @@ export function CaseEditor({
   return (
     <Modal
       title={item ? '编辑分支用例' : '新建分支用例'}
+      heading={<EditableTitle value={form.title} onChange={(v) => patch('title', v)} label="用例标题" fallback="未命名用例" maxLength={500} disabled={action.busy} />}
       onClose={!item && draft ? () => setCancelOpen(true) : onClose}
       busy={action.busy}
       dirty={dirty}
@@ -408,43 +409,44 @@ export function CaseEditor({
           <div className="stack">
             {!item && (
               <div className="stack">
-                <p className="muted text-sm">
-                  基础草稿仅保存标题、归属、类型和优先级到此浏览器，请勿在这些字段填写敏感信息。执行配置未保存：请求、密钥、步骤说明和浏览器输入均不会进入草稿；不会自动恢复。
-                </p>
-                <div className="inline">
-                  <Button
-                    onClick={() => {
-                      if (!draft || window.confirm('替换此浏览器已有的基础草稿？执行配置不会保存。')) persistDraft();
-                    }}
-                  >
-                    保存基础草稿
-                  </Button>
-                  {draft && (
-                    <>
-                      <Button onClick={restoreDraft}>恢复基础草稿</Button>
+                <details className="details">
+                  <summary>
+                    基础草稿（仅存此浏览器）
+                    {draft && <span className="details-count">有可恢复草稿</span>}
+                  </summary>
+                  <div className="details-content stack">
+                    <p className="muted text-sm">
+                      基础草稿仅保存标题、归属、类型和优先级到此浏览器，请勿在这些字段填写敏感信息。执行配置未保存：请求、密钥、步骤说明和浏览器输入均不会进入草稿；不会自动恢复。
+                    </p>
+                    <div className="inline">
                       <Button
                         onClick={() => {
-                          if (window.confirm('清除此浏览器保存的基础草稿？')) clearDraft();
+                          if (!draft || window.confirm('替换此浏览器已有的基础草稿？执行配置不会保存。')) persistDraft();
                         }}
                       >
-                        清除基础草稿
+                        保存基础草稿
                       </Button>
-                    </>
-                  )}
-                </div>
+                      {draft && (
+                        <>
+                          <Button onClick={restoreDraft}>恢复基础草稿</Button>
+                          <Button
+                            onClick={() => {
+                              if (window.confirm('清除此浏览器保存的基础草稿？')) clearDraft();
+                            }}
+                          >
+                            清除基础草稿
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </details>
                 {draftMessage && <Alert type="info">{draftMessage}</Alert>}
               </div>
             )}
             <fieldset className="form-section">
               <legend>基础信息</legend>
               <div className="stack">
-                <TextField
-                  label="用例标题 *"
-                  value={form.title}
-                  onChange={(v) => patch('title', v)}
-                  required
-                  placeholder="描述需要验证的业务行为"
-                />
                 <div className="form-grid">
                   <SelectField
                     label="所属系统 *"
@@ -500,11 +502,29 @@ export function CaseEditor({
                     hint="P0=核心必测；P1=重要；P2=一般。"
                   />
                 </div>
-                <TextField label="标签" value={tags} onChange={setTags} hint="使用逗号分隔，例如 smoke, payment" />
-                <div className="form-grid">
-                  <TextArea label="测试步骤说明" value={form.steps} onChange={(v) => patch('steps', v)} />
-                  <TextArea label="预期结果说明" value={form.expected} onChange={(v) => patch('expected', v)} />
-                </div>
+                {form.automation === 'manual' && (
+                  <div className="form-grid">
+                    <TextArea label="测试步骤说明" value={form.steps} onChange={(v) => patch('steps', v)} />
+                    <TextArea label="预期结果说明" value={form.expected} onChange={(v) => patch('expected', v)} />
+                  </div>
+                )}
+                <details className="details">
+                  <summary>
+                    选填：标签{form.automation !== 'manual' && '与步骤说明'}
+                    {(parsedTags.length > 0 || ((form.steps || form.expected) && form.automation !== 'manual')) && (
+                      <span className="details-count">已填写</span>
+                    )}
+                  </summary>
+                  <div className="details-content stack">
+                    <TextField label="标签" value={tags} onChange={setTags} hint="使用逗号分隔，例如 smoke, payment" />
+                    {form.automation !== 'manual' && (
+                      <div className="form-grid">
+                        <TextArea label="测试步骤说明" value={form.steps} onChange={(v) => patch('steps', v)} />
+                        <TextArea label="预期结果说明" value={form.expected} onChange={(v) => patch('expected', v)} />
+                      </div>
+                    )}
+                  </div>
+                </details>
               </div>
             </fieldset>
             <div className="divider" />
@@ -533,26 +553,14 @@ export function CaseEditor({
                 )}
                 {form.automation === 'http' && (
                   <>
-                    <div className="form-grid">
-                      <SelectField
-                        label="HTTP 方法"
-                        value={form.request.method}
-                        onChange={(v) => requestPatch('method', v)}
-                        options={options(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'])}
-                        required
-                        hint="GET 查询、POST 新建、PUT/PATCH 修改、DELETE 删除。"
-                      />
-                      <Field label="超时（秒）">
-                        <input
-                          type="number"
-                          min="0.1"
-                          step="0.1"
-                          value={form.request.timeout}
-                          onChange={(e) => requestPatch('timeout', Number(e.target.value))}
-                          required
-                        />
-                      </Field>
-                    </div>
+                    <SelectField
+                      label="HTTP 方法"
+                      value={form.request.method}
+                      onChange={(v) => requestPatch('method', v)}
+                      options={options(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'])}
+                      required
+                      hint="GET 查询、POST 新建、PUT/PATCH 修改、DELETE 删除。"
+                    />
                     <TextField
                       label="请求 URL *"
                       value={form.request.url}
@@ -560,15 +568,6 @@ export function CaseEditor({
                       required
                       placeholder="/api/orders 或 {{baseUrl}}/orders"
                       hint="支持绝对地址、环境基础地址的相对路径，以及变量引用；输入 {{ 弹出补全候选。"
-                      suggest={suggestions}
-                    />
-                    <TextArea
-                      label="请求头 · JSON"
-                      value={headers}
-                      onChange={setHeaders}
-                      mono
-                      rows={3}
-                      hint={'例如 {"Authorization":"Bearer {{token}}"}'}
                       suggest={suggestions}
                     />
                     <TextArea
@@ -581,6 +580,35 @@ export function CaseEditor({
                       }
                       suggest={suggestions}
                     />
+                    <details className="details">
+                      <summary>
+                        高级：请求头与超时
+                        {isRecord(jsonEditorValue(headers)) && Object.keys(jsonEditorValue(headers) as Record<string, unknown>).length > 0 && (
+                          <span className="details-count">已配置请求头</span>
+                        )}
+                      </summary>
+                      <div className="details-content stack">
+                        <TextArea
+                          label="请求头 · JSON"
+                          value={headers}
+                          onChange={setHeaders}
+                          mono
+                          rows={3}
+                          hint={'例如 {"Authorization":"Bearer {{token}}"}'}
+                          suggest={suggestions}
+                        />
+                        <Field label="超时（秒）" hint="默认 30 秒；仅影响本用例的 HTTP 请求。">
+                          <input
+                            type="number"
+                            min="0.1"
+                            step="0.1"
+                            value={form.request.timeout}
+                            onChange={(e) => requestPatch('timeout', Number(e.target.value))}
+                            required
+                          />
+                        </Field>
+                      </div>
+                    </details>
                   </>
                 )}
                 {form.automation === 'postman' && (
@@ -634,18 +662,28 @@ export function CaseEditor({
                         />
                       </div>
                     </details>
-                    <ExtractRows value={extract} onChange={setExtract} />
                     <details className="details">
-                      <summary>高级：提取 JSON</summary>
-                      <div className="details-content">
-                        <TextArea
-                          label="响应变量提取 · JSON 数组"
-                          value={extract}
-                          onChange={setExtract}
-                          mono
-                          rows={3}
-                          hint={'与上方结构化编辑同步。例如 [{"name":"orderId","path":"data.id"}]。提取结果可供场景后续步骤引用。'}
-                        />
+                      <summary>
+                        变量提取（可选）
+                        {(parseRows<Extract>(extract) || []).length > 0 && (
+                          <span className="details-count">{(parseRows<Extract>(extract) || []).length} 条</span>
+                        )}
+                      </summary>
+                      <div className="details-content stack">
+                        <ExtractRows value={extract} onChange={setExtract} />
+                        <details className="details">
+                          <summary>高级：提取 JSON</summary>
+                          <div className="details-content">
+                            <TextArea
+                              label="响应变量提取 · JSON 数组"
+                              value={extract}
+                              onChange={setExtract}
+                              mono
+                              rows={3}
+                              hint={'与上方结构化编辑同步。例如 [{"name":"orderId","path":"data.id"}]。提取结果可供场景后续步骤引用。'}
+                            />
+                          </div>
+                        </details>
                       </div>
                     </details>
                   </div>

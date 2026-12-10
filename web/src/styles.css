@@ -2807,3 +2807,37 @@ a.compose-cap:hover {
     min-height: 180px;
   }
 }
+.grid .panel>.panel-body {
+  display: flex;
+  flex-direction: column;
+}
+.grid .panel>.panel-body>.stack {
+  flex: 1 1 auto;
+}
+.grid .panel>.panel-body>.stack>.actions:last-child {
+  margin-top: auto;
+}
+.step-list {
+  display: flex;
+  flex-direction: column;
+}
+.step-list-row {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--ln1);
+}
+.step-list-row:last-child {
+  border-bottom: 0;
+}
+.step-list-row>.step-index {
+  margin-top: 2px;
+}
+.step-list-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}

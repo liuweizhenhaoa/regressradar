@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowDown, ArrowLeft, ArrowUp, Copy, GitBranch, Play, Plus, Trash2, Zap } from 'lucide-react';
-import { automationLabel, capabilityOf, moveItem, parseArray, parseStringMap, pretty, validExtract } from './domain';
+import { api } from './api';
+import { automationLabel, capabilityOf, errorMessage, moveItem, parseArray, parseStringMap, pretty, relativeTime, validExtract } from './domain';
 import { QuickRun } from './QuickRun';
 import { useAction, useData, useStore } from './store';
 import {
@@ -10,6 +11,7 @@ import {
   Button,
   Code,
   DeleteButton,
+  EditableTitle,
   Empty,
   Field,
   FormFooter,
@@ -109,7 +111,12 @@ function ScenarioEditor({ item, onClose }: { item?: Scenario; onClose: () => voi
   const patchStep = (index: number, field: 'caseId' | 'variables' | 'extract', value: string) =>
     setSteps((list) => list.map((s, i) => (i === index ? { ...s, [field]: value } : s)));
   return (
-    <Modal title={item ? '编辑回归场景' : '新建回归场景'} onClose={onClose} busy={action.busy}>
+    <Modal
+      title={item ? '编辑回归场景' : '新建回归场景'}
+      heading={<EditableTitle value={name} onChange={setName} label="场景名称" fallback="未命名场景" disabled={action.busy} />}
+      onClose={onClose}
+      busy={action.busy}
+    >
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -136,24 +143,30 @@ function ScenarioEditor({ item, onClose }: { item?: Scenario; onClose: () => voi
         )}
         <fieldset className="form-section" disabled={action.busy}>
           <div className="stack">
-            <TextField label="场景名称 *" value={name} onChange={setName} required placeholder="例如：下单 → 支付 → 退款" />
-            <TextArea label="场景描述" value={description} onChange={setDescription} rows={2} />
-            <div className="form-grid">
-              <SelectField
-                label="所属系统（可选）"
-                value={systemId}
-                onChange={setSystemId}
-                options={data.systems}
-                placeholder="跨系统场景"
-              />
-              <SelectField
-                label="场景优先级 *"
-                value={priority}
-                onChange={(v) => setPriority(v as Scenario['priority'])}
-                options={options(['P0', 'P1', 'P2'])}
-                required
-              />
-            </div>
+            <SelectField
+              label="所属系统（可选）"
+              value={systemId}
+              onChange={setSystemId}
+              options={data.systems}
+              placeholder="跨系统场景"
+            />
+            <details className="details">
+              <summary>
+                选填：描述与优先级
+                {(description || priority !== 'P1') && <span className="details-count">已调整</span>}
+              </summary>
+              <div className="details-content stack">
+                <TextArea label="场景描述" value={description} onChange={setDescription} rows={2} />
+                <SelectField
+                  label="场景优先级 *"
+                  value={priority}
+                  onChange={(v) => setPriority(v as Scenario['priority'])}
+                  options={options(['P0', 'P1', 'P2'])}
+                  required
+                  hint="默认 P1；P0 用于核心必测链路。"
+                />
+              </div>
+            </details>
             <Alert type="info">
               场景 = 能力的有序组合：每一步先选能力，再选它的一个分支用例。前一步的响应可提取变量传给后续步骤，用上移 / 下移调整顺序。
             </Alert>
@@ -196,24 +209,32 @@ function ScenarioEditor({ item, onClose }: { item?: Scenario; onClose: () => voi
                     modules={data.modules}
                     onChange={(v) => patchStep(i, 'caseId', v)}
                   />
-                  <div className="form-grid">
-                    <TextArea
-                      label={`步骤 ${i + 1} 输入变量 · JSON`}
-                      value={s.variables}
-                      onChange={(v) => patchStep(i, 'variables', v)}
-                      mono
-                      rows={3}
-                      hint={'字符串对象，如 {"userId":"{{createdUserId}}"}'}
-                    />
-                    <TextArea
-                      label={`步骤 ${i + 1} 响应提取 · JSON`}
-                      value={s.extract}
-                      onChange={(v) => patchStep(i, 'extract', v)}
-                      mono
-                      rows={3}
-                      hint={'如 [{"name":"orderId","path":"data.id"}]'}
-                    />
-                  </div>
+                  <details className="details">
+                    <summary>
+                      高级：变量传递（可选）
+                      {(s.variables.trim() !== '{}' || s.extract.trim() !== '[]') && <span className="details-count">已配置</span>}
+                    </summary>
+                    <div className="details-content">
+                      <div className="form-grid">
+                        <TextArea
+                          label={`步骤 ${i + 1} 输入变量 · JSON`}
+                          value={s.variables}
+                          onChange={(v) => patchStep(i, 'variables', v)}
+                          mono
+                          rows={3}
+                          hint={'字符串对象，如 {"userId":"{{createdUserId}}"}'}
+                        />
+                        <TextArea
+                          label={`步骤 ${i + 1} 响应提取 · JSON`}
+                          value={s.extract}
+                          onChange={(v) => patchStep(i, 'extract', v)}
+                          mono
+                          rows={3}
+                          hint={'如 [{"name":"orderId","path":"data.id"}]'}
+                        />
+                      </div>
+                    </div>
+                  </details>
                 </div>
               </div>
             ))}
@@ -378,6 +399,12 @@ export function ScenariosPage() {
     </>
   );
 }
+interface LastRunItem {
+  runId: string;
+  runName: string;
+  status: string;
+  at: string;
+}
 export function ScenarioDetail() {
   const { id } = useParams();
   const data = useData();
@@ -386,6 +413,22 @@ export function ScenarioDetail() {
   const item = data.scenarios.find((s) => s.id === id);
   const [edit, setEdit] = useState(false);
   const [quick, setQuick] = useState(false);
+  const [lastRuns, setLastRuns] = useState<Record<string, LastRunItem> | null>(null);
+  const [lastRunError, setLastRunError] = useState('');
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    setLastRuns(null);
+    setLastRunError('');
+    api<{ items: Record<string, LastRunItem> }>('/cases/last-run', { signal: controller.signal })
+      .then((next) => {
+        if (!controller.signal.aborted) setLastRuns(next.items);
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted) setLastRunError(errorMessage(e));
+      });
+    return () => controller.abort();
+  }, [tick]);
   if (!item)
     return (
       <Empty
@@ -397,6 +440,21 @@ export function ScenarioDetail() {
         }
       />
     );
+  const stepCases = item.steps.map((step) => data.cases.find((c) => c.id === step.caseId));
+  const stepRuns = item.steps.map((step) => lastRuns?.[step.caseId]);
+  const latestRun = stepRuns
+    .filter((r): r is LastRunItem => !!r)
+    .sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())[0];
+  const extractCount = item.steps.reduce((n, s) => n + (s.extract?.length || 0), 0);
+  const variableLinks = item.steps.flatMap((step, i) =>
+    (step.extract || []).map((x) => ({
+      name: x.name,
+      from: i + 1,
+      usedBy: item.steps
+        .map((later, j) => (j > i && Object.values(later.variables || {}).some((v) => v.includes(`{{${x.name}}}`)) ? j + 1 : 0))
+        .filter(Boolean),
+    })),
+  );
   return (
     <>
       <div className="toolbar">
@@ -427,90 +485,179 @@ export function ScenarioDetail() {
           </>
         }
       />
-      <div className="stack">
-        <div className="inline">
-          <Badge value={item.priority} />
-          <Badge>{item.steps.length} 个步骤</Badge>
-        </div>
-        <Panel
-          title={
-            <span className="inline">
-              <GitBranch size={15} />
-              能力组合链
-            </span>
-          }
-          extra={<span className="text-sm muted">每一步 = 一个能力的一个分支情形</span>}
-        >
-          <div className="compose-rail">
-            {item.steps.map((step, i) => {
-              const c = data.cases.find((x) => x.id === step.caseId);
-              const cap = c ? capabilityOf(data.modules, c) : undefined;
-              return (
-                <div className="compose-node" key={i}>
-                  <span className="step-index">{i + 1}</span>
-                  {cap ? (
-                    <Link className="compose-cap" to={`/capabilities/${cap.id}`}>
-                      {cap.name}
-                    </Link>
-                  ) : (
-                    <span className="compose-cap">{c ? '未关联能力' : '用例已删除'}</span>
-                  )}
-                  <span className="compose-branch">{c?.title || '—'}</span>
-                </div>
-              );
-            })}
-          </div>
-        </Panel>
-        {item.steps.map((step, i) => {
-          const c = data.cases.find((c) => c.id === step.caseId);
-          const cap = c ? capabilityOf(data.modules, c) : undefined;
-          const hasVariables = Object.keys(step.variables || {}).length > 0;
-          const hasExtract = !!step.extract?.length;
-          return (
-            <Panel
-              padded={false}
-              key={i}
-              title={
-                <span className="inline">
-                  <span className="step-index">{i + 1}</span>
-                  {c ? <Link to={`/cases/${c.id}`}>{c.title}</Link> : '引用用例已删除'}
-                </span>
-              }
-              extra={
-                <span className="inline">
-                  {cap && (
-                    <Link className="tag" to={`/capabilities/${cap.id}`}>
-                      {cap.name}
-                    </Link>
-                  )}
-                  {c && <Badge>{automationLabel(c.automation)}</Badge>}
-                </span>
-              }
-            >
-              {(hasVariables || hasExtract) && (
-                <div className="panel-body">
-                  <details className="details">
-                    <summary>高级配置</summary>
-                    <div className="details-content stack">
-                      {hasVariables && (
-                        <div className="stack">
-                          <span className="text-sm muted">输入变量定义</span>
-                          <Code value={step.variables} />
-                        </div>
-                      )}
-                      {hasExtract && (
-                        <div className="stack">
-                          <span className="text-sm muted">响应变量提取</span>
-                          <Code value={step.extract} />
-                        </div>
+      <div className="detail-columns">
+        <div className="stack">
+          <Panel
+            title={
+              <span className="inline">
+                <GitBranch size={15} />
+                能力组合链
+              </span>
+            }
+            extra={<span className="text-sm muted">每一步 = 一个能力的一个分支情形</span>}
+          >
+            <div className="compose-rail">
+              {item.steps.map((_step, i) => {
+                const c = stepCases[i];
+                const cap = c ? capabilityOf(data.modules, c) : undefined;
+                return (
+                  <div className="compose-node" key={i}>
+                    <span className="step-index">{i + 1}</span>
+                    {cap ? (
+                      <Link className="compose-cap" to={`/capabilities/${cap.id}`}>
+                        {cap.name}
+                      </Link>
+                    ) : (
+                      <span className="compose-cap">{c ? '未关联能力' : '用例已删除'}</span>
+                    )}
+                    <span className="compose-branch">{c?.title || '—'}</span>
+                  </div>
+                );
+              })}
+            </div>
+          </Panel>
+          <Panel
+            title="步骤明细"
+            extra={
+              <span className="text-sm muted">
+                {item.steps.length} 步 · {extractCount} 个提取变量
+              </span>
+            }
+            padded={false}
+          >
+            <div className="step-list">
+              {item.steps.map((step, i) => {
+                const c = stepCases[i];
+                const cap = c ? capabilityOf(data.modules, c) : undefined;
+                const hasVariables = Object.keys(step.variables || {}).length > 0;
+                const hasExtract = !!step.extract?.length;
+                return (
+                  <div className="step-list-row" key={i}>
+                    <span className="step-index">{String(i + 1).padStart(2, '0')}</span>
+                    <div className="step-list-main">
+                      <div className="inline">
+                        {c ? (
+                          <Link className="cell-title" to={`/cases/${c.id}`}>
+                            {c.title}
+                          </Link>
+                        ) : (
+                          <span className="muted">引用用例已删除</span>
+                        )}
+                        {cap && (
+                          <Link className="tag" to={`/capabilities/${cap.id}`}>
+                            {cap.name}
+                          </Link>
+                        )}
+                        {c && <Badge>{automationLabel(c.automation)}</Badge>}
+                        {stepRuns[i] && <Badge value={stepRuns[i]!.status} />}
+                      </div>
+                      {(hasVariables || hasExtract) && (
+                        <details className="details">
+                          <summary>
+                            变量传递
+                            <span className="details-count">
+                              {Object.keys(step.variables || {}).length} 输入 / {step.extract?.length || 0} 提取
+                            </span>
+                          </summary>
+                          <div className="details-content stack">
+                            {hasVariables && (
+                              <div className="stack">
+                                <span className="text-sm muted">输入变量定义</span>
+                                <Code value={step.variables} />
+                              </div>
+                            )}
+                            {hasExtract && (
+                              <div className="stack">
+                                <span className="text-sm muted">响应变量提取</span>
+                                <Code value={step.extract} />
+                              </div>
+                            )}
+                          </div>
+                        </details>
                       )}
                     </div>
-                  </details>
-                </div>
-              )}
-            </Panel>
-          );
-        })}
+                  </div>
+                );
+              })}
+            </div>
+          </Panel>
+        </div>
+        <div className="rail">
+          <Panel title="场景概要">
+            <dl className="rail-facts">
+              <div>
+                <dt>所属系统</dt>
+                <dd>{data.systems.find((s) => s.id === item.systemId)?.name || '跨系统'}</dd>
+              </div>
+              <div>
+                <dt>优先级</dt>
+                <dd>
+                  <Badge value={item.priority} />
+                </dd>
+              </div>
+              <div>
+                <dt>有序步骤</dt>
+                <dd>{item.steps.length} 步</dd>
+              </div>
+              <div>
+                <dt>最近验证</dt>
+                <dd>
+                  {latestRun ? (
+                    <Link to={`/runs/${latestRun.runId}`}>
+                      <Badge value={latestRun.status} /> {relativeTime(latestRun.at)}
+                    </Link>
+                  ) : (
+                    <span className="muted">尚无执行记录</span>
+                  )}
+                </dd>
+              </div>
+            </dl>
+          </Panel>
+          <Panel title="步骤最近执行" className="grow" extra={lastRunError ? <Button variant="small" onClick={() => setTick((t) => t + 1)}>重试</Button> : undefined}>
+            {lastRunError ? (
+              <Alert>最近执行加载失败：{lastRunError}</Alert>
+            ) : !lastRuns ? (
+              <p className="muted text-sm">正在读取各步骤最近一次真实执行结果…</p>
+            ) : (
+              <div className="coverage-list">
+                {item.steps.map((_step, i) => {
+                  const run = stepRuns[i];
+                  return (
+                    <div className="coverage-item" key={i}>
+                      <span className="cell-clip" title={stepCases[i]?.title || '用例已删除'}>
+                        {i + 1}. {stepCases[i]?.title || '用例已删除'}
+                      </span>
+                      {run ? (
+                        <Link className="inline" to={`/runs/${run.runId}`} title={run.runName}>
+                          <Badge value={run.status} />
+                          <span className="text-sm muted">{relativeTime(run.at)}</span>
+                        </Link>
+                      ) : (
+                        <span className="muted text-sm">未执行</span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </Panel>
+          <Panel title="变量传递链">
+            {variableLinks.length ? (
+              <div className="coverage-list">
+                {variableLinks.map((link, i) => (
+                  <div className="coverage-item" key={i}>
+                    <code>{`{{${link.name}}}`}</code>
+                    <span className="text-sm muted">
+                      步骤 {link.from} 提取{link.usedBy.length ? ` → 步骤 ${link.usedBy.join('、')} 使用` : ' · 暂无后续步骤使用'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="muted text-sm">还没有配置响应提取；在「编辑与排序」里为步骤添加提取变量，即可把上游响应传给下游步骤。</p>
+            )}
+          </Panel>
+        </div>
       </div>
       {edit && <ScenarioEditor item={item} onClose={() => setEdit(false)} />}
       {quick && (
