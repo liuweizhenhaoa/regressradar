@@ -25,6 +25,7 @@ import {
   Badge,
   Button,
   Code,
+  CopyButton,
   Empty,
   Loading,
   Modal,
@@ -379,7 +380,7 @@ function ResultTabs({ result }: { result: Result }) {
   const id = useId();
   const assertions = [...(result.assertions || [])].sort((a, b) => Number(a.passed) - Number(b.passed));
   const tabs: { id: 'assert' | 'response' | 'logs'; label: string }[] = [{ id: 'assert', label: `断言 · ${assertions.length}` }];
-  if (result.response) tabs.push({ id: 'response', label: `响应 · HTTP ${result.response.status}` });
+  if (result.response) tabs.push({ id: 'response', label: `请求 / 响应 · HTTP ${result.response.status}` });
   if (result.logs?.length) tabs.push({ id: 'logs', label: `日志 · ${result.logs.length}` });
   const activeTab = tabs.some((t) => t.id === tab) ? tab : 'assert';
   return (
@@ -444,7 +445,63 @@ function ResultTabs({ result }: { result: Result }) {
               )}
             </>
           )}
-          {t.id === 'response' && result.response && <Code value={result.response.body} />}
+          {t.id === 'response' && result.response && (
+            <div className="compare-grid">
+              <div className="compare-col">
+                <div className="copy-row">
+                  <span className="compare-label">
+                    发出的请求
+                    {result.request?.method && <Badge>{result.request.method}</Badge>}
+                  </span>
+                </div>
+                {result.request ? (
+                  <>
+                    <p className="text-sm mono wrap">{result.request.url}</p>
+                    {Object.keys(result.request.headers || {}).length > 0 && (
+                      <details className="details">
+                        <summary className="text-sm">请求头 · {Object.keys(result.request.headers).length} 项（密钥已脱敏）</summary>
+                        <div className="details-content">
+                          <Code value={result.request.headers} />
+                        </div>
+                      </details>
+                    )}
+                    {result.request.body ? (
+                      <>
+                        <span className="compare-label">请求体</span>
+                        <Code value={result.request.body} />
+                      </>
+                    ) : (
+                      <p className="muted text-sm">无请求体。</p>
+                    )}
+                  </>
+                ) : (
+                  <p className="muted text-sm">该结果未记录请求快照（历史任务或旧执行器）。可在用例详情查看请求定义并复制 curl。</p>
+                )}
+              </div>
+              <div className="compare-col">
+                <div className="copy-row">
+                  <span className="compare-label">
+                    收到的响应
+                    <Badge>HTTP {result.response.status}</Badge>
+                  </span>
+                  <CopyButton
+                    small
+                    label="复制响应"
+                    text={typeof result.response.body === 'string' ? result.response.body : JSON.stringify(result.response.body, null, 2)}
+                  />
+                </div>
+                {result.response.headers && Object.keys(result.response.headers).length > 0 && (
+                  <details className="details">
+                    <summary className="text-sm">响应头 · {Object.keys(result.response.headers).length} 项</summary>
+                    <div className="details-content">
+                      <Code value={result.response.headers} />
+                    </div>
+                  </details>
+                )}
+                <Code value={result.response.body} />
+              </div>
+            </div>
+          )}
           {t.id === 'logs' && <Code value={result.logs.join('\n')} />}
         </div>
       ))}
@@ -963,29 +1020,52 @@ export function RunDetail() {
         </Panel>
         <div className="detail-columns">
           <details className="details" open={run.status === 'error'}>
-            <summary>运行日志 · {run.logs.length} 条</summary>
+            <summary>
+              运行日志
+              <span className="details-count">{run.logs.length} 条</span>
+            </summary>
             <div className="details-content">
               <Code value={run.logs.join('\n') || '执行器尚未写入日志。'} />
             </div>
           </details>
-          <Panel title="下载报告">
-            <div className="stack">
-              <div className="inline">
-                {(['html', 'json', 'md'] as const).map((format) => (
-                  <Button
-                    key={format}
-                    disabled={active}
-                    busy={download.busy}
-                    onClick={() => void download.act(() => downloadReport(run.id, format))}
-                  >
-                    <Download size={14} />
-                    {format.toUpperCase()} 报告
-                  </Button>
-                ))}
+          <div className="rail">
+            <Panel title="下载报告">
+              <div className="stack">
+                <div className="inline">
+                  {(['html', 'json', 'md'] as const).map((format) => (
+                    <Button
+                      key={format}
+                      disabled={active}
+                      busy={download.busy}
+                      onClick={() => void download.act(() => downloadReport(run.id, format))}
+                    >
+                      <Download size={14} />
+                      {format.toUpperCase()}
+                    </Button>
+                  ))}
+                </div>
+                <span className="muted text-sm">{active ? '任务结束后可下载最终报告。' : '从服务端下载真实结果报告。'}</span>
               </div>
-              <span className="muted text-sm">{active ? '任务结束后可下载最终报告。' : '从服务端下载真实结果报告。'}</span>
-            </div>
-          </Panel>
+            </Panel>
+            <Panel title="下一步">
+              <div className="stack text-sm">
+                {failure ? (
+                  <>
+                    <p className="muted">先定位失败原因，修完再验证：</p>
+                    <Button variant="small" onClick={() => jumpToResult(failure.resultId, failure.stepId)}>
+                      定位失败详情
+                    </Button>
+                    {failure.result.caseId && <Link to={`/cases/${failure.result.caseId}`}>检查并修改源用例 →</Link>}
+                  </>
+                ) : (
+                  <p className="muted">{active ? '执行进行中，结束后这里会给出后续动作。' : '本次没有失败项，可以继续扩大验证范围。'}</p>
+                )}
+                {change && <Link to={`/changes/${change.id}`}>回到变更「{change.title}」→</Link>}
+                <Link to="/environments">核对执行环境配置 →</Link>
+                <Link to="/regression">发起新一轮回归 →</Link>
+              </div>
+            </Panel>
+          </div>
         </div>
       </div>
       {retryConfirm && (

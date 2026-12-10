@@ -119,7 +119,8 @@ export interface Result {
   assertions: { name: string; passed: boolean; error?: string }[];
   error?: string;
   logs: string[];
-  response?: { status: number; body: unknown };
+  request?: { method: string; url: string; headers: Record<string, string>; body: string };
+  response?: { status: number; headers?: Record<string, string>; body: unknown };
   steps?: Result[];
 }
 export interface CapabilitySummaryItem {

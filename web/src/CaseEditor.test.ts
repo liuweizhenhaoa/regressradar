@@ -57,7 +57,10 @@ function editor({ item, draft = null }: { item?: TestCase; draft?: string | null
   let error = '';
   let pending: Promise<void> = Promise.resolve();
   const ui = Object.fromEntries(
-    ['Alert', 'Button', 'Field', 'FormFooter', 'Modal', 'SelectField', 'TextArea', 'TextField'].map((name) => [name, name]),
+    ['Alert', 'Button', 'EditableTitle', 'Field', 'FormFooter', 'Modal', 'SelectField', 'TextArea', 'TextField'].map((name) => [
+      name,
+      name,
+    ]),
   );
   const modules: Props = {
     react: { useState, useEffect: () => {}, useRef: (initial: unknown) => useState(() => ({ current: initial }))[0] },
@@ -149,6 +152,7 @@ function editor({ item, draft = null }: { item?: TestCase; draft?: string | null
     }
     result.push(element);
     visit(element.props.children, `${path}.children`, result);
+    if (element.props.heading) visit(element.props.heading, `${path}.heading`, result);
   }
   const elements = () => {
     const result: Element[] = [];
@@ -237,7 +241,7 @@ test('stale full JSON asks before replacing newer form edits and preserves both 
 
 test('unchanged tags containing separators survive ordinary editing', async () => {
   const view = editor({ item: { ...validItem([]), tags: ['smoke,payment', 'two words'] } });
-  view.field('用例标题 *').onChange('新标题');
+  view.field('用例标题').onChange('新标题');
   await view.submit();
   assert.deepEqual(view.saved[0].tags, ['smoke,payment', 'two words']);
 });
@@ -277,7 +281,7 @@ test('keeping an untouched new form preserves draft A byte-for-byte without writ
 
 test('cancelling a changed-form draft overwrite keeps draft A and the editor open', () => {
   const view = editor({ draft: originalDraft });
-  view.field('用例标题 *').onChange('草稿 B');
+  view.field('用例标题').onChange('草稿 B');
   assert.equal(view.dirty, true);
   view.close();
   view.button('保留基础草稿并关闭').onClick();
@@ -287,7 +291,7 @@ test('cancelling a changed-form draft overwrite keeps draft A and the editor ope
   assert.deepEqual(view.writes, []);
   assert.equal(view.closed, 0);
   assert.equal(view.released, 0);
-  assert.equal(view.field('用例标题 *').value, '草稿 B');
+  assert.equal(view.field('用例标题').value, '草稿 B');
   assert.equal(
     view.elements().some((e) => e.props.title === '关闭前处理基础草稿'),
     false,
@@ -296,7 +300,7 @@ test('cancelling a changed-form draft overwrite keeps draft A and the editor ope
 
 test('confirming a changed-form overwrite saves only safe metadata then closes', () => {
   const view = editor({ draft: originalDraft });
-  view.field('用例标题 *').onChange('草稿 B');
+  view.field('用例标题').onChange('草稿 B');
   view.field('请求体').onChange('secret-do-not-store');
   view.accept(true);
   view.close();
@@ -311,7 +315,7 @@ test('confirming a changed-form overwrite saves only safe metadata then closes',
 
 test('keeping with no existing draft creates a basic draft without an overwrite prompt', () => {
   const view = editor();
-  view.field('用例标题 *').onChange('新草稿');
+  view.field('用例标题').onChange('新草稿');
   view.close();
   view.button('保留基础草稿并关闭').onClick();
   assert.equal(safety.decodeCaseDraft(view.storage.get(safety.CASE_DRAFT_KEY)!)?.title, '新草稿');
@@ -333,7 +337,7 @@ test('unapplied full JSON blocks saving and export until applied', async () => {
   view.button('读取当前表单').onClick();
   assert.equal(view.field('完整用例 JSON').value, edited);
   view.button('应用到表单').onClick();
-  assert.equal(view.field('用例标题 *').value, raw.title);
+  assert.equal(view.field('用例标题').value, raw.title);
   await view.submit();
   assert.equal(view.error, '');
   assert.equal(view.saved[0].title, raw.title);
