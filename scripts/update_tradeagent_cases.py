@@ -3,7 +3,8 @@
 前置：
 - Radar 8767 在跑，工作区已导入 TradeAgent OpenAPI 用例；
 - scripts/tradeagent-pilot-anchors.json 中的锚点资产在试点库 trade_radar_pilot 中真实存在；
-- 正常/负向预期来自 2026-12 对 18080 实例的实测（HTTP 200 + body.code 为主）。
+- 正常/负向预期来自 2026-12 对 18080 实例的实测（HTTP 200 + body.code 为主）；
+  链路追踪用例例外：本机未开启追踪，鉴权通过后固定为 503/50301（见 tracing_disabled）。
 
 用法：.venv/bin/python scripts/update_tradeagent_cases.py [--base-url http://127.0.0.1:8767] [--dry-run]
 
@@ -47,6 +48,19 @@ def code(value):
 
 def http(status, value):
     return [{'type': 'status', 'expected': status}, {'type': 'json', 'path': 'code', 'expected': value}]
+
+
+def tracing_disabled():
+    """Authenticated trace calls while trade.trace.enabled is off.
+
+    TraceController authorizes first (401/40100), then checks the feature flag and returns
+    HTTP 503 / code 50301. The 200 payloads and the 404/40401 not-found branch are only
+    reachable after tracing is enabled, so local runs assert this explicit branch instead
+    of treating any 2xx as success.
+    """
+    return [{'type': 'status', 'expected': 503},
+            {'type': 'json', 'path': 'code', 'expected': 50301},
+            {'type': 'json', 'path': 'message', 'expected': '链路追踪未启用'}]
 
 
 ITEM = {'skuId': 'SKU-A100', 'skuName': '纯棉白T恤-L', 'productId': 'SPU-A001',
@@ -192,13 +206,15 @@ def payloads(path, variant, field):
     elif path == '/api/trace':
         if variant == 'missing':
             return 'GET', '{{baseUrl}}/api/trace', {}, '', http(401, 40100)
-        return 'GET', '{{baseUrl}}/api/trace', {'X-Agent-Auth': 'dev-agent-token'}, '', ok()
+        # Auth passes, but the local container has tracing disabled: 503/50301, not 200.
+        return 'GET', '{{baseUrl}}/api/trace', {'X-Agent-Auth': 'dev-agent-token'}, '', tracing_disabled()
     elif path == '/api/trace/{traceId}':
         if variant == 'missing':
             return 'GET', '{{baseUrl}}/api/trace/' + TRACE, {}, '', http(401, 40100)
         if variant == 'error':
-            return 'GET', '{{baseUrl}}/api/trace/' + '0' * 32, {'X-Agent-Auth': 'dev-agent-token'}, '', http(404, 40401)
-        return 'GET', '{{baseUrl}}/api/trace/' + TRACE, {'X-Agent-Auth': 'dev-agent-token'}, '', ok()
+            # The 404/40401 probe is unreachable while tracing is off; assert the flag branch.
+            return 'GET', '{{baseUrl}}/api/trace/' + '0' * 32, {'X-Agent-Auth': 'dev-agent-token'}, '', tracing_disabled()
+        return 'GET', '{{baseUrl}}/api/trace/' + TRACE, {'X-Agent-Auth': 'dev-agent-token'}, '', tracing_disabled()
     elif path == '/api/agent/chat':
         headers = {'X-Agent-Auth': 'dev-agent-token', 'X-Seller-Id': SELLER, 'X-User-Id': USER,
                    'Content-Type': 'application/json'}
