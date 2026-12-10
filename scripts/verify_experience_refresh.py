@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import socket
 import threading
 from datetime import datetime, timezone
@@ -15,6 +16,18 @@ from backend.app import create_app
 from backend.config import Config
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def set_editor_title(dialog, label, value):
+    """编辑器标题即入口：点查看态按钮进入输入，填写后 Enter 提交。"""
+    dialog.get_by_role('button', name=re.compile('^' + re.escape(label) + '：')).click()
+    field = dialog.get_by_label(label, exact=True)
+    field.fill(value)
+    field.press('Enter')
+
+
+def title_view(dialog, label):
+    return dialog.get_by_role('button', name=re.compile('^' + re.escape(label) + '：'))
 
 
 @pytest.fixture
@@ -62,7 +75,7 @@ def test_change_lifecycle_and_empty_filter_recovery(page, workspace):
     expect(page.get_by_role('cell', name='未分析')).to_be_visible()
     page.get_by_label('搜索变更').fill('no-match')
     page.get_by_role('button', name='清除筛选').first.click()
-    expect(page.get_by_role('link', name='付款变更')).to_be_visible()
+    expect(page.get_by_role('button', name='付款变更', exact=True)).to_be_visible()
 
 
 def test_round1_case_domain_change_releases_capability(page, workspace):
@@ -71,14 +84,14 @@ def test_round1_case_domain_change_releases_capability(page, workspace):
     cap = page.request.post(base + '/api/modules', data={'name': '退款能力', 'systemId': case['systemId'], 'domainId': domain['id']}).json()
     page.request.post(base + '/api/cases', data={'title': '退款成功', 'systemId': case['systemId'], 'moduleId': cap['id'], 'type': 'API', 'priority': 'P1', 'automation': 'http', 'request': {'url': '/health'}})
     page.goto(base + '/cases?module=' + case['moduleId'] + '&priority=P1&sort=title', wait_until='networkidle')
-    expect(page.get_by_role('link', name='付款成功', exact=True)).to_be_visible()
+    expect(page.get_by_role('button', name='付款成功', exact=True)).to_be_visible()
     page.get_by_label('所属域').select_option(domain['id'])
-    expect(page.get_by_role('link', name='退款成功', exact=True)).to_be_visible()
+    expect(page.get_by_role('button', name='退款成功', exact=True)).to_be_visible()
     assert 'module=' not in page.url
     assert 'priority=P1' in page.url and 'sort=title' in page.url
     page.get_by_label('所属系统').select_option(case['systemId'])
     assert 'domain=' not in page.url
-    expect(page.get_by_role('link', name='付款成功', exact=True)).to_be_visible()
+    expect(page.get_by_role('button', name='付款成功', exact=True)).to_be_visible()
 
 
 def test_round1_runs_empty_filter_can_reset(page, workspace):
@@ -124,6 +137,7 @@ def test_round2_editor_error_is_visible_and_focused(page, workspace):
     page.get_by_text('更多操作', exact=True).click()
     page.get_by_role('button', name='编辑用例', exact=True).click()
     dialog = page.get_by_role('dialog', name='编辑分支用例', exact=True)
+    dialog.locator('summary', has_text='高级：请求头与超时').click()
     dialog.get_by_label('请求头 · JSON', exact=False).fill('{')
     dialog.get_by_role('button', name='保存', exact=True).click()
     error = dialog.get_by_role('alert')
@@ -196,7 +210,7 @@ def test_round3_mobile_navigation_contains_and_restores_focus(page):
     trigger.click()
     page.set_viewport_size({'width': 1440, 'height': 900})
     expect(page.get_by_role('link', name='测试用例', exact=False)).to_be_visible()
-    expect(page.get_by_role('button', name='新建用例', exact=True)).to_be_enabled()
+    expect(page.get_by_role('button', name='新建用例', exact=True).first).to_be_enabled()
     assert not page.locator('.main-shell').evaluate('(el) => el.inert')
 
 
@@ -207,6 +221,7 @@ def test_five_round1_scenario_error_is_visible_and_focused(page, workspace):
     page.goto(base + '/scenarios/' + scenario['id'], wait_until='networkidle')
     page.get_by_role('button', name='编辑与排序', exact=True).click()
     dialog = page.get_by_role('dialog', name='编辑回归场景', exact=True)
+    dialog.locator('summary', has_text='高级：变量传递').nth(3).click()
     dialog.get_by_label('步骤 4 输入变量 · JSON', exact=False).fill('{')
     dialog.get_by_role('button', name='保存', exact=True).click()
     expect(dialog.get_by_role('alert')).to_contain_text('步骤 4 变量')
@@ -227,17 +242,17 @@ def test_five_round1_scenario_freezes_pending_save(page, workspace):
     dialog = page.get_by_role('dialog', name='编辑回归场景', exact=True)
     held = []
     page.route('**/api/scenarios/' + scenario['id'], lambda route: held.append(route))
-    dialog.get_by_label('场景名称 *', exact=True).fill('待保存名称')
+    set_editor_title(dialog, '场景名称', '待保存名称')
     dialog.get_by_role('button', name='保存', exact=True).click()
     expect(dialog).to_have_attribute('aria-busy', 'true')
-    expect(dialog.get_by_label('场景名称 *', exact=True)).to_be_disabled()
+    expect(title_view(dialog, '场景名称')).to_be_disabled()
     expect(dialog.get_by_role('button', name='添加步骤', exact=True)).to_be_disabled()
     expect(dialog.get_by_role('button', name='删除步骤 1', exact=True)).to_be_disabled()
     assert held
     held[0].fulfill(status=503, json={'detail': '暂不可用，请重试'})
     expect(dialog.get_by_role('alert')).to_contain_text('暂不可用')
-    expect(dialog.get_by_label('场景名称 *', exact=True)).to_be_enabled()
-    expect(dialog.get_by_label('场景名称 *', exact=True)).to_have_value('待保存名称')
+    expect(title_view(dialog, '场景名称')).to_be_enabled()
+    expect(title_view(dialog, '场景名称')).to_contain_text('待保存名称')
     page.unroute('**/api/scenarios/' + scenario['id'])
     dialog.get_by_role('button', name='保存', exact=True).click()
     expect(dialog).not_to_be_visible()
@@ -525,6 +540,7 @@ def test_capture_three_round_states(page, workspace):
             page.get_by_text('更多操作', exact=True).click()
             page.get_by_role('button', name='编辑用例', exact=True).click()
             dialog = page.get_by_role('dialog', name='编辑分支用例', exact=True)
+            dialog.locator('summary', has_text='高级：请求头与超时').click()
             dialog.get_by_label('请求头 · JSON', exact=False).fill('{')
             dialog.get_by_role('button', name='保存', exact=True).click()
             expect(dialog.get_by_role('alert')).to_be_in_viewport()
@@ -543,7 +559,7 @@ def test_capture_responsive_surfaces(page, workspace):
         assert page.evaluate('() => document.documentElement.scrollWidth <= innerWidth')
         page.screenshot(path=str(ROOT / 'artifacts' / f'experience-refresh-{surface}-{width}.png'), full_page=True)
     page.goto(workspace[0] + '/cases', wait_until='networkidle')
-    page.get_by_role('button', name='新建用例', exact=True).click()
+    page.get_by_role('button', name='新建用例', exact=True).first.click()
     dialog = page.get_by_role('dialog', name='新建分支用例', exact=True)
     expect(dialog).to_be_visible()
     assert dialog.evaluate('(el) => el.scrollWidth <= el.clientWidth + 1')
@@ -551,10 +567,10 @@ def test_capture_responsive_surfaces(page, workspace):
 
 
 @pytest.mark.parametrize('entity,opener,dialog_name,field', [
-    ('systems', '编辑系统 体验商城', '编辑系统', '系统名称 *'),
-    ('domains', '编辑域 体验商城 / 核心域', '编辑域', '域名称 *'),
-    ('modules', '编辑能力 体验商城 / 付款能力', '编辑能力', '能力名称 *'),
-    ('changes', '编辑', '编辑变更', '变更标题 *'),
+    ('systems', '编辑系统 体验商城', '编辑系统', '系统名称'),
+    ('domains', '编辑域 体验商城 / 核心域', '编辑域', '域名称'),
+    ('modules', '编辑能力 体验商城 / 付款能力', '编辑能力', '能力名称'),
+    ('changes', '编辑', '编辑变更', '变更标题'),
 ])
 def test_cycle2_round1_editors_freeze_pending_save(page, workspace, entity, opener, dialog_name, field):
     base, case, _ = workspace
@@ -567,16 +583,16 @@ def test_cycle2_round1_editors_freeze_pending_save(page, workspace, entity, open
     held = []
     endpoint = '**/api/' + entity + '/' + record['id']
     page.route(endpoint, lambda route: held.append(route))
-    dialog.get_by_role('textbox', name=field, exact=True).fill('提交前的修改')
+    set_editor_title(dialog, field, '提交前的修改')
     dialog.get_by_role('button', name='保存', exact=True).click()
     expect(dialog).to_have_attribute('aria-busy', 'true')
-    expect(dialog.get_by_role('textbox', name=field, exact=True)).to_be_disabled()
-    assert dialog.locator('input:enabled, textarea:enabled, select:enabled').count() == 0
+    expect(title_view(dialog, field)).to_be_disabled()
+    assert dialog.locator('input:enabled:not([type=hidden]), textarea:enabled, select:enabled').count() == 0
     assert held[0].request.post_data_json['title' if entity == 'changes' else 'name'] == '提交前的修改'
     held[0].fulfill(status=503, json={'detail': '隔离慢保存失败，请重试'})
     expect(dialog.get_by_role('alert')).to_contain_text('慢保存失败')
-    expect(dialog.get_by_role('textbox', name=field, exact=True)).to_be_enabled()
-    expect(dialog.get_by_role('textbox', name=field, exact=True)).to_have_value('提交前的修改')
+    expect(title_view(dialog, field)).to_be_enabled()
+    expect(title_view(dialog, field)).to_contain_text('提交前的修改')
     if os.environ.get('CYCLE2_CAPTURE') == '1':
         page.screenshot(path=str(ROOT / 'artifacts' / f'cycle2-round1-{entity}.png'), animations='disabled')
     page.unroute(endpoint)
@@ -615,8 +631,10 @@ def test_cycle2_round2_case_selection_survives_detail_and_stays_scoped(page, wor
     second = page.request.post(base + '/api/cases', data={**case, 'id': None, 'title': '付款失败'}).json()
     page.goto(base + '/cases?q=付款&sort=title', wait_until='networkidle')
     page.get_by_role('checkbox', name='全选筛选结果', exact=True).check()
-    page.get_by_role('link', name='付款成功', exact=True).click()
-    page.get_by_role('button', name='返回上一页', exact=True).click()
+    # 列表选中不再跳整页：标题按钮选中写入 ?sel=，回退恢复未选中但保留勾选。
+    page.get_by_role('button', name='付款成功', exact=True).click()
+    expect(page).to_have_url(re.compile(r'[?&]sel='))
+    page.go_back()
     expect(page.get_by_role('checkbox', name='选择用例 付款成功', exact=True)).to_be_checked()
     expect(page.get_by_role('checkbox', name='选择用例 付款失败', exact=True)).to_be_checked()
     assert 'q=' in page.url and 'sort=title' in page.url
@@ -686,8 +704,9 @@ def test_cycle2_round4_reserved_target_secret_is_rejected(page, workspace):
     page.goto(base + '/environments', wait_until='networkidle')
     page.get_by_role('button', name='新建环境', exact=True).click()
     dialog = page.get_by_role('dialog', name='新建环境', exact=True)
-    dialog.get_by_role('textbox', name='环境名称 *', exact=True).fill('目标防混淆')
+    set_editor_title(dialog, '环境名称', '目标防混淆')
     dialog.get_by_role('textbox', name='基础 URL', exact=False).fill('http://127.0.0.1:1')
+    dialog.locator('summary', has_text='密钥：新增 / 替换 / 删除').click()
     dialog.get_by_role('textbox', name='新增 / 替换密钥 · JSON', exact=False).fill('{"baseUrl":"http://127.0.0.1:2"}')
     submissions = []
     page.on('request', lambda request: submissions.append(request) if request.method == 'POST' and request.url.endswith('/api/environments') else None)
@@ -799,8 +818,9 @@ def test_cycle2_responsive_key_states(page, workspace, width, theme):
     selected.focus()
     page.keyboard.press('Space')
     expect(selected).to_be_checked()
-    page.get_by_role('link', name='付款成功', exact=True).click()
-    page.get_by_role('button', name='返回上一页', exact=True).click()
+    page.get_by_role('button', name='付款成功', exact=True).click()
+    expect(page).to_have_url(re.compile(r'[?&]sel='))
+    page.go_back()
     expect(selected).to_be_checked()
     page.get_by_role('button', name='批量执行', exact=True).scroll_into_view_if_needed()
     capture('selection')
@@ -820,7 +840,8 @@ def test_cycle2_responsive_key_states(page, workspace, width, theme):
     page.goto(base + '/environments', wait_until='networkidle')
     page.get_by_role('button', name='新建环境', exact=True).click()
     dialog = page.get_by_role('dialog', name='新建环境', exact=True)
-    dialog.get_by_role('textbox', name='环境名称 *', exact=True).fill('窄屏目标校验')
+    set_editor_title(dialog, '环境名称', '窄屏目标校验')
+    dialog.locator('summary', has_text='密钥：新增 / 替换 / 删除').click()
     dialog.get_by_role('textbox', name='新增 / 替换密钥 · JSON', exact=False).fill('{"baseUrl":"private"}')
     dialog.get_by_role('button', name='保存', exact=True).click()
     expect(dialog.get_by_role('alert').first).to_contain_text('baseUrl')

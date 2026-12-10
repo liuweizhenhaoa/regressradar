@@ -109,6 +109,13 @@ class Acceptance:
         dialog.get_by_role("button", name="保存", exact=True).click()
         expect(dialog).not_to_be_visible()
 
+    def set_title(self, dialog, label, value):
+        # 编辑器标题即入口：先点查看态按钮进入输入，再填写并 Enter 提交。
+        dialog.get_by_role("button", name=re.compile("^" + re.escape(label) + "：")).click()
+        field = dialog.get_by_label(label, exact=True)
+        field.fill(value)
+        field.press("Enter")
+
     def no_secret(self, value):
         text = json.dumps(value, ensure_ascii=False) if not isinstance(value, str) else value
         check(self.secret not in text, "Environment secret value leaked")
@@ -134,12 +141,12 @@ class Acceptance:
         dialog.get_by_role("button", name="保存", exact=True).click()
         check(not dialog.locator("form").evaluate("form => form.checkValidity()"), "Empty system form accepted")
         check(len(self.mutations) == before and self.read("/systems") == [], "Invalid form mutated the server")
-        dialog.get_by_label("系统名称").fill("Live 验收商城")
+        self.set_title(dialog, "系统名称", "Live 验收商城")
         dialog.get_by_label("系统标识").fill("live-acceptance-shop")
         self.save()
         self.system = self.read("/systems")[0]
         page.get_by_role("button", name="新建能力", exact=True).click()
-        dialog.get_by_label("能力名称").fill("订单与支付")
+        self.set_title(dialog, "能力名称", "订单与支付")
         dialog.get_by_label("所属系统").select_option(self.system["id"])
         domains = self.read("/domains")
         check(len(domains) == 1 and domains[0]["systemId"] == self.system["id"], "System creation did not seed a default domain")
@@ -151,13 +158,14 @@ class Acceptance:
         check(self.module["domainId"] == domains[0]["id"], "Capability not linked to its domain")
         self.goto("/environments", "环境管理")
         page.get_by_role("button", name="新建环境", exact=True).click()
-        dialog.get_by_label("环境名称").fill("Live 独立动态端口环境")
+        self.set_title(dialog, "环境名称", "Live 独立动态端口环境")
         dialog.get_by_label("基础 URL").fill("not-an-http-url")
         before = len(self.mutations)
         dialog.get_by_role("button", name="保存", exact=True).click()
         expect(dialog.get_by_role("alert")).to_contain_text("基础 URL 必须")
         check(len(self.mutations) == before and self.read("/environments") == [], "Invalid URL persisted")
         dialog.get_by_label("基础 URL").fill(self.target)
+        dialog.locator("summary", has_text="密钥：新增 / 替换 / 删除").click()
         dialog.get_by_label("新增 / 替换密钥").fill(json.dumps({"acceptanceSecret": self.secret}))
         self.save()
         self.environment = self.read("/environments")[0]
@@ -207,7 +215,7 @@ class Acceptance:
         check([s["caseId"] for s in scenario["steps"]] == [c["id"] for c in self.shop["cases"]], "Imported request order changed")
         self.page.get_by_role("link", name="查看生成的场景", exact=True).click()
         expect(self.page.get_by_role("heading", name=scenario["name"], exact=True)).to_be_visible()
-        expect(self.page.get_by_text("4 个步骤", exact=True)).to_be_visible()
+        expect(self.page.get_by_text("4 步", exact=False).first).to_be_visible()
         self.shop["name"] = scenario["name"]
 
     def submit_run(self, name):
@@ -230,7 +238,7 @@ class Acceptance:
             run = self.read("/runs/" + identifier)
             if run["status"] in TERMINAL and run.get("finishedAt"):
                 expect(self.page.locator(f".panel-title .badge.{run['status']}")).to_be_visible(timeout=10000)
-                expect(self.page.get_by_role("button", name="HTML 报告", exact=True)).to_be_enabled()
+                expect(self.page.get_by_role("button", name="HTML", exact=True)).to_be_enabled()
                 self.no_secret(run)
                 return run
             self.page.wait_for_timeout(150)  # Bounded state polling, also dispatches browser events.
@@ -240,25 +248,26 @@ class Acceptance:
         check(self.shop is not None, "Shop import prerequisite failed")
         page = self.page
         self.goto("/changes", "变更管理")
-        page.get_by_role("button", name="登记变更", exact=True).click()
+        page.get_by_role("button", name="登记变更", exact=True).first.click()
         dialog = page.get_by_role("dialog")
-        dialog.get_by_label("变更标题").fill("Live 修改订单支付状态")
+        self.set_title(dialog, "变更标题", "Live 修改订单支付状态")
         dialog.get_by_label("粘贴代码 Diff").fill(
             "diff --git a/src/orders/pay.py b/src/orders/pay.py\n--- a/src/orders/pay.py\n+++ b/src/orders/pay.py\n@@ -1 +1 @@\n-status = 'created'\n+status = 'paid'"
         )
         self.save()
         change = self.read("/changes")[0]
-        page.get_by_role("main").get_by_role("link", name="分析影响", exact=True).click()
-        page.get_by_role("main").get_by_role("link", name="发起回归", exact=True).click()
+        # 列表选中即右栏详情：分析影响改为选中按钮，分析在右栏一键触发。
+        page.get_by_role("main").get_by_role("button", name="分析影响", exact=True).click()
         with page.expect_response(lambda r: r.url == self.base + "/api/analyze") as response:
-            page.get_by_role("button", name="运行规则分析", exact=True).click()
+            page.get_by_role("button", name="立即分析", exact=True).click()
         check(response.value.ok, f"Rules analysis HTTP {response.value.status}")
         analysis = response.value.json()
         check(analysis["provider"] == "rules", "Analysis did not use real rules")
         check(self.module["id"] in analysis["impactedModuleIds"], "Diff did not match module path")
         check({c["id"] for c in self.shop["cases"]} <= {r["caseId"] for r in analysis["recommendations"]}, "Rules failed to recommend imported cases")
         check(self.shop["scenarioId"] in analysis["scenarioIds"], "Rules failed to recommend the shop scenario")
-        expect(page.get_by_text("规则分析（未启用模型）", exact=True)).to_be_visible()
+        page.get_by_role("link", name="发起回归验证", exact=True).click()
+        expect(page.get_by_text("规则分析（未启用模型）", exact=True).first).to_be_visible()
         page.get_by_role("button", name="下一步", exact=True).click()
         expect(page.get_by_role("checkbox", name=re.compile(re.escape(self.shop["name"])))).to_be_checked()
         check(page.get_by_role("checkbox").evaluate_all("items => items.filter(item => item.checked).length") == 1,
@@ -300,7 +309,7 @@ class Acceptance:
         self.goto("/runs/" + self.golden["id"], self.golden["name"])
         for format in ("html", "json", "md"):
             with self.page.expect_download() as download:
-                self.page.get_by_role("button", name=format.upper() + " 报告", exact=True).click()
+                self.page.get_by_role("button", name=format.upper(), exact=True).click()
             item = download.value
             check(item.failure() is None, f"Download failed: {format}")
             check(item.suggested_filename == f"regress-radar-{self.golden['id']}.{format}", f"Wrong report filename: {item.suggested_filename}")
@@ -337,7 +346,7 @@ class Acceptance:
             self.goto(route)
             name = entity.get("name", entity.get("title"))
             if kind == "cases":
-                row = self.page.locator("table tbody tr").filter(has=self.page.get_by_role("link", name=name, exact=True))
+                row = self.page.locator("table tbody tr").filter(has=self.page.get_by_role("button", name=name, exact=True))
                 row.locator("summary", has_text="更多操作").click()
             label = self.system["name"] + " / " + name if kind == "modules" else name
             self.page.get_by_role("button", name="删除 " + label, exact=True).click()

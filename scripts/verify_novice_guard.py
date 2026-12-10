@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 
@@ -21,7 +22,7 @@ from backend.worker import execute_run
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--url', default='http://127.0.0.1:8765')
+    parser.add_argument('--url', default='http://127.0.0.1:8767')
     parser.add_argument('--output', type=Path, default=ROOT / 'artifacts/novice-guard-ui.json')
     args = parser.parse_args()
     expect.set_options(timeout=15000)
@@ -117,6 +118,13 @@ def main():
                 def goto(path):
                     page.goto(args.url + path, wait_until='networkidle')
 
+                def set_title(dialog, label, value):
+                    # 编辑器标题即入口：点查看态按钮进入输入，填写后 Enter 提交。
+                    dialog.get_by_role('button', name=re.compile('^' + re.escape(label) + '：')).click()
+                    field = dialog.get_by_label(label, exact=True)
+                    field.fill(value)
+                    field.press('Enter')
+
                 def probe(name, condition):
                     report['probes'][name] = bool(condition)
                     assert condition, name
@@ -126,7 +134,7 @@ def main():
                 goto('/systems')
                 page.get_by_role('button', name='新建能力').click()
                 dialog = page.get_by_role('dialog')
-                dialog.get_by_label('能力名称').fill('新手-退款能力')
+                set_title(dialog, '能力名称', '新手-退款能力')
                 dialog.get_by_label('所属系统').select_option(label='新手·交易系统')
                 dialog.get_by_label('所属域').select_option(label='新手·交易系统 / 核心域')
                 paths = dialog.get_by_label('代码路径')
@@ -144,7 +152,7 @@ def main():
                 # U2 系统标识：中文标识非阻断警告 + 默认域说明，仍可保存
                 page.get_by_role('button', name='新建系统').click()
                 dialog = page.get_by_role('dialog')
-                dialog.get_by_label('系统名称').fill('新手-中文系统')
+                set_title(dialog, '系统名称', '新手-中文系统')
                 dialog.get_by_label('系统标识').fill('商城')
                 expect(dialog.get_by_text('包含中文、空格或特殊字符', exact=False)).to_be_visible()
                 expect(dialog.get_by_text('默认域「核心域」', exact=False)).to_be_visible()
@@ -195,7 +203,11 @@ def main():
                 # U6 执行详情：缺失变量错误为中文指路，无英文残留
                 goto(f"/runs/{run['id']}")
                 row = page.locator('.result-row').first
-                expect(row.locator('.result-body .alert')).to_be_visible()
+                # 失败结果行会被自动展开；仅在未展开时点 summary，避免误关。
+                alert = row.locator('.result-body .alert')
+                if not alert.is_visible():
+                    row.locator(':scope > summary').click()
+                expect(alert).to_be_visible()
                 expect(row.locator('.result-body .alert')).to_contain_text('变量「orderId」未定义')
                 expect(row.locator('.result-body .alert')).to_contain_text('创建订单')
                 expect(page.get_by_text('Missing variable', exact=False)).to_have_count(0)
