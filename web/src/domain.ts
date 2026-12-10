@@ -302,7 +302,9 @@ export function errorMessage(error: unknown): string {
 export function formatDate(value?: string) {
   if (!value) return '—';
   const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? value : d.toLocaleString('zh-CN', { hour12: false });
+  return Number.isNaN(d.getTime())
+    ? value
+    : d.toLocaleString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' });
 }
 export function relativeTime(value?: string, now = Date.now()): string {
   if (!value) return '—';
@@ -314,7 +316,14 @@ export function relativeTime(value?: string, now = Date.now()): string {
   if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
   if (diff < 7 * 86_400_000) return `${Math.floor(diff / 86_400_000)} 天前`;
   const d = new Date(t);
-  return `${d.getMonth() + 1}月${d.getDate()}日`;
+  const parts = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    month: 'numeric',
+    day: 'numeric',
+  }).formatToParts(d);
+  const month = parts.find((part) => part.type === 'month')?.value;
+  const day = parts.find((part) => part.type === 'day')?.value;
+  return `${Number(month)}月${Number(day)}日`;
 }
 export function formatMs(ms?: number | null): string {
   const v = Number(ms ?? 0);

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from './api';
-import { errorMessage } from './domain';
+import { errorMessage, formatDate } from './domain';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, FileDiff, Pencil, Play, Plus, ScanLine } from 'lucide-react';
 import { useAction, useData, useStore } from './store';
@@ -107,7 +107,7 @@ export function AnalysisPanel({ analysis }: { analysis: Analysis }) {
       <div className="stack">
         {analysis.analyzedAt && (
           <p className="muted text-sm">
-            分析时间：<time dateTime={analysis.analyzedAt}>{new Date(analysis.analyzedAt).toLocaleString('zh-CN')}</time>
+            分析时间：<time dateTime={analysis.analyzedAt}>{formatDate(analysis.analyzedAt)}</time>
           </p>
         )}
         {analysis.stale && (

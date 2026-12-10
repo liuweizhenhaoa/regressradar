@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { editSnapshot, jsonEditorValue } from './editingSafety';
 import { Copy, Globe2, KeyRound, Pencil, Plus, ArrowLeftRight } from 'lucide-react';
 import { api } from './api';
-import { environmentPayload, isDynamicVariable, parseStringMap, pretty, referencedVariables } from './domain';
+import { environmentPayload, formatDate, isDynamicVariable, parseStringMap, pretty, referencedVariables } from './domain';
 import { useAction, useData, useStore } from './store';
 import {
   Alert,
@@ -38,7 +38,7 @@ function EnvironmentChangeLog({ entries }: { entries?: ChangeLogEntry[] }) {
       <div className="inline">
         <KeyRound size={14} className="muted" />
         <span className="text-sm">
-          最近变更：<strong>{latest.actor}</strong> · {new Date(latest.at).toLocaleString()} · {latest.fields.join('、')}
+          最近变更：<strong>{latest.actor}</strong> · {formatDate(latest.at)} · {latest.fields.join('、')}
         </span>
       </div>
       {entries.length > 1 && (
@@ -51,7 +51,7 @@ function EnvironmentChangeLog({ entries }: { entries?: ChangeLogEntry[] }) {
                 .reverse()
                 .map((entry, index) => (
                   <li key={index}>
-                    {new Date(entry.at).toLocaleString()} · {entry.actor} · {entry.action} · {entry.fields.join('、')}
+                    {formatDate(entry.at)} · {entry.actor} · {entry.action} · {entry.fields.join('、')}
                   </li>
                 ))}
             </ul>

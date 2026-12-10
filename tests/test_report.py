@@ -103,6 +103,23 @@ def test_scenario_steps_are_labelled_in_order():
     assert '步骤 1 · 登录' in md and '步骤 2 · 支付' in md
 
 
+def test_report_render_times_in_shanghai_wall_clock():
+    from backend.report import render_report
+    run = {'id': 'r', 'name': 'x', 'status': 'passed', 'results': [], 'logs': [],
+           'startedAt': '2026-12-10T10:00:00+00:00', 'finishedAt': '2026-12-10T10:05:00Z'}
+    for kind in ('md', 'html'):
+        output = render_report(run, kind)
+        assert '2026-12-10 18:00:00' in output
+        assert '2026-12-10 18:05:00' in output
+
+
+def test_display_time_keeps_unparseable_values():
+    from backend.report import display_time
+    assert display_time('未开始') == '未开始'
+    assert display_time(None) is None
+    assert display_time('2026-12-10T10:00:00') == '2026-12-10 18:00:00'
+
+
 def test_html_report_uses_light_product_theme():
     from backend.report import render_report
     out = render_report({'id': 'r', 'name': 'x', 'status': 'passed', 'results': [], 'logs': []}, 'html')

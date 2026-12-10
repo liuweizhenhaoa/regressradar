@@ -1,10 +1,30 @@
 import html
 import json
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 SENSITIVE = re.compile(r'token|secret|password|authorization|cookie|api.?key', re.I)
+
+try:
+    DISPLAY_TZ = ZoneInfo('Asia/Shanghai')
+except ZoneInfoNotFoundError:  # 精简镜像可能缺少 tzdata，退化为固定 +08:00。
+    DISPLAY_TZ = timezone(timedelta(hours=8))
+
+
+def display_time(value):
+    """报告展示时间统一为 Asia/Shanghai 墙钟；无法解析的历史值原样返回。"""
+    if not value:
+        return value
+    text = str(value)
+    try:
+        parsed = datetime.fromisoformat(text.replace('Z', '+00:00'))
+    except ValueError:
+        return text
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(DISPLAY_TZ).strftime('%Y-%m-%d %H:%M:%S')
 
 
 def is_scope_metadata(key, value):
@@ -260,7 +280,7 @@ def _md_capability(summary):
 def _render_md(run, summary):
     lines = ['# 回归报告 · ' + run.get('name', run.get('id', '')), '',
              '状态：' + _status_label(run.get('status')),
-             '开始：' + str(run.get('startedAt') or '未开始'), '结束：' + str(run.get('finishedAt') or '未结束'), '']
+             '开始：' + str(display_time(run.get('startedAt')) or '未开始'), '结束：' + str(display_time(run.get('finishedAt')) or '未结束'), '']
     if run.get('status') not in ('passed', 'failed'):
         lines += ['本次执行尚未完整结束，不可作为发布依据。', '']
     context = _context(run)
@@ -463,7 +483,7 @@ def _render_html(run, summary):
     if run.get('status') not in ('passed', 'failed'):
         parts.append('<p class="warning">本次执行尚未完整结束，不可作为发布依据。</p>')
     parts.append('<p class="meta">开始：%s · 结束：%s</p>' % (
-        _esc(run.get('startedAt') or '未开始'), _esc(run.get('finishedAt') or '未结束')))
+        _esc(display_time(run.get('startedAt')) or '未开始'), _esc(display_time(run.get('finishedAt')) or '未结束')))
     context = _context(run)
     if context:
         parts.append('<h2>执行上下文</h2><table class="kv">%s</table>' % ''.join(
