@@ -22,6 +22,8 @@ backups/
 wheelhouse/
 logs/
 *.log
+# 本地 UI 走查截图与验收脚本
+.ui-audit/
 
 # 本地配置与密钥（.env.example 作为模板保留）
 .env
