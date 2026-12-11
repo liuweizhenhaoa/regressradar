@@ -100,7 +100,9 @@ def main():
                 'mode': 'dry-run' if args.dry_run else 'apply', 'refreshRequests': args.refresh_requests,
                 'sourceTag': tag, 'systemId': system_id, 'pilotCaseCount': len(pilot),
                 'updatedCount': len(updated), 'plannedCount': len(changes), 'skipped': skipped, 'changes': changes}
-    out = ROOT / 'artifacts' / ('tradeagent-assertion-migration%s.json' % ('-dryrun' if args.dry_run else ''))
+    suffix = '-dryrun' if args.dry_run else ''
+    port = base.rsplit(':', 1)[-1].strip('/')
+    out = ROOT / 'artifacts' / ('tradeagent-assertion-migration-%s%s.json' % (port, suffix))
     out.write_text(json.dumps(evidence, ensure_ascii=False, indent=2))
     print(json.dumps({'mode': evidence['mode'], 'pilotCaseCount': len(pilot),
                       'updated': len(updated), 'planned': len(changes), 'skipped': len(skipped),
