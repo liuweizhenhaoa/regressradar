@@ -586,7 +586,7 @@ export function CaseEditor({
                       onChange={(v) => requestPatch('body', v)}
                       mono
                       hint={
-                        '需要每次执行都不同的值时，用内置动态变量：{{$timestamp}} 当前时间（Unix 秒）、{{$isoTimestamp}} UTC 时间、{{$uuid}} 随机 UUID、{{$randomString(8)}} 随机字母数字（默认 8 位）。执行时生成，无需在环境配置；输入 {{ 弹出补全候选。'
+                        '需要每次执行都不同的值时，用内置动态变量：{{$timestamp}} 当前时间（Unix 秒）、{{$isoTimestamp}} UTC 时间、{{$uuid}} 随机 UUID、{{$randomString(8)}} 随机字母数字（默认 8 位）、{{$sha256(变量名)}} 对变量解析值做 SHA-256（变量可再引用动态变量，适合回调签名）。执行时生成，无需在环境配置；输入 {{ 弹出补全候选。'
                       }
                       suggest={suggestions}
                     />

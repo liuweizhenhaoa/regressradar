@@ -620,6 +620,7 @@ export const DYNAMIC_SUGGESTIONS: VariableSuggestion[] = [
   { name: '$isoTimestamp', hint: '当前 UTC 时间字符串', kind: 'dynamic' },
   { name: '$uuid', hint: '随机 UUID，适合唯一单号/幂等键', kind: 'dynamic' },
   { name: '$randomString(8)', hint: '随机字母数字，默认 8 位', kind: 'dynamic' },
+  { name: '$sha256(signSrc)', hint: '对变量解析值做 SHA-256，适合回调签名', kind: 'dynamic' },
 ];
 export function variableSuggestions(
   data: {

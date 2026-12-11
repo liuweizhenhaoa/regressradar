@@ -6,6 +6,7 @@ Newman's script sandbox is not a security boundary for malicious collections.
 import asyncio
 import contextlib
 from datetime import datetime, timezone
+import hashlib
 import json
 import math
 import os
@@ -52,7 +53,9 @@ def _scope(environment, variables):
 
 
 _DYNAMIC_HELP = ('支持 {{$timestamp}}（当前 Unix 秒）、{{$isoTimestamp}}（当前 UTC 时间）、'
-                 '{{$uuid}}（随机 UUID）、{{$randomString}} 或 {{$randomString(16)}}（随机字母数字，默认 8 位，长度 1 到 128）')
+                 '{{$uuid}}（随机 UUID）、{{$randomString}} 或 {{$randomString(16)}}（随机字母数字，默认 8 位，长度 1 到 128）、'
+                 '{{$sha256(变量名)}}（对变量解析后的值做 SHA-256，输出小写十六进制；变量值可再引用动态变量，'
+                 '同一请求内共享取值，适合回调签名）')
 
 
 def _dynamic(name, scope):
@@ -64,12 +67,22 @@ def _dynamic(name, scope):
         value = str(uuid.uuid4())
     else:
         match = re.fullmatch(r'\$randomString(?:\((\d+)\))?', name)
-        if not match:
-            raise ValueError('不支持的动态变量「%s」。%s' % (name, _DYNAMIC_HELP))
-        length = int(match.group(1)) if match.group(1) else 8
-        if not 1 <= length <= 128:
-            raise ValueError('{{$randomString(n)}} 的长度必须在 1 到 128 之间')
-        value = ''.join(random.choices(string.ascii_letters + string.digits, k=length))
+        if match:
+            length = int(match.group(1)) if match.group(1) else 8
+            if not 1 <= length <= 128:
+                raise ValueError('{{$randomString(n)}} 的长度必须在 1 到 128 之间')
+            value = ''.join(random.choices(string.ascii_letters + string.digits, k=length))
+        else:
+            digest = re.fullmatch(r'\$sha256\(([^()]+)\)', name)
+            if not digest:
+                raise ValueError('不支持的动态变量「%s」。%s' % (name, _DYNAMIC_HELP))
+            ref = digest.group(1).strip()
+            if ref not in scope:
+                raise ValueError('{{$sha256(%s)}} 引用的变量未定义；请先在环境变量/密钥或上游提取中定义它。' % ref)
+            resolved = _resolve(scope[ref], scope)
+            if not isinstance(resolved, str):
+                raise ValueError('{{$sha256(%s)}} 只能对字符串变量求值，请先拼成签名原文字符串。' % ref)
+            value = hashlib.sha256(resolved.encode('utf-8')).hexdigest()
     # Cache in the per-request scope so one placeholder keeps one value across url/headers/body/assertions.
     scope[name] = value
     return value

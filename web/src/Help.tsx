@@ -117,7 +117,8 @@ export function HelpDialog({ onClose }: { onClose: () => void }) {
               需要「每次执行都不一样」的值（当前时间、唯一单号、随机字符串）时，用内置动态变量：
               <span className="mono">{'{{$timestamp}}'}</span> 当前时间（Unix 秒）、<span className="mono">{'{{$isoTimestamp}}'}</span> UTC
               时间字符串、<span className="mono">{'{{$uuid}}'}</span> 随机 UUID、<span className="mono">{'{{$randomString(8)}}'}</span>{' '}
-              随机字母数字（默认 8 位）。执行时自动生成，同一请求内同一占位符取值一致，无需在环境配置。在请求 URL / 请求头 / 请求体里输入{' '}
+              随机字母数字（默认 8 位）、<span className="mono">{'{{$sha256(变量名)}}'}</span> 对变量解析后的值做 SHA-256
+              （变量值可再引用动态变量，同一请求内取值一致，适合回调签名）。执行时自动生成，同一请求内同一占位符取值一致，无需在环境配置。在请求 URL / 请求头 / 请求体里输入{' '}
               <span className="mono">{'{{'}</span> 会弹出补全候选（动态变量、上游提取的变量、环境变量与密钥名），继续输入可过滤，↑↓
               选择、Enter 插入。
             </p>

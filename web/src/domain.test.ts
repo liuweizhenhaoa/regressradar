@@ -580,6 +580,7 @@ describe('isDynamicVariable', () => {
     const { isDynamicVariable, referencedVariables } = await import('./domain.ts');
     assert.equal(isDynamicVariable('$timestamp'), true);
     assert.equal(isDynamicVariable('$randomString(16)'), true);
+    assert.equal(isDynamicVariable('$sha256(signSrc)'), true);
     assert.equal(isDynamicVariable('token'), false);
     assert.deepEqual(referencedVariables({ url: '/orders?ts={{$timestamp}}', body: '{{ $uuid }}' }), ['$timestamp', '$uuid']);
   });
@@ -602,11 +603,11 @@ describe('variableSuggestions', () => {
     const { variableSuggestions } = await import('./domain.ts');
     const list = variableSuggestions(data, 'sys-1');
     assert.deepEqual(
-      list.slice(0, 4).map((s) => s.name),
-      ['$timestamp', '$isoTimestamp', '$uuid', '$randomString(8)'],
+      list.slice(0, 5).map((s) => s.name),
+      ['$timestamp', '$isoTimestamp', '$uuid', '$randomString(8)', '$sha256(signSrc)'],
     );
     assert.deepEqual(
-      list.slice(4).map((s) => s.name),
+      list.slice(5).map((s) => s.name),
       ['orderId', 'token', 'payId', 'region', 'trace'],
     );
     assert.equal(list.find((s) => s.name === 'orderId')?.hint, '由用例「创建订单」提取');
@@ -623,7 +624,7 @@ describe('variableSuggestions', () => {
     );
     const shared = variableSuggestions({ cases: [], scenarios: [], environments: [{ name: '共享', secretKeys: ['apikey'] }] }, '');
     assert.deepEqual(
-      shared.slice(4).map((s) => s.name),
+      shared.slice(5).map((s) => s.name),
       ['apikey'],
     );
     assert.equal(shared.find((s) => s.name === 'apikey')?.hint.includes('密钥'), true);
