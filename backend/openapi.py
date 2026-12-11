@@ -497,6 +497,17 @@ def build_plan(doc, source='file', error_mode='auto', error_code=40000, path_err
     if any(_uses_envelope(op, error_mode) for op in operations):
         warnings.append('检测到统一响应包装（HTTP 200 + 业务 code）：正常请求断言 code=%s，负向用例断言 code≠%s 且报错须提及目标字段（请求头字段除外）。'
                         '成功码与报错格式是约定假设（标记待校验），请实测确认；服务端未校验必填或崩溃时负向用例会如实失败。' % (success_code, success_code))
+    resource_ops = sorted({'%s %s' % (op['method'], op['path']) for op in operations if _path_params(op)})
+    if resource_ops:
+        shown = '、'.join(resource_ops[:6]) + (' 等' if len(resource_ops) > 6 else '')
+        warnings.append('%d 个接口的路径参数指向需预先存在的资源（%s）：正常请求用例使用占位样例，'
+                        '需先通过 API 造前置数据并替换实值才能真实通过。' % (len(resource_ops), shown))
+    signed_ops = sorted({'%s %s' % (op['method'], op['path']) for op in operations
+                         if isinstance(op.get('bodySchema'), dict)
+                         and 'signature' in (op['bodySchema'].get('properties') or {})})
+    if signed_ops:
+        warnings.append('检测到签名字段（%s）：有效签名须按服务端算法计算。可在环境变量存签名原文'
+                        '（可引用 {{$timestamp}}/{{$uuid}}），请求中用 {{$sha256(变量名)}} 按次生成签名。' % '、'.join(signed_ops[:4]))
     warnings.append('所有断言均为生成骨架（标记「%s」），请执行后按真实响应人工校验。' % PENDING_TAG)
     return {'name': name, 'specType': kind, 'source': source, 'sourceTag': source_tag,
             'fingerprint': hashlib.sha256(json.dumps(doc, sort_keys=True, ensure_ascii=False).encode()).hexdigest(),

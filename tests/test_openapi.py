@@ -495,6 +495,20 @@ def test_interior_numeric_sample_avoids_bound_contamination():
     assert json.loads(normal_post['request']['body'])['quantity'] == 2  # minimum 1 的内部值，而非边界 1
 
 
+def test_prerequisite_data_and_signature_warnings():
+    plan = build_plan(spec())
+    assert any('需预先存在的资源' in w and 'GET /items/{itemId}' in w for w in plan['warnings']), plan['warnings']
+    document = spec()
+    document['paths']['/callback/pay'] = {
+        'post': {'tags': ['callback'], 'summary': '支付回调',
+                 'requestBody': {'required': True, 'content': {'application/json': {'schema': {
+                     'type': 'object', 'required': ['signature'],
+                     'properties': {'signature': {'type': 'string'}, 'timestamp': {'type': 'string'}}}}}},
+                 'responses': {'200': {'description': 'ok'}}}}
+    plan = build_plan(document)
+    assert any('签名字段' in w and 'POST /callback/pay' in w and '$sha256' in w for w in plan['warnings']), plan['warnings']
+
+
 def test_assertion_op_validation(client):
     system = client.post('/api/systems', json={'name': '断言校验', 'code': 'op-check'}).json()
     bad = client.post('/api/cases', json={'title': '非法 op', 'systemId': system['id'],
