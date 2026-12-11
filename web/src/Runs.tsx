@@ -39,7 +39,44 @@ import {
   useBackToList,
   useSelection,
 } from './ui';
-import type { Result, Run, RunPage, RunSummary } from './types';
+import type { Result, ResultAssertion, Run, RunPage, RunSummary } from './types';
+
+function assertionValue(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (value === null || typeof value === 'number' || typeof value === 'boolean') return String(value);
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+function AssertionDetail({ assertion }: { assertion: ResultAssertion }) {
+  const message = assertion.message || assertion.error;
+  const hasValues = assertion.expected !== undefined || assertion.actual !== undefined;
+  if (!message && !hasValues) return null;
+  return (
+    <>
+      {message && <p className={assertion.passed ? 'text-sm muted wrap' : 'text-danger wrap'}>{displayResultError(message)}</p>}
+      {hasValues && (
+        <p className="text-sm muted wrap">
+          {assertion.expected !== undefined && (
+            <>
+              期望 <code>{assertionValue(assertion.expected)}</code>
+            </>
+          )}
+          {assertion.expected !== undefined && assertion.actual !== undefined && ' · '}
+          {assertion.actual !== undefined && (
+            <>
+              实际 <code>{assertionValue(assertion.actual)}</code>
+            </>
+          )}
+        </p>
+      )}
+    </>
+  );
+}
+
 export function RunTable({
   runs,
   compact = false,
@@ -542,7 +579,9 @@ function RunSide({
             ['结果', `${run.stats.passed} / ${run.stats.total} 通过`],
             ['失败 / 阻塞', `${run.stats.failed} / ${run.stats.blocked}`],
             ['耗时', durationLabel(run.startedAt, run.finishedAt) || '—'],
-            ['执行环境', data.environments.find((e) => e.id === run.environmentId)?.name || '环境已删除'],
+            ['环境', data.environments.find((e) => e.id === run.environmentId)?.name || '环境已删除'],
+            ['批次号', run.batchNo || '未指定'],
+            ['运行 ID', <span className="mono">{run.id}</span>],
             ['创建时间', <span title={formatDate(run.createdAt)}>{relativeTime(run.createdAt)}</span>],
             ['关联变更', change ? <Link to={`/changes?sel=${change.id}`}>{change.title}</Link> : <span className="muted">未关联</span>],
           ]}
@@ -634,7 +673,7 @@ function ResultTabs({ result }: { result: Result }) {
                     {a.passed ? <CheckCircle2 size={15} className="text-success" /> : <XCircle size={15} className="text-danger" />}
                     <div>
                       {assertionLabel(a.name)}
-                      {a.error && <p className="text-danger wrap">{displayResultError(a.error)}</p>}
+                      <AssertionDetail assertion={a} />
                     </div>
                   </div>
                 ))
@@ -789,17 +828,38 @@ function ResultView({
       </summary>
       <div className="details-content result-body stack">
         {result.error && <Alert>{displayResultError(result.error)}</Alert>}
-        {result.caseId && (
-          <Link className="text-sm result-source" to={`/cases/${result.caseId}`}>
-            查看源用例 →
-          </Link>
-        )}
+        <div className="inline text-sm result-source">
+          {result.caseId ? (
+            <>
+              <span>
+                用例 ID <code className="mono">{result.caseId}</code>
+              </span>
+              <Link to={`/cases/${result.caseId}`}>查看源用例 →</Link>
+            </>
+          ) : result.scenarioId ? (
+            <span>
+              场景 ID <code className="mono">{result.scenarioId}</code>
+            </span>
+          ) : (
+            <span>用例 ID 未指定</span>
+          )}
+        </div>
         {steps.length > 0 ? (
           <>
             {assertions.length > 0 && (
               <div className="assert-chips" aria-label="场景断言汇总">
                 {assertions.map((a, i) => (
-                  <span key={i} className={`assert-chip ${a.passed ? '' : 'bad'}`} title={a.error ? displayResultError(a.error) : '通过'}>
+                  <span
+                    key={i}
+                    className={`assert-chip ${a.passed ? '' : 'bad'}`}
+                    title={
+                      (a.message || a.error)
+                        ? displayResultError(a.message || a.error || '')
+                        : a.expected !== undefined || a.actual !== undefined
+                          ? `期望 ${assertionValue(a.expected)} · 实际 ${assertionValue(a.actual)}`
+                          : '通过'
+                    }
+                  >
                     {a.passed ? <CheckCircle2 size={12} /> : <XCircle size={12} />}
                     <span>{assertionLabel(a.name)}</span>
                   </span>
@@ -1111,6 +1171,12 @@ export function RunDetail() {
               {runEnv?.systemId && <Badge>{data.systems.find((s) => s.id === runEnv.systemId)?.name || runEnv.systemId}</Badge>}
             </span>
             <span>变更 {change ? <Link to={`/changes/${run.changeId}`}>{change.title}</Link> : '未关联'}</span>
+            <span>
+              批次 <strong>{run.batchNo || '未指定'}</strong>
+            </span>
+            <span>
+              运行 ID <code className="mono">{run.id}</code>
+            </span>
             <span>
               创建 <span title={formatDate(run.createdAt)}>{relativeTime(run.createdAt)}</span>
             </span>

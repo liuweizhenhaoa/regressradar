@@ -43,10 +43,35 @@ curl http://127.0.0.1:8767/api/health # {"status":"ok","mode":"standalone","work
 
 - **接口快速测**：左侧导航「接口快速测」（`/quick`）选择一个环境，填方法、路径、请求头与请求体即可发送单次 HTTP 请求，查看 HTTP 状态、执行状态、耗时、响应头/响应体与日志；结果可「另存为用例」进入正式建模。请求头/请求体支持 `{{变量}}` 与 `{{密钥名}}`，执行时解析，界面与结果中的密钥值统一 `[REDACTED]`。
 - **批量改环境地址**：环境页「批量改地址」（或 `POST /api/environments/bulk-update`）按字面量预览/替换所有环境的 `baseUrl`，先预览命中清单再应用，变更写入环境变更记录。命令行等价脚本：`scripts/migrate_baseurl.py`（默认预览 `host.docker.internal` → `127.0.0.1`，`--apply` 执行；`--force` 才允许在独立部署内改成回环地址）。
+- **切换 TradeAgent 地址**：`scripts/switch_tradeagent_baseurl.py --mode host|local` 只处理指向 `:18080` 的环境，默认预览、`--apply` 写入。`host` 使用 `host.docker.internal:18080`（Radar 在容器内，默认现状）；`local` 使用 `127.0.0.1:18080`（Radar 直接跑在宿主机），独立部署下会被拒绝，确需切换时加 `--force`。切换前先在容器内实测目标地址可达。
+- **一键启动四系统**：`bash scripts/start-all.sh` 按 mock → check → TradeAgent → Radar 顺序检查健康并只启动未运行的服务，不 kill / 不重启已有进程；目录可用 `MOCK_DIR`、`CHECK_DIR`、`TRADEAGENT_DIR`、`RADAR_DIR` 覆盖，日志在 `logs/start-all/`。
 - **环境变更记录**：环境详情显示最近一次变更的操作人、时间与字段（如 `secrets.token`），可展开历史；只记录字段名，从不回显密钥值。操作人可来自请求头 `X-Radar-Actor` 或界面「本次操作人」。
 - **验收残留清理**：设置页「运维与企业集成 → 验收残留清理」（或 `POST /api/maintenance/cleanup`）按系统 code 前缀识别 `scripts/verify_compose.py` 留下的验收资产，先预览将删除的清单，再执行；被真实资产或历史执行引用的对象会保留并说明原因，执行记录永不删除。
 - **容器内访问宿主机**：macOS Docker Desktop 下容器内 `127.0.0.1` 指向容器自身，访问宿主机服务默认用 `host.docker.internal`。独立部署环境不要盲目把 baseUrl 改成 `127.0.0.1`；`migrate_baseurl.py` 默认只预览，且在独立部署下拒绝无 `--force` 的回环迁移。
 - **工作区地址可注入，不写死宿主机别名**：`scripts/run_tradeagent_prod.py` 的执行地址优先读环境变量 `TRADEAGENT_PROD_BASE_URL`，未设置时回退到现有默认值 `http://host.docker.internal:18080`，因此现状不受影响。需要切换已有环境的 baseUrl 时，先用 `scripts/migrate_baseurl.py --from host.docker.internal --to <新地址>` 预览，确认后再加 `--apply`。**迁移前必须在容器内实测新地址能连通目标端口**，例如 `docker compose exec api python -c "import socket; socket.create_connection(('<主机>', <端口>), 3)"`；实测不通就保留默认值，只保留注入能力。
+
+## 回归分层与四系统 E2E
+
+| 入口 | 范围 | 说明 |
+|---|---|---|
+| `scripts/run_smoke.sh` | 约 10 条核心交易链路 | 用例打 `smoke` 标签；标签缺失时按固定标题自动补齐。适合每次改动后的快速回归。 |
+| `scripts/run_full.sh` | 当前未归档系统的全部可自动执行用例 | 排除 `MANUAL` / `UNIT` / `manual`；默认不跑场景，加 `--with-scenarios` 才加入未归档系统的场景。 |
+| `scripts/e2e.sh` | mock 核心规则 → TradeAgent 下单/支付/退款 → check 对账 → Radar smoke | 失败即停，输出步骤、单号、批次号、check run ID 与 Radar run ID。 |
+
+三个入口都支持 `--batch`（默认 `E2E-{env}-{yyyyMMdd}-{HHMMSS}`）、`--url`、`--dry-run` 等参数；
+批次号规范见 [docs/batch-numbering.md](docs/batch-numbering.md)，统一结论报告模板见
+[docs/e2e-report-template.md](docs/e2e-report-template.md)。
+
+```bash
+scripts/run_smoke.sh --dry-run              # 只列出将执行的用例，不创建运行
+scripts/run_smoke.sh                        # 创建运行并等待结束；失败时退出码非 0
+scripts/run_full.sh --with-scenarios
+scripts/e2e.sh --batch E2E-local-20261211-001
+```
+
+运行详情固定展示**批次号、运行 ID 和每个结果的用例 ID**；批次号缺失时显示「未指定」。
+断言结果在保留 `name` / `passed` / `error` 的同时提供结构化的
+`expected` / `actual` / `message`，界面直接展示期望值、实际值与失败说明。
 
 ## 备份与恢复
 
@@ -66,6 +91,8 @@ docker compose exec -T db pg_restore -U radar -d radar --clean --if-exists < bac
 .venv/bin/python -m pytest -q        # 后端单测
 npm --prefix web test                # 前端单测
 npm --prefix web run build           # 前端构建（产物 web/dist，唯一部署使用）
+scripts/run_smoke.sh                 # 可选：真实执行 smoke 核心链路（依赖 18080 / 8767）
+scripts/e2e.sh                       # 可选：四系统联调链路
 ```
 
 离线/内网环境用项目内脚本创建虚拟环境，默认只从 `wheelhouse/` 安装，不访问包索引：

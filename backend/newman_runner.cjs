@@ -204,7 +204,9 @@ function run(input) {
     if (!result.assertions.length && !input.hasAssertions) {
       const passed = result.response.status >= 200 && result.response.status < 300;
       result.assertions.push({name: 'Default HTTP status is 2xx', passed,
-        ...(!passed ? {error: 'HTTP 状态码为 ' + result.response.status} : {})});
+        expected: '2xx', actual: result.response.status,
+        ...(!passed ? {message: 'HTTP 状态码为 ' + result.response.status,
+                       error: 'HTTP 状态码为 ' + result.response.status} : {})});
       log('No assertions configured; default assertion verifies HTTP 2xx.');
     }
     if (failures.length || result.assertions.some(assertion => !assertion.passed)) result.status = 'failed';
@@ -224,7 +226,16 @@ function run(input) {
   emitter.on('assertion', (error, args) => {
     // A skipped assertion is never represented as a successful check.
     const assertion = {name: String(args.assertion || 'Postman assertion'), passed: !error && !args.skipped};
-    if (error || args.skipped) assertion.error = text(error && error.message || '断言被跳过');
+    if (error) {
+      // Chai/Postman exposes the compared values on the assertion error.
+      if (error.expected !== undefined) assertion.expected = error.expected;
+      if (error.actual !== undefined) assertion.actual = error.actual;
+    }
+    if (error || args.skipped) {
+      const message = text(error && error.message || '断言被跳过');
+      assertion.message = message;
+      assertion.error = message;
+    }
     if (result.assertions.length < 1000) result.assertions.push(assertion);
     else runtimeError = 'Too many Postman assertions (maximum 1000)';
   });

@@ -157,9 +157,12 @@ def _assert_response(result, assertions, scope, default=True):
     if not assertions and default and not result['assertions']:
         _log(result, 'No assertions configured; default assertion verifies HTTP 2xx.')
         passed = 200 <= response['status'] < 300
-        assertion = {'name': '默认断言：HTTP 状态码为 2xx', 'passed': passed}
+        assertion = {'name': '默认断言：HTTP 状态码为 2xx', 'passed': passed,
+                     'expected': '2xx', 'actual': response['status']}
         if not passed:
-            assertion['error'] = 'HTTP 状态码为 %s，期望 2xx' % response['status']
+            message = 'HTTP 状态码为 %s，期望 2xx' % response['status']
+            assertion['message'] = message
+            assertion['error'] = message
         result['assertions'].append(assertion)
     for assertion in assertions or []:
         kind = assertion.get('type', '')
@@ -168,23 +171,32 @@ def _assert_response(result, assertions, scope, default=True):
         entry = {'name': name, 'passed': False}
         try:
             expected = _resolve(assertion.get('expected'), scope)
+            entry['expected'] = expected
             if kind == 'status':
                 actual = response['status']
                 passed = actual == int(expected)
             elif kind == 'contains':
                 actual = response['body']
                 passed = str(expected) in actual
+                # 完整响应体可能很大，结构化 actual 只保留可展示的片段。
+                entry['actual'] = actual if len(actual) <= 500 else actual[:500] + '…'
             elif kind == 'json':
                 actual = _json_path(json.loads(response['body']), assertion.get('path', '$'))
                 passed = actual != expected if operator == 'ne' else actual == expected
             else:
                 raise ValueError('不支持的断言类型：' + str(kind))
+            if kind in ('status', 'json'):
+                entry['actual'] = actual
             entry['passed'] = passed
             if not passed:
                 template = '期望不等于 %r，实际 %r' if kind == 'json' and operator == 'ne' else '期望 %r，实际 %r'
-                entry['error'] = (template % (expected, actual))[:MAX_LOG_LENGTH]
+                message = (template % (expected, actual))[:MAX_LOG_LENGTH]
+                entry['message'] = message
+                entry['error'] = message
         except Exception as exc:
-            entry['error'] = str(exc)[:MAX_LOG_LENGTH]
+            message = str(exc)[:MAX_LOG_LENGTH]
+            entry['message'] = message
+            entry['error'] = message
         result['assertions'].append(entry)
     if any(not entry['passed'] for entry in result['assertions']):
         result['status'] = 'failed'
@@ -414,18 +426,22 @@ async def _browser(case, environment, variables, result, timeout):
                     await _browser_action(page.locator(step['selector']).first.fill(str(step.get('value', '')),
                                                                             timeout=remaining_ms), browser)
                 else:
-                    entry = {'name': action + ': ' + str(step.get('selector', step.get('value', ''))), 'passed': False}
+                    expected = str(step.get('value', ''))
+                    entry = {'name': action + ': ' + str(step.get('selector', expected)),
+                             'passed': False, 'expected': expected}
                     result['assertions'].append(entry)
                     try:
                         if action == 'expect_text':
                             await _browser_action(expect(page.locator(step['selector']).first).to_contain_text(
-                                str(step.get('value', '')), timeout=remaining_ms), browser)
+                                expected, timeout=remaining_ms), browser)
                         else:
-                            await _browser_action(expect(page).to_have_url(str(step.get('value', '')),
+                            await _browser_action(expect(page).to_have_url(expected,
                                                                          timeout=remaining_ms), browser)
                         entry['passed'] = True
                     except AssertionError as exc:
-                        entry['error'] = str(exc)[:MAX_LOG_LENGTH]
+                        message = str(exc)[:MAX_LOG_LENGTH]
+                        entry['message'] = message
+                        entry['error'] = message
                         result['status'] = 'failed'
                         break
             await capture_response()

@@ -238,6 +238,8 @@ class RunInput(Input):
     name: Text
     changeId: OptionalIdentifier = None
     environmentId: Identifier
+    # 跨系统 E2E 的逻辑批次号；仅用于展示与串联证据，不参与用例执行。
+    batchNo: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)]] = None
     caseIds: List[Identifier] = Field(default_factory=list, max_length=1000)
     scenarioIds: List[Identifier] = Field(default_factory=list, max_length=200)
     parallel: int = Field(default=1, ge=1, le=8, strict=True)

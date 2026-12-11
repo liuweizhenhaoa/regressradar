@@ -114,6 +114,14 @@ export interface Analysis {
   fileMatches?: { path: string; moduleIds: string[] }[];
 }
 export type RunStatus = 'queued' | 'running' | 'passed' | 'failed' | 'cancelled' | 'error';
+export interface ResultAssertion {
+  name: string;
+  passed: boolean;
+  error?: string;
+  expected?: unknown;
+  actual?: unknown;
+  message?: string;
+}
 export interface Result {
   id: string;
   caseId?: string;
@@ -121,7 +129,7 @@ export interface Result {
   name: string;
   status: RunStatus | 'blocked';
   durationMs: number;
-  assertions: { name: string; passed: boolean; error?: string }[];
+  assertions: ResultAssertion[];
   error?: string;
   logs: string[];
   request?: { method: string; url: string; headers: Record<string, string>; body: string };
@@ -151,6 +159,7 @@ export interface Run {
   id: string;
   name: string;
   status: RunStatus;
+  batchNo?: string;
   caseIds: string[];
   scenarioIds: string[];
   environmentId: string;
@@ -178,6 +187,7 @@ export interface RunPage {
 export interface RunInput {
   name: string;
   changeId?: string;
+  batchNo?: string;
   environmentId: string;
   caseIds: string[];
   scenarioIds: string[];
@@ -194,7 +204,7 @@ export interface QuickRequestResult {
   durationMs: number;
   request: { method?: string; url?: string };
   response: { status: number; headers: Record<string, string>; body: string } | null;
-  assertions: { name: string; passed: boolean; error?: string }[];
+  assertions: ResultAssertion[];
   logs: string[];
   error?: string;
 }
