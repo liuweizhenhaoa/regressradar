@@ -20,23 +20,24 @@ info() { printf '[start-all] %s\n' "$*"; }
 fail() { printf '[start-all] ERROR: %s\n' "$*" >&2; exit 1; }
 
 healthy() {
-  local url="$1" pattern="${2:-}" code
-  code="$(curl -sS -m 3 -o /tmp/start-all-health.$$ -w '%{http_code}' "$url" 2>/dev/null || true)"
-  [ "$code" = "200" ] || return 1
+  local url="$1" pattern="${2:-}"
+  curl -sf -m 3 -o /tmp/start-all-health.$$ "$url" 2>/dev/null || return 1
   [ -z "$pattern" ] || grep -q "$pattern" /tmp/start-all-health.$$
 }
 
 wait_healthy() {
   local name="$1" url="$2" pattern="${3:-}" limit="${4:-120}" log="${5:-}"
-  local i
+  local i started=$SECONDS elapsed
   for ((i = 1; i <= limit; i++)); do
     if healthy "$url" "$pattern"; then
-      info "$name is healthy: $url"
+      elapsed=$((SECONDS - started))
+      info "$name is healthy: $url（等待 ${elapsed}s）"
       return 0
     fi
     sleep 1
   done
-  printf '[start-all] ERROR: %s did not become healthy: %s\n' "$name" "$url" >&2
+  elapsed=$((SECONDS - started))
+  printf '[start-all] ERROR: %s did not become healthy after %ss: %s\n' "$name" "$elapsed" "$url" >&2
   if [ -n "$log" ] && [ -f "$log" ]; then
     printf '[start-all] last log lines (%s):\n' "$log" >&2
     tail -30 "$log" >&2 || true
