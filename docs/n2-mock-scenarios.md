@@ -2,15 +2,27 @@
 
 ## 现状
 
-在 TradeAgent 源码中检索 `X-Mock-Scenario` / `Mock-Scenario` **无命中**：
+首次检索 `X-Mock-Scenario` / `Mock-Scenario` **无命中**：
 
 ```bash
 grep -rn "X-Mock-Scenario\|Mock-Scenario" /Users/evans/code/person/TradeAgent/src/main/java
 # 无输出
 ```
 
-`TradeController#pay` 只按 `PayRequest` 处理请求，未读取该请求头。因此 4 条用例先落库，
-统一打 `pending` 标签，不纳入 76 条常规回归，也不改 TradeAgent 代码。
+后续 TradeAgent 增加了**出站**场景配置（`PaymentGatewayProperties.mockScenario`、
+`TRADE_PAYMENT_MOCK_SCENARIO`），但它是服务端全局配置，只把该值写给下游支付网关：
+
+```bash
+grep -rn "X-Mock-Scenario\|mockScenario" /Users/evans/code/person/TradeAgent/src/main/java
+# PaymentGatewayProperties.java / AbstractHttpChannelGateway.java：出站请求头
+grep -rn "RequestHeader" src/main/java | grep -i mock
+# 无输出
+```
+
+`TradeController#pay` 仍不读取客户端传入的 `X-Mock-Scenario`，运行中的容器也未设置
+`TRADE_PAYMENT_MOCK_SCENARIO`。因此 4 条用例先落库，统一打 `pending` 标签，不纳入
+76 条常规回归，也不改 TradeAgent 代码。按请求切换场景需要逐次重启 TradeAgent 容器
+改环境变量，不属于本轮可安全执行的路径。
 
 ## 用例
 
