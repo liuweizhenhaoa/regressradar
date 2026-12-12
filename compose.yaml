@@ -19,7 +19,8 @@ services:
     image: regressradar:local
     environment: &runtime
       RADAR_MODE: standalone
-      RADAR_WORKER: "0"
+      # standalone 单执行者：由 api 进程内联领取队列，不再起独立 worker 容器。
+      RADAR_WORKER: "1"
       RADAR_HOST: 0.0.0.0
       RADAR_ALLOWED_HOSTS: ${RADAR_ALLOWED_HOSTS:-localhost,127.0.0.1,::1}
       RADAR_DATA_DIR: /data
@@ -34,20 +35,6 @@ services:
       db:
         condition: service_healthy
     init: true
-    restart: unless-stopped
-  worker:
-    image: regressradar:local
-    command: ["python", "-m", "backend.worker"]
-    environment: *runtime
-    volumes:
-      - runtime_data:/data
-    depends_on:
-      api:
-        condition: service_healthy
-    init: true
-    healthcheck:
-      disable: true
-    shm_size: 1gb
     restart: unless-stopped
 volumes:
   postgres_data:

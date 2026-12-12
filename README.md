@@ -11,7 +11,7 @@ RegressRadar 自 2026-12-10 起只保留一个维护入口：`http://127.0.0.1:8
 | 入口 | `http://127.0.0.1:8767`（宿主机端口由本机 `.env` 的 `RADAR_PORT` 决定） |
 | 启动 | `docker compose up -d`（首次或改代码后先 `docker compose build api`） |
 | 存储 | PostgreSQL（compose `postgres_data` 卷） |
-| 执行器 | 独立 `worker` 容器 |
+| 执行器 | `api` 内置执行器（standalone 单执行者，不再单独起 worker 容器） |
 | 适用 | 日常使用、验收、真实执行；数据只有这一套 |
 
 - **只维护这一套数据**：8765 的 SQLite 库与 8767 的 PostgreSQL 互不相通，旧本地库不再同步、不再提供迁移入口。
@@ -27,8 +27,8 @@ RegressRadar 自 2026-12-10 起只保留一个维护入口：`http://127.0.0.1:8
 bash scripts/setup.sh                 # 生成 .env（随机数据库密码，不回显；默认 RADAR_PORT=8767）；已有 .env 会保留
 # 如端口被占用，编辑 .env 的 RADAR_PORT
 docker compose build api              # 构建镜像（前端构建 + Python 3.12 + Chromium）
-docker compose up -d                  # 端口取自 .env；api + worker + db 三容器
-curl http://127.0.0.1:8767/api/health # {"status":"ok","mode":"standalone","worker":false}
+docker compose up -d                  # 端口取自 .env；api + db 两容器，API 内联执行
+curl http://127.0.0.1:8767/api/health # {"status":"ok","mode":"standalone","worker":true}
 ```
 
 依赖：Docker（Compose v2）。更新代码后必须 `docker compose build api` 再 `docker compose up -d`，否则容器仍是旧 bundle。
@@ -79,7 +79,7 @@ scripts/e2e.sh --batch E2E-local-20261211-001
 
 ```bash
 docker compose exec -T db pg_dump -U radar -d radar -Fc > backups/radar-$(date +%Y%m%d-%H%M%S).dump
-# 恢复前先停止 api / worker
+# 恢复前先停止 api
 docker compose exec -T db pg_restore -U radar -d radar --clean --if-exists < backups/radar-<时间戳>.dump
 ```
 
