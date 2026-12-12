@@ -95,7 +95,8 @@ def capability_summary(results, case_index):
             name = info.get('capability') or ('未知能力' if module_id else '未关联能力')
             key = module_id or '__unassigned__'
             group = groups.setdefault(key, {'moduleId': module_id, 'capability': name, 'system': info.get('system'),
-                                            'total': 0, 'passed': 0, 'failed': 0, 'blocked': 0, 'items': []})
+                                            'total': 0, 'passed': 0, 'failed': 0, 'blocked': 0,
+                                            'skipped': 0, 'items': []})
             status = entry.get('status')
             group['total'] += 1
             if status == 'passed':
@@ -104,6 +105,8 @@ def capability_summary(results, case_index):
                 group['failed'] += 1
             elif status == 'blocked':
                 group['blocked'] += 1
+            elif status == 'skipped':
+                group['skipped'] += 1
             reason = entry.get('error') or next((a.get('error') for a in entry.get('assertions', []) if not a.get('passed')), '')
             group['items'].append({'resultId': result.get('id'), 'stepId': entry.get('id') if 'steps' in result else None,
                                    'name': entry.get('name', ''), 'status': status,
@@ -111,12 +114,12 @@ def capability_summary(results, case_index):
                                    'error': reason})
     for group in groups.values():
         group['status'] = ('failed' if group['failed'] else 'blocked' if group['blocked']
-                           else 'passed' if group['passed'] == group['total'] else 'pending')
+                           else 'passed' if group['passed'] + group['skipped'] == group['total'] else 'pending')
     return sorted(groups.values(), key=lambda g: (_VERDICT_ORDER[g['status']], g['capability'] == '未关联能力',
                                                   g['system'] or '', g['capability']))
 
 
-STATUS_LABELS = {'passed': '通过', 'failed': '失败', 'error': '错误', 'blocked': '阻塞',
+STATUS_LABELS = {'passed': '通过', 'failed': '失败', 'error': '错误', 'blocked': '阻塞', 'skipped': '跳过',
                  'cancelled': '已取消', 'queued': '排队中', 'running': '执行中', 'pending': '未完成'}
 _MD_BODY_LIMIT = 8000
 _BAD_STATUSES = ('failed', 'error', 'blocked')
@@ -164,8 +167,9 @@ def _context(run):
         items.append(('变更', str(run['changeTitle'])))
     stats = run.get('stats') or {}
     if stats:
-        items.append(('执行项统计（独立用例或场景）', '总计 %s · 通过 %s · 失败 %s · 阻塞 %s' % (
-            stats.get('total', 0), stats.get('passed', 0), stats.get('failed', 0), stats.get('blocked', 0))))
+        items.append(('执行项统计（独立用例或场景）', '总计 %s · 通过 %s · 失败 %s · 阻塞 %s · 跳过 %s' % (
+            stats.get('total', 0), stats.get('passed', 0), stats.get('failed', 0), stats.get('blocked', 0),
+            stats.get('skipped', 0))))
     items.append(('执行参数', '并发 %s · 失败重试 %s 次 · 失败即停 %s' % (
         run.get('parallel', 4), run.get('retries', 0), '开' if run.get('failFast') else '关')))
     wall = _wall_seconds(run)
@@ -204,6 +208,8 @@ def _md_detail(result, level=3, step_index=None):
              '结果：%s · 耗时：%s ms' % (_status_label(result.get('status')), result.get('durationMs', 0))]
     if result.get('error'):
         lines.append('错误：' + str(result['error']))
+    if result.get('skipReason'):
+        lines.append('跳过原因：' + str(result['skipReason']))
     lines += _md_http(result)
     if result.get('browserSteps'):
         lines.append('浏览器执行路径：')
@@ -217,8 +223,9 @@ def _md_detail(result, level=3, step_index=None):
     if result.get('assertions'):
         lines.append('断言：')
         for assertion in result['assertions']:
+            detail = ' · '.join(part for part in (_assertion_pair(assertion), assertion.get('error') or '') if part)
             lines.append('- [%s] %s%s' % ('通过' if assertion.get('passed') else '失败', assertion.get('name', ''),
-                                          ' · ' + str(assertion['error']) if assertion.get('error') else ''))
+                                          ' · ' + detail if detail else ''))
     if result.get('variables'):
         lines.append('提取变量（传递给后续步骤）：')
         lines += ['- %s = %s' % (key, _variable_text(value)) for key, value in result['variables'].items()]
@@ -270,8 +277,9 @@ def _md_capability(summary):
         label = '能力「%s」' % group['capability'] if group['moduleId'] or group['capability'] == '未知能力' else group['capability']
         if group['system']:
             label += '（系统 %s）' % group['system']
-        lines.append('- %s：判定 %s · 总 %d · 通过 %d · 失败 %d · 阻塞 %d' % (
-            label, VERDICT_LABELS[group['status']], group['total'], group['passed'], group['failed'], group['blocked']))
+        lines.append('- %s：判定 %s · 总 %d · 通过 %d · 失败 %d · 阻塞 %d · 跳过 %d' % (
+            label, VERDICT_LABELS[group['status']], group['total'], group['passed'], group['failed'], group['blocked'],
+            group.get('skipped', 0)))
         for item in group['items']:
             lines.append('  - %s%s：%s' % (item['name'], '（%s）' % item['source'] if item['source'] else '', item['status']))
     return lines + ['']
@@ -342,13 +350,32 @@ def _http_html(result):
     return ''.join(parts)
 
 
+def _assertion_value(value):
+    if isinstance(value, str):
+        return value
+    try:
+        return json.dumps(value, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _assertion_pair(assertion):
+    parts = []
+    if 'expected' in assertion:
+        parts.append('期望 %s' % _assertion_value(assertion['expected']))
+    if 'actual' in assertion:
+        parts.append('实际 %s' % _assertion_value(assertion['actual']))
+    return ' · '.join(parts)
+
+
 def _assertions_html(assertions):
     if not assertions:
         return ''
     rows = ''.join('<tr><td>%s</td><td>%s</td><td>%s</td></tr>' % (
         _badge('passed' if assertion.get('passed') else 'failed'), _esc(assertion.get('name', '')),
-        _esc(assertion.get('error') or '')) for assertion in assertions)
-    return '<p class="sublabel">断言</p><table><thead><tr><th>结果</th><th>断言</th><th>期望 vs 实际</th></tr></thead><tbody>%s</tbody></table>' % rows
+        _esc(' · '.join(part for part in (_assertion_pair(assertion), assertion.get('error') or '') if part)))
+        for assertion in assertions)
+    return '<p class="sublabel">断言</p><table><thead><tr><th>结果</th><th>断言</th><th>期望 vs 实际 / 错误</th></tr></thead><tbody>%s</tbody></table>' % rows
 
 
 def _variables_html(variables):
@@ -391,6 +418,8 @@ def _detail_html(result, step_index=None):
              '<p class="meta">耗时 %s ms</p>' % _esc(result.get('durationMs', 0))]
     if result.get('error'):
         parts.append('<p class="error">%s</p>' % _esc(result['error']))
+    if result.get('skipReason'):
+        parts.append('<p class="meta">跳过原因：%s</p>' % _esc(result['skipReason']))
     parts.append(_http_html(result))
     parts.append(_browser_path_html(result.get('browserSteps')))
     parts.append(_assertions_html(result.get('assertions')))
@@ -436,9 +465,10 @@ def _capability_html(summary):
             label += '（系统 %s）' % group['system']
         items = ''.join('<li>%s%s：%s</li>' % (_esc(item['name']), '（%s）' % _esc(item['source']) if item['source'] else '',
                                               _esc(_status_label(item['status']))) for item in group['items'])
-        rows.append('<tr><td>%s</td><td>%s</td><td>%d / %d / %d / %d</td><td><ul class="compact">%s</ul></td></tr>' % (
-            _esc(label), _badge(group['status']), group['total'], group['passed'], group['failed'], group['blocked'], items))
-    return '<h2>能力汇总</h2><p class="meta">能力计数单位：叶子用例/步骤</p><table><thead><tr><th>能力</th><th>判定</th><th>总 / 通过 / 失败 / 阻塞</th><th>用例</th></tr></thead><tbody>%s</tbody></table>' % ''.join(rows)
+        rows.append('<tr><td>%s</td><td>%s</td><td>%d / %d / %d / %d / %d</td><td><ul class="compact">%s</ul></td></tr>' % (
+            _esc(label), _badge(group['status']), group['total'], group['passed'], group['failed'], group['blocked'],
+            group.get('skipped', 0), items))
+    return '<h2>能力汇总</h2><p class="meta">能力计数单位：叶子用例/步骤</p><table><thead><tr><th>能力</th><th>判定</th><th>总 / 通过 / 失败 / 阻塞 / 跳过</th><th>用例</th></tr></thead><tbody>%s</tbody></table>' % ''.join(rows)
 
 
 _REPORT_CSS = '''body{background:#f2f4f7;color:#0c1424;font:15px/1.7 system-ui;margin:0;padding:32px}

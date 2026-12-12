@@ -127,6 +127,36 @@ def test_html_report_uses_light_product_theme():
     assert '#f2f4f7' in out and '#0c1424' in out
 
 
+def test_report_shows_expected_and_actual_for_passed_assertions():
+    from backend.report import render_report
+    run = {'id': 'r', 'name': 'pass', 'status': 'passed', 'logs': [],
+           'stats': {'total': 1, 'passed': 1, 'failed': 0, 'blocked': 0, 'skipped': 0},
+           'results': [{'name': '健康检查', 'status': 'passed', 'assertions': [
+               {'name': 'status', 'passed': True, 'expected': 200, 'actual': 200},
+               {'name': 'json: code', 'passed': True, 'expected': 0, 'actual': 0}]}]}
+    for kind in ('html', 'md'):
+        out = render_report(run, kind)
+        assert '期望 200' in out and '实际 200' in out
+        assert '期望 0' in out and '实际 0' in out
+    # 旧结果没有 expected/actual 时不得报错或伪造值。
+    legacy = {'id': 'r', 'name': 'legacy', 'status': 'passed', 'logs': [],
+              'results': [{'name': '旧结果', 'status': 'passed', 'assertions': [{'name': 'status', 'passed': True}]}]}
+    assert '旧结果' in render_report(legacy, 'html')
+
+
+def test_report_labels_skipped_and_keeps_it_out_of_failures():
+    from backend.report import render_report
+    run = {'id': 'r', 'name': 'skip', 'status': 'passed', 'logs': [],
+           'stats': {'total': 2, 'passed': 1, 'failed': 0, 'blocked': 0, 'skipped': 1},
+           'results': [{'name': '通过项', 'status': 'passed', 'assertions': []},
+                       {'name': 'Agent 对话', 'status': 'skipped', 'skipReason': '环境缺少变量 DASHSCOPE_API_KEY'}]}
+    for kind in ('html', 'md'):
+        out = render_report(run, kind)
+        assert '跳过' in out and 'DASHSCOPE_API_KEY' in out
+        assert '总计 2' in out and '跳过 1' in out
+    assert '失败与阻塞' not in render_report(run, 'md')
+
+
 def test_report_contains_scenario_steps_and_actual_assertions():
     from backend.report import render_report
     run = {'id': 'r', 'name': 'chain', 'status': 'failed', 'results': [{'name': '主链路', 'status': 'failed', 'steps': [{'name': '登录', 'status': 'passed', 'assertions': [{'name': 'status = 200', 'passed': True}]}, {'name': '支付', 'status': 'failed', 'error': '余额不足', 'assertions': []}]}], 'logs': []}
