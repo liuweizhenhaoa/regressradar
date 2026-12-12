@@ -6,10 +6,10 @@
 
 **唯一入口：`http://127.0.0.1:8767`。8765 不再维护，也不再启动。**
 
-- 运行形态：Docker Compose（`api` + `worker` + `db`），PostgreSQL 持久化，`restart: unless-stopped`。
+- 运行形态：Docker Compose（`api` + `db`），PostgreSQL 持久化，`restart: unless-stopped`；回归由 `api` 内联执行（standalone 单执行者），不再运行独立 worker 容器。
 - 启停：`docker compose up -d` / `docker compose down`；改代码后 `docker compose build api && docker compose up -d`。
 - 数据：只有 8767 的 PostgreSQL 一套；历史 8765 SQLite 库不再同步、不再迁移。
-- 健康检查：`curl http://127.0.0.1:8767/api/health` → `{"status":"ok","mode":"standalone","worker":false}`。
+- 健康检查：`curl http://127.0.0.1:8767/api/health` → `{"status":"ok","mode":"standalone","worker":true}`。
 - 端口：宿主机端口取自 `.env` 的 `RADAR_PORT`（当前 8767）；容器内部仍监听 8765，由 compose 映射，内部端口不是对外入口。
 
 ### 8765 的历史状态
@@ -51,4 +51,4 @@ npm --prefix web run build
 curl http://127.0.0.1:8767/api/health
 ```
 
-计数基线：系统 4（在用 1 + 归档 3）、用例 96、场景 14。归档/密钥操作不得改变用例与场景计数。
+计数基线：系统 4（在用 1 + 归档 3）、用例 100（96 条试点 + N2 的 4 条 pending 异常支付用例）、场景 14。归档/密钥操作不得改变用例与场景计数。
