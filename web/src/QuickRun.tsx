@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Zap } from 'lucide-react';
 import { validateRun, runSystemIds, environmentsForRun } from './domain';
 import { EnvironmentEditor } from './Environments';
-import { readRunPrefs, writeRunPrefs } from './prefs';
+import { patchRunPrefs, readRunPrefs } from './prefs';
 import { useAction, useData, useStore } from './store';
 import { Alert, Badge, Button, Modal, SelectField, TextField } from './ui';
 import type { Run, RunInput } from './types';
@@ -56,7 +56,7 @@ export function QuickRun({ initial, onClose }: { initial: QuickScope; onClose: (
       if (errors.length) throw new Error(errors.join(' '));
       if (!environment) throw new Error('所选环境已不存在或不匹配当前范围，请重新选择或创建环境。');
       const run = await mutate<Run>('/runs', input);
-      writeRunPrefs({ environmentId, parallel: prefs.parallel, retries: prefs.retries, failFast: prefs.failFast });
+      patchRunPrefs({ environmentId, parallel: prefs.parallel, retries: prefs.retries, failFast: prefs.failFast });
       notify('回归任务已创建，开始执行');
       onClose();
       navigate(`/runs/${run.id}`);

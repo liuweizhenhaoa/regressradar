@@ -16,7 +16,7 @@ import {
   environmentsForRun,
   parseScopeParams,
 } from './domain';
-import { readRunPrefs, writeRunPrefs } from './prefs';
+import { patchRunPrefs, readRunPrefs, rememberEnvironment } from './prefs';
 import { useAction, useData, useStore } from './store';
 import { Alert, Badge, Button, Empty, Field, PageHeader, Panel, SelectField, TextField, options } from './ui';
 import type { Analysis, Bootstrap, Run, RunInput } from './types';
@@ -92,6 +92,7 @@ export function RegressionPage() {
   const [params, setParams] = useSearchParams();
   const action = useAction();
   const [initial] = useState(() => wizardStart(params, data));
+  const [savedPrefs] = useState(() => readRunPrefs());
   const [draftNotice, setDraftNotice] = useState(initial.notice);
   const [createEnv, setCreateEnv] = useState(false);
   const [selectedOnly, setSelectedOnly] = useState(false);
@@ -121,7 +122,9 @@ export function RegressionPage() {
   const [caseIds, setCaseIds] = useState<string[]>(initial.caseIds);
   const [scenarioIds, setScenarioIds] = useState<string[]>(initial.scenarioIds);
   const [query, setQuery] = useState('');
-  const [systemId, setSystemId] = useState('');
+  const [systemId, setSystemId] = useState(() =>
+    data.systems.some((system) => system.id === savedPrefs.systemId && !system.archived) ? savedPrefs.systemId : '',
+  );
   const [priority, setPriority] = useState('');
   const [environmentId, setEnvironmentId] = useState(initial.environmentId);
   const [name, setName] = useState(initial.step === 2 ? '回归验证' : '');
@@ -135,6 +138,25 @@ export function RegressionPage() {
   useEffect(() => {
     if (environmentId && !envOptions.some((e) => e.id === environmentId)) setEnvironmentId('');
   }, [environmentId, envOptions]);
+  // 三平台来回切换时，按系统恢复各自最近使用的环境，避免反复重记 ID。
+  // 首次进入若已显式指定环境（来自快速回归/向导），保留显式选择，不被历史记忆覆盖。
+  const restoredOnce = useRef(false);
+  useEffect(() => {
+    patchRunPrefs({ systemId });
+    if (!systemId) return;
+    if (!restoredOnce.current) {
+      restoredOnce.current = true;
+      if (initial.environmentId) return;
+    }
+    const remembered = readRunPrefs().environmentBySystem[systemId];
+    if (remembered && remembered !== environmentId && data.environments.some((env) => env.id === remembered)) {
+      setEnvironmentId(remembered);
+    }
+  }, [systemId]);
+  useEffect(() => {
+    const env = data.environments.find((item) => item.id === environmentId);
+    if (env?.systemId) rememberEnvironment(env.systemId, environmentId);
+  }, [environmentId, data.environments]);
   useEffect(() => {
     const nextCases = existingIds(caseIds, data.cases);
     const nextScenarios = existingIds(scenarioIds, data.scenarios);
@@ -339,7 +361,7 @@ export function RegressionPage() {
       try {
         sessionStorage.removeItem(DRAFT_KEY);
       } catch {}
-      writeRunPrefs({ environmentId, parallel, retries, failFast });
+      patchRunPrefs({ environmentId, parallel, retries, failFast });
       notify('回归任务已创建，开始执行');
       navigate(`/runs/${run.id}`);
     });
