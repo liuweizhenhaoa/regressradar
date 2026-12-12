@@ -84,7 +84,7 @@ class Store:
 
     def create_run(self, payload):
         run = copy.deepcopy(payload)
-        run.update(id=uuid.uuid4().hex, status='queued', createdAt=timestamp(), startedAt=None, finishedAt=None, results=[], logs=['任务已进入持久化队列'], stats={'total': 0, 'passed': 0, 'failed': 0, 'blocked': 0}, cancelRequested=False)
+        run.update(id=uuid.uuid4().hex, status='queued', createdAt=timestamp(), startedAt=None, finishedAt=None, results=[], logs=['任务已进入持久化队列'], stats={'total': 0, 'passed': 0, 'failed': 0, 'blocked': 0, 'skipped': 0}, cancelRequested=False)
         with self.engine.begin() as conn:
             conn.execute(insert(self.jobs).values(id=run['id'], status='queued', payload=self._encode(run), created=time.time(), cancel=0))
         return run

@@ -275,6 +275,9 @@ def case_payload(existing, new_request):
         payload['extract'] = existing['extract']
     if existing.get('assertions') is not None:
         payload['assertions'] = existing['assertions']
+    # 保留 N5 的环境缺变量跳过规则，避免每轮造数把它清掉。
+    if existing.get('skipWhen') is not None:
+        payload['skipWhen'] = existing['skipWhen']
     payload['request'] = new_request
     return payload
 

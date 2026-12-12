@@ -52,7 +52,8 @@ async def execute_run(store, run, executor=None, shutdown=None):
         results = run['results']
         run['stats'] = {'total': len(results), 'passed': sum(r['status'] == 'passed' for r in results),
                         'failed': sum(r['status'] in ('failed', 'error') for r in results),
-                        'blocked': sum(r['status'] == 'blocked' for r in results)}
+                        'blocked': sum(r['status'] == 'blocked' for r in results),
+                        'skipped': sum(r['status'] == 'skipped' for r in results)}
         store.update_run(run)
 
     async def watch():
@@ -134,11 +135,13 @@ async def execute_run(store, run, executor=None, shutdown=None):
                     entry.update(await attempt(definition, context, step.get('extract', []), step.get('variables', {})))
                     if entry['status'] == 'passed':
                         variables.update(entry.get('variables', {}))
-                    else:
+                    elif entry['status'] != 'skipped':
                         halted = True
                     save()
                 statuses = [step['status'] for step in result['steps']]
-                status = 'cancelled' if cancel.is_set() else 'error' if 'error' in statuses else 'failed' if 'failed' in statuses else 'blocked' if 'blocked' in statuses else 'passed'
+                status = ('cancelled' if cancel.is_set() else 'error' if 'error' in statuses
+                          else 'failed' if 'failed' in statuses else 'blocked' if 'blocked' in statuses
+                          else 'skipped' if statuses and all(item == 'skipped' for item in statuses) else 'passed')
                 result.update(status=status, durationMs=sum(s.get('durationMs', 0) for s in result['steps']))
                 result['assertions'] = [a for step in result['steps'] for a in step.get('assertions', [])]
             result['finishedAt'] = timestamp()
@@ -146,7 +149,6 @@ async def execute_run(store, run, executor=None, shutdown=None):
             if result['status'] in ('failed', 'error', 'blocked') and run.get('failFast'):
                 failed_fast.set()
             save()
-
     work = []
     for identifier in run.get('caseIds', []):
         definition = cases[identifier]
@@ -164,7 +166,7 @@ async def execute_run(store, run, executor=None, shutdown=None):
         await asyncio.wait_for(asyncio.gather(*(execute_item(result, case, scenario) for result, case, scenario in work)), timeout=3600)
         if cancel.is_set() or store.is_cancelled(run['id']):
             run['status'] = 'cancelled'
-        elif not work or any(result['status'] != 'passed' for result in run['results']):
+        elif not work or any(result['status'] in ('failed', 'error', 'blocked') for result in run['results']):
             run['status'] = 'failed'
         else:
             run['status'] = 'passed'

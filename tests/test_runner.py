@@ -164,6 +164,36 @@ async def test_http_bad_assertions_are_failed(server):
 
 
 @pytest.mark.asyncio
+async def test_skip_when_env_missing_never_sends_request(server, monkeypatch):
+    base, requests = server
+    monkeypatch.delenv('RADAR_TEST_MISSING_KEY', raising=False)
+    case = http_case(skipWhen={'envMissing': ['RADAR_TEST_MISSING_KEY']})
+    result = await execute(case, {'baseUrl': base, 'variables': {}, 'secrets': {}})
+    assert result['status'] == 'skipped'
+    assert 'RADAR_TEST_MISSING_KEY' in result['skipReason']
+    assert result['assertions'] == [] and requests == []
+    supplied = await execute(case, {'baseUrl': base, 'variables': {}, 'secrets': {'RADAR_TEST_MISSING_KEY': 'value'}})
+    assert supplied['status'] == 'passed', supplied
+    assert len(requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_passed_assertions_record_expected_and_actual(server):
+    base, _ = server
+    result = await execute(http_case(assertions=[
+        {'type': 'status', 'expected': 200},
+        {'type': 'json', 'path': 'nested.items[0].id', 'expected': 7},
+        {'type': 'contains', 'expected': 'abc-123'}]), {'baseUrl': base, 'variables': {}})
+    assert result['status'] == 'passed'
+    expected = [a.get('expected') for a in result['assertions']]
+    actual = [a.get('actual') for a in result['assertions']]
+    assert expected == [200, 7, 'abc-123']
+    assert actual[0] == 200 and actual[1] == 7 and 'abc-123' in actual[2]
+    # 旧结果缺少 expected/actual 时报告仍应可读，结构扩展保持向后兼容。
+    assert all('passed' in assertion for assertion in result['assertions'])
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('path,status', [('/data', 'passed'), ('/bad', 'failed')])
 async def test_no_assertions_discloses_default_2xx(server, path, status):
     result = await execute(http_case(path), {'baseUrl': server[0]})

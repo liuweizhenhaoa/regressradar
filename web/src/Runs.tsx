@@ -150,6 +150,7 @@ export function RunTable({
                   <span className="muted"> / {run.stats.total}</span>
                   {run.stats.failed > 0 && <span className="text-danger"> · {run.stats.failed} 失败</span>}
                   {run.stats.blocked > 0 && <span className="text-warning"> · {run.stats.blocked} 阻塞</span>}
+                  {(run.stats.skipped || 0) > 0 && <span className="muted"> · {run.stats.skipped} 跳过</span>}
                 </td>
                 {!compact && <td>{data.environments.find((e) => e.id === run.environmentId)?.name || '环境已删除'}</td>}
                 <td className="text-sm muted" title={formatDate(run.createdAt)}>
@@ -577,7 +578,7 @@ function RunSide({
           items={[
             ['状态', <Badge value={run.status} />],
             ['结果', `${run.stats.passed} / ${run.stats.total} 通过`],
-            ['失败 / 阻塞', `${run.stats.failed} / ${run.stats.blocked}`],
+            ['失败 / 阻塞 / 跳过', `${run.stats.failed} / ${run.stats.blocked} / ${run.stats.skipped || 0}`],
             ['耗时', durationLabel(run.startedAt, run.finishedAt) || '—'],
             ['环境', data.environments.find((e) => e.id === run.environmentId)?.name || '环境已删除'],
             ['批次号', run.batchNo || '未指定'],
@@ -828,6 +829,7 @@ function ResultView({
       </summary>
       <div className="details-content result-body stack">
         {result.error && <Alert>{displayResultError(result.error)}</Alert>}
+        {result.skipReason && <p className="text-sm muted wrap">{result.skipReason}</p>}
         <div className="inline text-sm result-source">
           {result.caseId ? (
             <>
@@ -1149,6 +1151,7 @@ export function RunDetail() {
               ['通过', run.stats.passed],
               ['失败', run.stats.failed],
               ['阻塞', run.stats.blocked],
+              ['跳过', run.stats.skipped || 0],
             ].map(([label, value]) => (
               <div key={label}>
                 <div className="muted text-sm">{label}</div>
@@ -1159,7 +1162,7 @@ export function RunDetail() {
           <p className="text-sm muted">每个独立用例或场景计为 1 个执行项；场景内步骤不重复计入总计。</p>
           <div
             className="progress"
-            aria-label={`总计 ${run.stats.total} 个执行项，通过 ${run.stats.passed}，失败 ${run.stats.failed}，阻塞 ${run.stats.blocked}`}
+            aria-label={`总计 ${run.stats.total} 个执行项，通过 ${run.stats.passed}，失败 ${run.stats.failed}，阻塞 ${run.stats.blocked}，跳过 ${run.stats.skipped || 0}`}
           >
             <span style={{ width: `${Math.min(100, (run.stats.passed / total) * 100)}%` }} />
             <span className="failed" style={{ width: `${Math.min(100, (run.stats.failed / total) * 100)}%` }} />
@@ -1215,6 +1218,7 @@ export function RunDetail() {
                         </span>
                         {group.failed > 0 && <span className="meta-assert bad">{group.failed} 失败</span>}
                         {group.blocked > 0 && <span>{group.blocked} 阻塞</span>}
+                        {(group.skipped || 0) > 0 && <span>{group.skipped} 跳过</span>}
                       </span>
                     </summary>
                     <div className="details-content stack">

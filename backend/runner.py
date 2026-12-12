@@ -479,6 +479,21 @@ async def _controlled(operation, timeout, cancel_event, grace=0):
         await asyncio.gather(*[pending for pending in (task, cancellation) if pending], return_exceptions=True)
 
 
+def _skip_missing(case, environment, variables):
+    """Variables required to run the case that are absent from env, secrets and process env."""
+    rule = case.get('skipWhen')
+    if not isinstance(rule, dict):
+        return []
+    required = rule.get('envMissing')
+    if not isinstance(required, (list, tuple)):
+        required = [required] if required else []
+    available = set(environment.get('variables') or {})
+    available.update(environment.get('secrets') or {})
+    available.update(variables or {})
+    available.update(os.environ)
+    return [str(name) for name in required if name and str(name) not in available]
+
+
 async def execute_case(case: dict, environment: dict, collection: Optional[dict] = None,
                        variables: Optional[dict] = None,
                        cancel_event: Optional[asyncio.Event] = None,
@@ -489,6 +504,12 @@ async def execute_case(case: dict, environment: dict, collection: Optional[dict]
     try:
         if cancel_event is not None and cancel_event.is_set():
             raise ExecutionCancelled('执行开始前已取消')
+        missing = _skip_missing(case, environment, variables)
+        if missing:
+            reason = '环境缺少变量 %s，按 skipWhen 跳过' % '、'.join(missing)
+            result.update(status='skipped', skipReason=reason, durationMs=0)
+            _log(result, reason)
+            return result
         automation = str(case.get('automation') or '').lower()
         if str(case.get('type') or '').upper() in ('MANUAL', 'UNIT') or automation not in ('http', 'postman', 'browser'):
             raise Blocked('手动 / UNIT 用例或未配置执行方式的用例不能自动执行')

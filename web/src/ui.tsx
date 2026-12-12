@@ -12,6 +12,7 @@ import {
   Copy,
   Inbox,
   LoaderCircle,
+  MinusCircle,
   Pencil,
   Trash2,
   X,
@@ -124,6 +125,7 @@ const statuses: Record<string, string> = {
   error: '错误',
   cancelled: '已取消',
   blocked: '阻塞',
+  skipped: '跳过',
   rules: '规则分析（未启用模型）',
   llm: '模型分析',
 };
@@ -141,6 +143,7 @@ const statusIcons: Record<string, typeof CheckCircle2> = {
   error: AlertCircle,
   cancelled: Ban,
   blocked: AlertTriangle,
+  skipped: MinusCircle,
   queued: Clock,
   running: LoaderCircle,
 };

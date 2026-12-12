@@ -127,10 +127,11 @@ export interface Result {
   caseId?: string;
   scenarioId?: string;
   name: string;
-  status: RunStatus | 'blocked';
+  status: RunStatus | 'blocked' | 'skipped';
   durationMs: number;
   assertions: ResultAssertion[];
   error?: string;
+  skipReason?: string;
   logs: string[];
   request?: { method: string; url: string; headers: Record<string, string>; body: string };
   response?: { status: number; headers?: Record<string, string>; body: unknown };
@@ -153,6 +154,7 @@ export interface CapabilitySummaryGroup {
   passed: number;
   failed: number;
   blocked: number;
+  skipped?: number;
   items: CapabilitySummaryItem[];
 }
 export interface Run {
@@ -169,7 +171,7 @@ export interface Run {
   finishedAt?: string;
   results: Result[];
   logs: string[];
-  stats: { total: number; passed: number; failed: number; blocked: number };
+  stats: { total: number; passed: number; failed: number; blocked: number; skipped?: number };
   capabilitySummary?: CapabilitySummaryGroup[];
   configurationChanges?: string[];
 }

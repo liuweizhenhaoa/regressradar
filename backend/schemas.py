@@ -146,6 +146,12 @@ class BrowserStepInput(Input):
         return self
 
 
+class SkipWhenInput(Input):
+    # 环境缺少任一变量时跳过该用例；跳过不是失败，也不计入通过率分母的失败项。
+    envMissing: List[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]] = Field(
+        default_factory=list, max_length=20)
+
+
 class CaseInput(Entity):
     title: Text
     systemId: Identifier
@@ -162,6 +168,7 @@ class CaseInput(Entity):
     browserSteps: List[BrowserStepInput] = Field(default_factory=list)
     collectionId: OptionalIdentifier = None
     itemId: OptionalIdentifier = None
+    skipWhen: Optional[SkipWhenInput] = None
 
     @model_validator(mode='after')
     def supported_executor(self):

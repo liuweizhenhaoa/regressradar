@@ -84,6 +84,25 @@ async def test_cancel_running_job_stops_executor_and_pending_cases(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_skipped_case_does_not_fail_run_and_is_counted(tmp_path):
+    from backend.worker import execute_run
+    store = store_for(tmp_path)
+
+    async def executor(case, environment, **kwargs):
+        if case['id'] == 'skip':
+            return {'status': 'skipped', 'skipReason': '环境缺少变量 DASHSCOPE_API_KEY', 'durationMs': 0, 'assertions': []}
+        return {'status': 'passed', 'durationMs': 1, 'assertions': []}
+
+    run = job(store, [{'id': 'a', 'title': 'pass'}, {'id': 'skip', 'title': 'skip'}], parallel=1)
+    await execute_run(store, run, executor=executor)
+    actual = store.get_run(run['id'])
+    assert actual['status'] == 'passed'
+    assert actual['stats'] == {'total': 2, 'passed': 1, 'failed': 0, 'blocked': 0, 'skipped': 1}
+    assert [r['status'] for r in actual['results']] == ['passed', 'skipped']
+    assert actual['results'][1]['skipReason']
+
+
+@pytest.mark.asyncio
 async def test_fail_fast_and_unconfigured_cases_are_not_passed(tmp_path):
     from backend.worker import execute_run
     store = store_for(tmp_path)
