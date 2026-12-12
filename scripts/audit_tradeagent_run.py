@@ -87,6 +87,9 @@ def audit(run):
         view = business_view(result)
         bucket = variants.setdefault(variant, Counter())
         bucket[result['status']] += 1
+        # skipped 没有发起请求，不参与业务结果审计，也不能算成假通过/失败。
+        if result.get('status') == 'skipped':
+            continue
         passed = result['status'] == 'passed'
         if variant == 'normal':
             proper = view['businessSuccess']
