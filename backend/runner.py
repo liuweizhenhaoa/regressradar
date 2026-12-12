@@ -183,9 +183,13 @@ def _assert_response(result, assertions, scope, default=True):
             elif kind == 'json':
                 actual = _json_path(json.loads(response['body']), assertion.get('path', '$'))
                 passed = actual != expected if operator == 'ne' else actual == expected
+            elif kind == 'duration':
+                actual = response.get('elapsedMs')
+                low, high = expected
+                passed = actual is not None and low <= actual <= high
             else:
                 raise ValueError('不支持的断言类型：' + str(kind))
-            if kind in ('status', 'json'):
+            if kind in ('status', 'json', 'duration'):
                 entry['actual'] = actual
             entry['passed'] = passed
             if not passed:
@@ -231,6 +235,7 @@ async def _http(case, environment, variables, result, timeout):
     shown = body.decode('utf-8', errors='replace') if isinstance(body, bytes) else body
     result['request'] = {'method': method, 'url': url, 'headers': headers,
                          'body': shown[:MAX_BODY] if shown is not None else None}
+    started = time.monotonic()
     async with httpx.AsyncClient(timeout=timeout, trust_env=False, follow_redirects=False) as client:
         async with client.stream(method, url, headers=headers, content=body) as response:
             chunks = bytearray()
@@ -240,7 +245,8 @@ async def _http(case, environment, variables, result, timeout):
                     _log(result, 'Response body truncated at %s bytes.' % MAX_BODY)
                     break
             result['response'] = {'status': response.status_code, 'headers': dict(response.headers),
-                                  'body': bytes(chunks[:MAX_BODY]).decode(response.encoding or 'utf-8', errors='replace')}
+                                  'body': bytes(chunks[:MAX_BODY]).decode(response.encoding or 'utf-8', errors='replace'),
+                                  'elapsedMs': round((time.monotonic() - started) * 1000, 2)}
     _assert_response(result, case.get('assertions'), scope)
     _extract(result, case.get('extract'))
 

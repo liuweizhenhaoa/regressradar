@@ -275,9 +275,18 @@ export function validateCase(value: unknown): string[] {
     if (!Array.isArray(value.assertions)) errors.push('断言必须为数组。');
     else
       for (const a of value.assertions) {
-        if (!isRecord(a) || !['status', 'json', 'contains'].includes(String(a.type)) || !('expected' in a))
-          errors.push('每条断言需要 type（status/json/contains）和 expected。');
+        if (!isRecord(a) || !['status', 'json', 'contains', 'duration'].includes(String(a.type)) || !('expected' in a))
+          errors.push('每条断言需要 type（status/json/contains/duration）和 expected。');
         else if (a.type === 'json' && !a.path) errors.push('JSON 断言需要 path。');
+        else if (
+          a.type === 'duration' &&
+          (!Array.isArray(a.expected) ||
+            a.expected.length !== 2 ||
+            a.expected.some((v) => typeof v !== 'number' || !Number.isFinite(v)) ||
+            a.expected[0] < 0 ||
+            a.expected[0] > a.expected[1])
+        )
+          errors.push('耗时断言 expected 必须是 [最小毫秒, 最大毫秒] 且最小值不大于最大值。');
         else if (a.op !== undefined && !['eq', 'ne'].includes(String(a.op))) errors.push('断言 op 仅支持 eq / ne。');
         else if (a.op === 'ne' && a.type !== 'json') errors.push('只有 JSON 断言支持 ne（不等于）比较。');
       }
@@ -357,7 +366,7 @@ const AUTOMATION_LABELS: Record<string, string> = { http: 'HTTP', browser: '浏�
 export function automationLabel(value: string): string {
   return AUTOMATION_LABELS[value] || value;
 }
-const ASSERTION_LABELS: Record<string, string> = { status: '状态码', json: 'JSON 字段', 'json≠': 'JSON 字段≠', contains: '内容包含' };
+const ASSERTION_LABELS: Record<string, string> = { status: '状态码', json: 'JSON 字段', 'json≠': 'JSON 字段≠', contains: '内容包含', duration: '耗时' };
 export function assertionLabel(value: string): string {
   if (ASSERTION_LABELS[value]) return ASSERTION_LABELS[value];
   const split = value.indexOf(': ');

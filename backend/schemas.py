@@ -101,7 +101,7 @@ class RequestInput(Input):
 
 
 class AssertionInput(Input):
-    type: Literal['status', 'json', 'contains']
+    type: Literal['status', 'json', 'contains', 'duration']
     path: Optional[str] = None
     expected: Any = None
     op: Literal['eq', 'ne'] = 'eq'
@@ -110,6 +110,16 @@ class AssertionInput(Input):
     def op_only_for_json(self):
         if self.op != 'eq' and self.type != 'json':
             raise ValueError('只有 JSON 断言支持 ne（不等于）比较。')
+        return self
+
+    @model_validator(mode='after')
+    def duration_range(self):
+        if self.type == 'duration':
+            values = self.expected
+            if (not isinstance(values, list) or len(values) != 2
+                    or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in values)
+                    or values[0] < 0 or values[0] > values[1]):
+                raise ValueError('耗时断言的 expected 必须是 [最小毫秒, 最大毫秒] 且最小值不大于最大值。')
         return self
 
 

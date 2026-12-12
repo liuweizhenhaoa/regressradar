@@ -407,6 +407,9 @@ describe('presentation labels and diff rendering', () => {
       .some(e => e.includes('只有 JSON 断言支持 ne')));
     assert.ok(validateCase({ ...base, assertions: [{ type: 'json', path: 'code', expected: 0, op: 'gt' }] })
       .some(e => e.includes('op 仅支持 eq / ne')));
+    assert.deepEqual(validateCase({ ...base, assertions: [{ type: 'duration', expected: [4500, 15000] }] }), []);
+    assert.ok(validateCase({ ...base, assertions: [{ type: 'duration', expected: [2000, 1000] }] })
+      .some(e => e.includes('耗时断言')));
   });
   it('displayResultError localizes executor messages without touching user text', () => {
     assert.equal(

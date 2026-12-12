@@ -142,6 +142,22 @@ async def test_http_json_ne_operator(server):
 
 
 @pytest.mark.asyncio
+async def test_http_duration_assertion_uses_measured_elapsed(server):
+    base, _ = server
+    passed = await execute(http_case('/slow', assertions=[{'type': 'duration', 'expected': [800, 3000]}]),
+                           {'baseUrl': base, 'variables': {}, 'secrets': {}})
+    assert passed['status'] == 'passed', passed
+    assertion = passed['assertions'][0]
+    assert assertion['name'] == 'duration'
+    assert assertion['expected'] == [800, 3000]
+    assert 800 <= assertion['actual'] <= 3000
+    failed = await execute(http_case('/slow', assertions=[{'type': 'duration', 'expected': [0, 500]}]),
+                           {'baseUrl': base, 'variables': {}, 'secrets': {}})
+    assert failed['status'] == 'failed'
+    assert '期望 [0, 500]' in failed['assertions'][0]['error']
+
+
+@pytest.mark.asyncio
 async def test_http_captures_resolved_request_and_response_headers(server):
     case = http_case()
     case['request'].update(method='POST', headers={'X-Choice': '{{choice}}'}, body='value={{choice}}')

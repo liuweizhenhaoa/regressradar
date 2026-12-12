@@ -518,3 +518,16 @@ def test_assertion_op_validation(client):
                                          'assertions': [{'type': 'json', 'path': 'code', 'expected': 0, 'op': 'ne'}]})
     assert ok.status_code == 200, ok.text
     assert ok.json()['assertions'][0]['op'] == 'ne'
+    bad_duration = client.post('/api/cases', json={'title': '非法耗时区间', 'systemId': system['id'],
+                                                   'assertions': [{'type': 'duration', 'expected': [2000, 1000]}]})
+    assert bad_duration.status_code == 422 and '耗时断言' in bad_duration.text
+    duration = client.post('/api/cases', json={'title': '合法耗时区间', 'systemId': system['id'],
+                                               'assertions': [{'type': 'duration', 'expected': [4500, 15000]}]})
+    assert duration.status_code == 200, duration.text
+    assert duration.json()['assertions'][0]['expected'] == [4500, 15000]
+    null_expected = client.post('/api/cases', json={'title': '空值断言', 'systemId': system['id'],
+                                                    'assertions': [{'type': 'json', 'path': 'data.payUrl',
+                                                                    'expected': None}]})
+    assert null_expected.status_code == 200, null_expected.text
+    assert 'expected' in null_expected.json()['assertions'][0]
+    assert null_expected.json()['assertions'][0]['expected'] is None

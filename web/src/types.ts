@@ -39,7 +39,7 @@ export interface Environment {
   changeLog?: ChangeLogEntry[];
 }
 export interface Assertion {
-  type: 'status' | 'json' | 'contains';
+  type: 'status' | 'json' | 'contains' | 'duration';
   path?: string;
   expected: unknown;
   op?: 'eq' | 'ne';

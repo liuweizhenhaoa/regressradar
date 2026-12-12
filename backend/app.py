@@ -161,6 +161,23 @@ def _redact(value, secrets, private=False, structural=True, auth_descriptor=Fals
     return value
 
 
+def _entity_data(payload):
+    """Serialize an entity while preserving an explicit null assertion expectation.
+
+    ``exclude_none=True`` would drop ``{"expected": null}``, making a real
+    ``payUrl: null`` assertion indistinguishable from a missing expectation.
+    """
+    data = payload.model_dump(exclude_none=True)
+    assertions = getattr(payload, 'assertions', None)
+    if assertions is not None:
+        data['assertions'] = []
+        for assertion in assertions:
+            item = assertion.model_dump(exclude_none=True)
+            item['expected'] = assertion.expected
+            data['assertions'].append(item)
+    return data
+
+
 def _restore_masks(value, original=None, public=None):
     """PUT: unchanged masks retain; literals/references replace; removed keys delete.
 
@@ -713,6 +730,7 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
             '代码路径不能是 URL：请填代码文件路径或前缀（如 services/orders/create.py 或 src/orders/），变更分析按代码路径匹配，URL 无法命中。',
             '请提供文档内容（text）或文档 URL 之一，且只能提供一个。',
             '只有 JSON 断言支持 ne（不等于）比较。',
+            '耗时断言的 expected 必须是 [最小毫秒, 最大毫秒] 且最小值不大于最大值。',
         )}
         return JSONResponse(status_code=422, content={'detail': [
             {'loc': list(item['loc']), 'type': item['type'],
@@ -1245,7 +1263,7 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
 
         async def create_entity(payload: schema, request: Request):
             store = request.app.state.store
-            data = _restore_masks(payload.model_dump(exclude_none=True))
+            data = _restore_masks(_entity_data(payload))
             actor = _operator(request, data.pop('actor', None))
             async with request.app.state.mutation_lock:
                 if data.get('id') and store.get(kind, data['id']):
@@ -1272,7 +1290,7 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
                 existing = _required(store, kind, identifier, 404)
                 if payload.id is not None and payload.id != identifier:
                     raise HTTPException(400, 'Body ID does not match URL ID')
-                data = payload.model_dump(exclude_none=True)
+                data = _entity_data(payload)
                 actor = _operator(request, data.pop('actor', None))
                 # Omission of an entire credential-bearing editor retains it. Inside
                 # a supplied editor, deleting a key explicitly removes that field.

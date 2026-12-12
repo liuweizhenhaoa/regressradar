@@ -94,13 +94,16 @@ function AssertionRows({
                       ? { type: 'status', expected: 200 }
                       : e.target.value === 'json'
                         ? { type: 'json', path: a.path || '', expected: a.expected === undefined ? '' : a.expected }
-                        : { type: 'contains', expected: typeof a.expected === 'string' ? a.expected : '' },
+                        : e.target.value === 'duration'
+                          ? { type: 'duration', expected: [0, 1000] }
+                          : { type: 'contains', expected: typeof a.expected === 'string' ? a.expected : '' },
                   );
                 }}
               >
                 <option value="status">状态码</option>
                 <option value="contains">包含文本</option>
                 <option value="json">JSON 路径</option>
+                <option value="duration">耗时区间（毫秒）</option>
               </select>
               {a.type === 'json' && (
                 <input
@@ -124,8 +127,8 @@ function AssertionRows({
                 aria-label={`断言 ${i + 1} 期望值`}
                 aria-invalid={invalidInputs[i] !== undefined}
                 type={a.type === 'status' ? 'number' : 'text'}
-                placeholder={a.type === 'status' ? '200' : a.type === 'json' ? 'JSON 字面量，如 2、true、"ok"' : '期望内容'}
-                value={invalidInputs[i] ?? (a.type === 'json' ? (JSON.stringify(a.expected) ?? '') : String(a.expected ?? ''))}
+                placeholder={a.type === 'status' ? '200' : a.type === 'json' ? 'JSON 字面量，如 2、true、"ok"' : a.type === 'duration' ? '[4500, 15000]' : '期望内容'}
+                value={invalidInputs[i] ?? (a.type === 'json' || a.type === 'duration' ? (JSON.stringify(a.expected) ?? '') : String(a.expected ?? ''))}
                 onChange={(e) => changeExpected(i, e.target.value)}
               />
               <Button
@@ -667,7 +670,7 @@ export function CaseEditor({
                           mono
                           rows={5}
                           hint={
-                            '与上方结构化编辑同步。支持 {"type":"status","expected":200}、{"type":"json","path":"data.id","expected":1}、{"type":"contains","expected":"ok"}。'
+                            '与上方结构化编辑同步。支持 {"type":"status","expected":200}、{"type":"json","path":"data.id","expected":1}、{"type":"contains","expected":"ok"}、{"type":"duration","expected":[4500,15000]}（毫秒区间）。'
                           }
                         />
                       </div>
