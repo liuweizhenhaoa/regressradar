@@ -12,9 +12,28 @@ full ：当前未归档系统的全部可自动执行用例；MANUAL / UNIT / ma
 from __future__ import annotations
 
 import argparse
+import subprocess
 import sys
+from pathlib import Path
 
 import radar_suite
+
+
+def provision_smoke_data(base_url: str, trade_url: str) -> None:
+    """Create fresh TradeAgent orders/refunds before a smoke run.
+
+    Smoke cases carry fixed anchors inside their request bodies. Reusing those
+    anchors makes the second run fail with 40901 (for example closing an already
+    CLOSED order), so each smoke run provisions a fresh chain through the real
+    TradeAgent API and rewrites the case requests.
+    """
+    script = Path(__file__).with_name('provision_tradeagent_data.py')
+    print(f'provision=fresh TradeAgent anchors via {script.name}')
+    completed = subprocess.run([sys.executable, str(script), '--base-url', base_url,
+                                '--trade-url', trade_url], check=False)
+    if completed.returncode:
+        raise SystemExit(f'TradeAgent 造数失败（exit {completed.returncode}）；'
+                         '请确认 TradeAgent 可用，或显式传 --no-provision 跳过。')
 
 
 def main() -> int:
@@ -33,9 +52,15 @@ def main() -> int:
     parser.add_argument('--with-scenarios', action='store_true', help='full 套件同时执行场景')
     parser.add_argument('--timeout', type=float, default=600, help='等待运行结束的秒数')
     parser.add_argument('--dry-run', action='store_true', help='只打印选择结果，不创建运行')
+    parser.add_argument('--trade-url', default='http://127.0.0.1:18080',
+                        help='TradeAgent 基址；smoke 运行前用它自造新锚点')
+    parser.add_argument('--no-provision', action='store_true',
+                        help='跳过 smoke 运行前的 TradeAgent 造数（仅调试用；可能因历史单号失败）')
     args = parser.parse_args()
 
     batch = args.batch or radar_suite.make_batch(args.batch_env)
+    if args.suite == 'smoke' and not args.dry_run and not args.no_provision:
+        provision_smoke_data(args.url, args.trade_url)
     case_ids, scenario_ids = radar_suite.select_cases(args.url, args.suite, args.with_scenarios,
                                                       ensure_tags=not args.dry_run)
     environment_id = radar_suite.choose_environment(args.url, case_ids, scenario_ids, args.environment_id)

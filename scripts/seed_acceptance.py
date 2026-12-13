@@ -16,7 +16,7 @@ KINDS = ('systems', 'modules', 'environments', 'cases', 'scenarios', 'changes')
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--url', default='http://127.0.0.1:8765')
+    parser.add_argument('--url', default='http://127.0.0.1:8767')
     parser.add_argument('--target', default='http://127.0.0.1:8766')
     parser.add_argument('--output', default=str(ROOT / 'artifacts/seed-local.json'))
     parser.add_argument('--fresh', action='store_true', help='Create new verification runs instead of reusing history')

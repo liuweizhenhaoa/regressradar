@@ -19,6 +19,7 @@ from sqlalchemy import delete, insert, select, update
 from starlette.staticfiles import StaticFiles
 
 from backend.analysis import AnalysisError, analyze
+from backend.acceptance import annotate as annotate_acceptance, is_skeleton
 from backend.config import Config
 from backend.enterprise import EnterpriseAdapter
 from backend.gitdiff import GitDiffError, read_diff
@@ -33,6 +34,7 @@ from backend.schemas import (AnalyzeInput, CaseImportInput, CaseInput, CleanupIn
                              SECRET_REFERENCE, SettingsInput, SystemInput, sensitive_browser_step)
 from backend.maintenance import apply_plan, build_plan as plan_cleanup
 from backend.store import Store, timestamp
+from backend.version import RELEASE, VERSION
 
 ROOT = Path(__file__).resolve().parent.parent
 SENSITIVE_KEY = re.compile(r'^(?!(?:secretKeys|hasKey)$).*(?:token|secret|password|passwd|api[-_]?key|authorization|cookie|credential|^auth$).*$', re.I)
@@ -333,8 +335,8 @@ def _public_list(store, values, kind=None, secrets=None):
     return [_public(store, value, kind, known) for value in values]
 
 
-RUN_SUMMARY_FIELDS = ('id', 'name', 'status', 'environmentId', 'changeId', 'createdAt',
-                      'startedAt', 'finishedAt', 'stats', 'cancelRequested')
+RUN_SUMMARY_FIELDS = ('id', 'name', 'status', 'environmentId', 'changeId', 'batchNo', 'createdAt',
+                      'startedAt', 'finishedAt', 'stats', 'acceptanceStats', 'cancelRequested')
 
 
 def _run_summaries(store, runs, secrets=None):
@@ -342,8 +344,9 @@ def _run_summaries(store, runs, secrets=None):
     summaries = []
     for run in runs:
         # Redact the FULL run first: old snapshot credentials may occur in its name.
-        public = _public(store, run, secrets=known)
-        summaries.append({key: public[key] for key in RUN_SUMMARY_FIELDS if key in public})
+        annotated = annotate_acceptance(run)
+        public = _public(store, annotated, secrets=known)
+        summaries.append({key: public.get(key) for key in RUN_SUMMARY_FIELDS})
     return summaries
 
 
@@ -368,7 +371,8 @@ def _case_capability_index(store, run):
         system = store.get('systems', module['systemId']) if module and module.get('systemId') else None
         index[case['id']] = {'moduleId': case.get('moduleId'),
                              'capability': module['name'] if module else None,
-                             'system': system['name'] if system else None}
+                             'system': system['name'] if system else None,
+                             'skeleton': is_skeleton(case)}
     return index
 
 
@@ -777,6 +781,10 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
     async def health():
         return {'status': 'ok', 'mode': config.mode, 'worker': config.run_worker}
 
+    @application.get('/api/version')
+    async def version():
+        return {'version': VERSION, 'release': RELEASE, 'mode': config.mode}
+
     @application.get('/api/bootstrap')
     async def bootstrap(request: Request):
         store = request.app.state.store
@@ -784,6 +792,7 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
         secrets = _known_secrets(store)
         page = store.list_runs_page(limit=5)
         data = {'mode': config.mode, 'database': config.database_kind,
+                'version': {'version': VERSION, 'release': RELEASE},
                 'enterprise': {'identity': status, 'authorization': status, 'audit': status},
                 'settings': _public_settings(store), 'runs': _run_summaries(store, page['items'], secrets=secrets),
                 'runCounts': {'total': page['total'], 'active': page['activeTotal']}}
@@ -1011,10 +1020,10 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
     @application.get('/api/runs')
     async def runs(request: Request, limit: int = Query(20, ge=1, le=100), offset: int = Query(0, ge=0),
                    status: Optional[Literal['queued', 'running', 'passed', 'failed', 'error', 'cancelled']] = None,
-                   q: str = ''):
+                   q: str = '', batch: str = ''):
         store = request.app.state.store
         secrets = _known_secrets(store)
-        page = store.list_runs_page(limit=limit, offset=offset, status=status, q=q,
+        page = store.list_runs_page(limit=limit, offset=offset, status=status, q=q, batch=batch,
                                     search_name=lambda run: _public(store, run, secrets=secrets).get('name', ''))
         page['items'] = _run_summaries(store, page['items'], secrets=secrets)
         return page
@@ -1116,7 +1125,8 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
         from backend.report import capability_summary
         store = request.app.state.store
         raw = _run(store, identifier)
-        public = _public(store, raw)
+        annotated = annotate_acceptance(raw)
+        public = _public(store, annotated)
         public['capabilitySummary'] = capability_summary(public.get('results', []), _case_capability_index(store, raw))
         public['configurationChanges'] = _configuration_changes(store, raw)
         return public
@@ -1141,7 +1151,7 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
         from backend.report import render_report
         store = request.app.state.store
         raw = _run(store, identifier)
-        run = _public(store, raw)
+        run = _public(store, annotate_acceptance(raw))
         environment = store.get('environments', run.get('environmentId')) if run.get('environmentId') else None
         change = store.get('changes', run.get('changeId')) if run.get('changeId') else None
         run = dict(run, environmentName=environment['name'] if environment else None,

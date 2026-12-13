@@ -10,13 +10,14 @@
 - 启停：`docker compose up -d` / `docker compose down`；改代码后 `docker compose build api && docker compose up -d`。
 - 数据：只有 8767 的 PostgreSQL 一套；历史 8765 SQLite 库不再同步、不再迁移。
 - 健康检查：`curl http://127.0.0.1:8767/api/health` → `{"status":"ok","mode":"standalone","worker":true}`。
+- 版本检查：`curl http://127.0.0.1:8767/api/version` → `{"version":"1.0.0","release":"2026.12.14","mode":"standalone"}`；首页同时显示「已从 8765 迁移」提示。
 - 端口：宿主机端口取自 `.env` 的 `RADAR_PORT`（当前 8767）；容器内部仍监听 8765，由 compose 映射，内部端口不是对外入口。
 
 ### 8765 的历史状态
 
 - `scripts/dev.sh` 已加弃用闸门：默认直接退出，仅当显式设置 `RADAR_ALLOW_LEGACY_8765=1` 时才允许复现旧本地环境。
 - `scripts/setup.sh`、`compose.yaml`、`.env.example` 的新默认端口已改为 8767；已有 `.env` 不被覆写。
-- `scripts/verify_*.py`、`persona_*`、`build_*` 等历史脚本仍以 8765 为默认值，仅用于旧环境复现；对当前部署验证请用 `scripts/verify_compose.py --url http://127.0.0.1:8767` 或显式传 `--url`。
+- `scripts/verify_*.py`、`persona_*` 等脚本默认已统一指向 8767；只有历史 `build_*` 证据脚本与 `scripts/dev.sh` 的弃用闸门仍保留 8765。对当前部署验证也可用 `scripts/verify_compose.py --url http://127.0.0.1:8767`。
 - 可回溯说明集中在 README「历史入口 8765（deprecated）」。
 - 宿主机上如仍有旧 `uvicorn ... --port 8765` 进程，应停止；对外只保留 8767 一个入口。
 
@@ -41,6 +42,12 @@
 - 因此正常请求与 404 探测变体在本机都断言 503/50301，而不是 200；只有开启追踪后，正常请求才会返回 200，未知 traceId 才会进入 404/40401 分支。
 - 若后续为容器开启追踪，需把这几条断言语义切回 200 或 404，并重新执行一次基线。
 
+
+## 回归执行约定
+
+- 运行批次号会注入每个请求头 `X-Trade-Batch`，并作为 `{{run.batchNo}}` 模板变量可用；运行详情记录实际请求头。同一用例换批次执行会产生新的支付单号，不做幂等回放。
+- `scripts/run_smoke.sh` 真实执行前自动调用 `scripts/provision_tradeagent_data.py` 造新订单/支付/退款/回调锚点，可连续重复跑；复用既有数据时加 `--no-provision`。
+- 带 `断言待校验` 标签的骨架用例默认不计入验收通过率，界面/报告标注「不作为验收依据」；校准断言后移除标签即可纳入。原始执行统计不受影响。
 
 ## 验证基线
 

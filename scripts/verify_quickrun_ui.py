@@ -14,7 +14,7 @@ ARTIFACTS = ROOT / 'artifacts'
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--url', default='http://127.0.0.1:8765')
+    parser.add_argument('--url', default='http://127.0.0.1:8767')
     parser.add_argument('--output', type=Path, default=ARTIFACTS / 'quickrun-ui.json')
     args = parser.parse_args()
     report = {'url': args.url, 'checks': [], 'consoleErrors': [], 'pageErrors': [], 'httpErrors': [], 'screenshots': [], 'runIds': []}

@@ -41,7 +41,10 @@ def _log(result, message):
         result['logs'].append(str(message)[:MAX_LOG_LENGTH])
 
 
-def _scope(environment, variables):
+BATCH_HEADER = 'X-Trade-Batch'
+
+
+def _scope(environment, variables, run_batch_no=None):
     if 'baseUrl' in (environment.get('secrets') or {}):
         raise Blocked('baseUrl is reserved and cannot be an environment secret')
     scope = dict(environment.get('variables') or {})
@@ -49,7 +52,20 @@ def _scope(environment, variables):
         scope['baseUrl'] = environment['baseUrl']
     scope.update(environment.get('secrets') or {})
     scope.update(variables or {})
+    if run_batch_no:
+        # Reserved namespace: case authors can reference the run batch without
+        # declaring it on every environment.
+        scope['run.batchNo'] = run_batch_no
     return scope
+
+
+def _batch_headers(headers, run_batch_no):
+    """Apply the run batch to the actual request headers, overriding case values."""
+    if not run_batch_no:
+        return headers
+    applied = {key: value for key, value in headers.items() if key.lower() != BATCH_HEADER.lower()}
+    applied[BATCH_HEADER] = run_batch_no
+    return applied
 
 
 _DYNAMIC_HELP = ('支持 {{$timestamp}}（当前 Unix 秒）、{{$isoTimestamp}}（当前 UTC 时间）、'
@@ -219,15 +235,16 @@ def _extract(result, extracts):
         raise ValueError('响应变量提取失败：' + str(exc)) from exc
 
 
-async def _http(case, environment, variables, result, timeout):
+async def _http(case, environment, variables, result, timeout, run_batch_no=None):
     try:
         import httpx
     except ImportError as exc:
         raise Blocked('HTTP 执行器缺少 httpx 依赖') from exc
-    scope = _scope(environment, variables)
+    scope = _scope(environment, variables, run_batch_no)
     request = _resolve(case['request'], scope)
     url = _url(request['url'], scope)
     headers = {str(key): str(value) for key, value in (request.get('headers') or {}).items()}
+    headers = _batch_headers(headers, run_batch_no)
     body = request.get('body')
     if body is not None and not isinstance(body, (str, bytes)):
         body = json.dumps(body)
@@ -276,9 +293,10 @@ async def _bounded_read(stream, limit):
             raise ValueError('Newman 桥接输出超出大小限制')
 
 
-async def _postman(case, environment, variables, collection, result, timeout, variable_overrides=None):
+async def _postman(case, environment, variables, collection, result, timeout, variable_overrides=None,
+                   run_batch_no=None):
     # Validate historical snapshots before Newman can start or send a request.
-    scope = _scope(environment, variables)
+    scope = _scope(environment, variables, run_batch_no)
     node = shutil.which('node')
     if not node:
         raise Blocked('Postman 执行需要 Node.js 与 Newman')
@@ -287,7 +305,7 @@ async def _postman(case, environment, variables, collection, result, timeout, va
         raise Blocked('Newman 桥接脚本未安装')
     payload = json.dumps({'collection': collection, 'environment': environment,
                           'variables': variables or {}, 'explicitOverrides': variable_overrides or {},
-                          'itemId': case['itemId'],
+                          'itemId': case['itemId'], 'runBatchNo': run_batch_no,
                           'timeoutMs': max(1, int(timeout * 1000)),
                           'hasAssertions': bool(case.get('assertions'))}).encode()
     with tempfile.TemporaryDirectory(prefix='regression-newman-') as cwd:
@@ -360,12 +378,13 @@ async def _browser_action(operation, browser):
         raise
 
 
-async def _browser(case, environment, variables, result, timeout):
+async def _browser(case, environment, variables, result, timeout, run_batch_no=None):
     try:
         from playwright.async_api import async_playwright, expect
     except ImportError as exc:
         raise Blocked('浏览器执行需要 Python Playwright') from exc
-    scope = _scope(environment, variables)
+    scope = _scope(environment, variables, run_batch_no)
+    headers = _batch_headers({}, run_batch_no)
     steps = _resolve(case['browserSteps'], scope)
     allowed = {'goto', 'click', 'fill', 'expect_text', 'expect_url'}
     # click/fill/expect_text act on the first match: list-style selectors (".row summary") are normal in UI cases.
@@ -394,7 +413,7 @@ async def _browser(case, environment, variables, result, timeout):
         # goto timeout. The controller grants a matching startup allowance.
         started = time.monotonic()
         try:
-            context = await browser.new_context()
+            context = await browser.new_context(extra_http_headers=headers or None)
             page = await context.new_page()
             page.on('console', lambda message: _log(result, 'browser: ' + message.text))
             latest_response = None
@@ -485,7 +504,7 @@ async def _controlled(operation, timeout, cancel_event, grace=0):
         await asyncio.gather(*[pending for pending in (task, cancellation) if pending], return_exceptions=True)
 
 
-def _skip_missing(case, environment, variables):
+def _skip_missing(case, environment, variables, run_batch_no=None):
     """Variables required to run the case that are absent from env, secrets and process env."""
     rule = case.get('skipWhen')
     if not isinstance(rule, dict):
@@ -497,20 +516,23 @@ def _skip_missing(case, environment, variables):
     available.update(environment.get('secrets') or {})
     available.update(variables or {})
     available.update(os.environ)
+    if run_batch_no:
+        available.add('run.batchNo')
     return [str(name) for name in required if name and str(name) not in available]
 
 
 async def execute_case(case: dict, environment: dict, collection: Optional[dict] = None,
                        variables: Optional[dict] = None,
                        cancel_event: Optional[asyncio.Event] = None,
-                       variable_overrides: Optional[dict] = None) -> dict:
+                       variable_overrides: Optional[dict] = None,
+                       run_batch_no: Optional[str] = None) -> dict:
     """Execute a case; variable_overrides identifies explicit values in combined variables."""
     start = time.monotonic()
     result = {'status': 'passed', 'durationMs': 0, 'assertions': [], 'logs': [], 'variables': {}}
     try:
         if cancel_event is not None and cancel_event.is_set():
             raise ExecutionCancelled('执行开始前已取消')
-        missing = _skip_missing(case, environment, variables)
+        missing = _skip_missing(case, environment, variables, run_batch_no)
         if missing:
             reason = '环境缺少变量 %s，按 skipWhen 跳过' % '、'.join(missing)
             result.update(status='skipped', skipReason=reason, durationMs=0)
@@ -531,11 +553,12 @@ async def execute_case(case: dict, environment: dict, collection: Optional[dict]
             raise ValueError('超时必须是正数（秒）')
         timeout = min(MAX_TIMEOUT, timeout)
         if automation == 'http':
-            operation = _http(case, environment, variables, result, timeout)
+            operation = _http(case, environment, variables, result, timeout, run_batch_no)
         elif automation == 'postman':
-            operation = _postman(case, environment, variables, collection, result, timeout, variable_overrides)
+            operation = _postman(case, environment, variables, collection, result, timeout, variable_overrides,
+                                 run_batch_no)
         else:
-            operation = _browser(case, environment, variables, result, timeout)
+            operation = _browser(case, environment, variables, result, timeout, run_batch_no)
         # Browsers need a cold-start allowance outside the action budget, plus a
         # short cleanup grace so an assertion failure is not reported as timeout.
         if automation == 'browser':

@@ -2,7 +2,7 @@
 
 用法：
   审计已有快照：.venv/bin/python scripts/audit_tradeagent_run.py --label before --run-json /tmp/run89.json
-  重跑并审计：  .venv/bin/python scripts/audit_tradeagent_run.py --label after --base-url http://127.0.0.1:8765 --execute
+  重跑并审计：  .venv/bin/python scripts/audit_tradeagent_run.py --label after --base-url http://127.0.0.1:8767 --execute
 
 判据（TradeAgent 统一 HTTP 200 + 业务 code，0=成功；Trace 接口例外用真实 HTTP 状态）：
   正常请求：通过但 code≠0（或无业务码时 HTTP≥400）→ 假通过。
@@ -123,7 +123,7 @@ def audit(run):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--label', required=True)
-    parser.add_argument('--base-url', default='http://127.0.0.1:8765')
+    parser.add_argument('--base-url', default='http://127.0.0.1:8767')
     parser.add_argument('--run-json')
     parser.add_argument('--run-id')
     parser.add_argument('--execute', action='store_true', help='用 sourceTag 试点用例新建 run 后审计')

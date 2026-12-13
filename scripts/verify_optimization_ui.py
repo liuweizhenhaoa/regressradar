@@ -273,7 +273,7 @@ def verify_import_analysis(page, client, system, report, passed, url):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--url', default='http://127.0.0.1:8765')
+    parser.add_argument('--url', default='http://127.0.0.1:8767')
     parser.add_argument('--check', choices=['capability', 'scope', 'history', 'provenance', 'import_analysis'], action='append')
     parser.add_argument('--output', type=Path, default=ROOT / 'artifacts/optimization-ui.json')
     args = parser.parse_args()

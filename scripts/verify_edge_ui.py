@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT))
 from backend.app import create_app
 from backend.config import Config
 
-BASE = "http://127.0.0.1:8765"
+BASE = "http://127.0.0.1:8767"
 OUT = ROOT / "artifacts/edge-ui.json"
 ACTIVE = {"queued", "running"}
 REPORT = {"startedAt": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "base": BASE,

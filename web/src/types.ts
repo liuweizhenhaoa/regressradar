@@ -144,6 +144,7 @@ export interface CapabilitySummaryItem {
   status: string;
   source: string | null;
   error: string;
+  skeleton?: boolean;
 }
 export interface CapabilitySummaryGroup {
   moduleId: string | null;
@@ -156,6 +157,21 @@ export interface CapabilitySummaryGroup {
   blocked: number;
   skipped?: number;
   items: CapabilitySummaryItem[];
+}
+export interface RunStats {
+  total: number;
+  passed: number;
+  failed: number;
+  blocked: number;
+  skipped?: number;
+}
+export interface AcceptanceStats extends RunStats {
+  excluded: number;
+  skeletonTotal: number;
+  skeletonCaseIds?: string[];
+  passRate: number | null;
+  rawTotal: number;
+  rawPassRate: number | null;
 }
 export interface Run {
   id: string;
@@ -171,13 +187,24 @@ export interface Run {
   finishedAt?: string;
   results: Result[];
   logs: string[];
-  stats: { total: number; passed: number; failed: number; blocked: number; skipped?: number };
+  stats: RunStats;
+  acceptanceStats?: AcceptanceStats;
   capabilitySummary?: CapabilitySummaryGroup[];
   configurationChanges?: string[];
 }
 export type RunSummary = Pick<
   Run,
-  'id' | 'name' | 'status' | 'environmentId' | 'changeId' | 'createdAt' | 'startedAt' | 'finishedAt' | 'stats'
+  | 'id'
+  | 'name'
+  | 'status'
+  | 'batchNo'
+  | 'environmentId'
+  | 'changeId'
+  | 'createdAt'
+  | 'startedAt'
+  | 'finishedAt'
+  | 'stats'
+  | 'acceptanceStats'
 >;
 export interface RunPage {
   items: RunSummary[];
@@ -213,6 +240,7 @@ export interface QuickRequestResult {
 export interface Bootstrap {
   mode: 'local' | 'standalone';
   database: 'sqlite' | 'postgresql';
+  version?: { version: string; release: string };
   enterprise: { identity: 'reserved'; authorization: 'reserved'; audit: 'reserved' };
   systems: System[];
   domains: Domain[];

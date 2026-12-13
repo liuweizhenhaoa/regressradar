@@ -547,8 +547,16 @@ export function resultCounts(results: { status: string }[]): Record<string, numb
   return counts;
 }
 const RUN_STATUSES = ['queued', 'running', 'passed', 'failed', 'error', 'cancelled'];
+export function makeBatchNo(now: Date = new Date()): string {
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `WB-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+}
+export function isValidBatchNo(value: string): boolean {
+  const text = value.trim();
+  return text.length > 0 && text.length <= 100 && !/[\u0000-\u001f\u007f]/.test(text);
+}
 export const RUN_PAGE_SIZES = [20, 50, 100];
-export function readRunList(params: URLSearchParams): { query: string; status: string; offset: number; size: number } {
+export function readRunList(params: URLSearchParams): { query: string; status: string; batch: string; offset: number; size: number } {
   const status = params.get('status') || '';
   const sizeParam = Number.parseInt(params.get('size') || '20', 10);
   const size = RUN_PAGE_SIZES.includes(sizeParam) ? sizeParam : 20;
@@ -556,15 +564,17 @@ export function readRunList(params: URLSearchParams): { query: string; status: s
   return {
     query: params.get('q') || '',
     status: RUN_STATUSES.includes(status) ? status : '',
+    batch: params.get('batch') || '',
     offset: Number.isFinite(page) && page > 1 ? (page - 1) * size : 0,
     size,
   };
 }
-export function runListSearch(state: { query: string; status: string; offset: number; size?: number }): string {
+export function runListSearch(state: { query: string; status: string; batch?: string; offset: number; size?: number }): string {
   const size = state.size && RUN_PAGE_SIZES.includes(state.size) ? state.size : 20;
   const params = new URLSearchParams();
   if (state.query) params.set('q', state.query);
   if (state.status) params.set('status', state.status);
+  if (state.batch) params.set('batch', state.batch);
   if (state.offset > 0) params.set('page', String(state.offset / size + 1));
   if (size !== 20) params.set('size', String(size));
   const text = params.toString();

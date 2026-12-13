@@ -97,6 +97,22 @@ const guardScript = `
   }
 })();`;
 
+function applyBatchHeader(items, itemId, batchNo) {
+  if (!batchNo) return;
+  for (const item of items || []) {
+    if (Array.isArray(item.item)) {
+      applyBatchHeader(item.item, itemId, batchNo);
+      continue;
+    }
+    if (item.id !== itemId) continue;
+    if (typeof item.request === 'string') item.request = {method: 'GET', url: item.request};
+    const headers = active(item.request.header).filter(header =>
+      String(header.key || '').toLowerCase() !== 'x-trade-batch');
+    headers.push({key: 'X-Trade-Batch', value: batchNo});
+    item.request.header = headers;
+  }
+}
+
 function prepareItems(items, inheritedAuth) {
   for (const item of items || []) {
     const auth = item.auth || inheritedAuth;
@@ -149,6 +165,10 @@ function scopesFor(input, collection) {
     if (key !== metadataKey) values.set(key, {key, value, enabled: true});
   }
   environment.values = Array.from(values.values());
+  if (input.runBatchNo) {
+    environment.values = environment.values.filter(value => value.key !== 'run.batchNo');
+    environment.values.push({key: 'run.batchNo', value: input.runBatchNo, enabled: true});
+  }
   return {metadataKey, collectionId, collections, environment,
     exported: {...state?.exported, ...incoming}};
 }
@@ -181,6 +201,7 @@ function run(input) {
   if (!input.collection || !input.itemId) return finish('Collection and selected request itemId are required', 'blocked');
   const collection = prune(JSON.parse(JSON.stringify(input.collection)), input.itemId);
   collection.variable = active(collection.variable);
+  applyBatchHeader(collection.item, input.itemId, input.runBatchNo);
   const scopes = scopesFor(input, collection);
   prepareItems(collection.item, collection.auth);
   const timeout = Math.min(60000, Math.max(1, Number(input.timeoutMs) || 30000));

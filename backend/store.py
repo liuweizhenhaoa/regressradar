@@ -133,15 +133,16 @@ class Store:
                             break
         return latest
 
-    def list_runs_page(self, limit=20, offset=0, status=None, q='', search_name=None):
-        """Encrypted name search must scan; unfiltered pages decrypt only the SQL page."""
+    def list_runs_page(self, limit=20, offset=0, status=None, q='', batch=None, search_name=None):
+        """Encrypted name/batch search must scan; unfiltered pages decrypt only the SQL page."""
         query = q.strip().casefold()
+        batch_key = (batch or '').strip().casefold()
         filters = () if status is None else (self.jobs.c.status == status,)
         statement = select(self.jobs).where(*filters).order_by(self.jobs.c.created.desc(), self.jobs.c.id.desc())
         with self.engine.connect() as conn:
             active_total = conn.execute(select(func.count()).select_from(self.jobs).where(
                 self.jobs.c.status.in_(('queued', 'running')))).scalar_one()
-            if not query:
+            if not query and not batch_key:
                 total = conn.execute(select(func.count()).select_from(self.jobs).where(*filters)).scalar_one()
                 items = [] if offset >= total else [self._job_value(row) for row in conn.execute(
                     statement.limit(limit).offset(offset))]
@@ -152,10 +153,15 @@ class Store:
                         for row in partition:
                             run = self._job_value(row)
                             name = search_name(run) if search_name else run.get('name', '')
-                            if query in name.casefold() or query in run['id'].casefold():
-                                if total >= offset and len(items) < limit:
-                                    items.append(run)
-                                total += 1
+                            batch_no = str(run.get('batchNo') or '')
+                            if batch_key and batch_no.casefold() != batch_key:
+                                continue
+                            if query and not (query in name.casefold() or query in run['id'].casefold()
+                                              or query in batch_no.casefold()):
+                                continue
+                            if total >= offset and len(items) < limit:
+                                items.append(run)
+                            total += 1
         return {'items': items, 'total': total, 'limit': limit, 'offset': offset, 'activeTotal': active_total}
 
     def claim_run(self, owner):

@@ -7,7 +7,7 @@ from playwright.sync_api import sync_playwright
 ROOT = Path(__file__).resolve().parents[1]
 ART = ROOT / 'artifacts'
 import httpx
-client = httpx.Client(base_url='http://127.0.0.1:8765', trust_env=False, timeout=30)
+client = httpx.Client(base_url='http://127.0.0.1:8767', trust_env=False, timeout=30)
 state = client.get('/api/bootstrap').json()
 covered = {c.get('moduleId') for c in state['cases']}
 uncovered = [m for m in state['modules'] if m['id'] not in covered]
@@ -18,7 +18,7 @@ findings = {'journey': [], 'friction': [], 'expected': {'uncovered': [m['name'] 
 with sync_playwright() as p:
     browser = p.chromium.launch(headless=True)
     page = browser.new_page(viewport={'width': 1440, 'height': 1000})
-    page.goto('http://127.0.0.1:8765/', wait_until='networkidle')
+    page.goto('http://127.0.0.1:8767/', wait_until='networkidle')
     panel = page.get_by_role('heading', name='覆盖与质量')
     if not panel.count():
         findings['friction'].append({'area': 'overview', 'observation': '负责人看不到覆盖缺口与质量趋势：无覆盖与质量面板'})

@@ -11,6 +11,19 @@ import { Alert, Badge, Button, Empty, PageHeader, Panel, SelectField } from './u
 export function OverviewPage() {
   const data = useData();
   const { refresh } = useStore();
+  const [showMigration, setShowMigration] = useState(() => {
+    try {
+      return localStorage.getItem('radar-8765-notice-dismissed') !== '1';
+    } catch {
+      return true;
+    }
+  });
+  const dismissMigration = () => {
+    setShowMigration(false);
+    try {
+      localStorage.setItem('radar-8765-notice-dismissed', '1');
+    } catch {}
+  };
   const active = data.runCounts.active;
   const [trendRuns, setTrendRuns] = useState<RunSummary[]>(data.runs);
   const [trendError, setTrendError] = useState('');
@@ -72,6 +85,20 @@ export function OverviewPage() {
     <>
       <PageHeader eyebrow="工作区总览" title="回归工作台" description="从待处理问题出发，确认每次变更的验证依据。" />
       <div className="stack">
+        {showMigration && (
+          <Alert
+            type="info"
+            action={
+              <Button variant="small" onClick={dismissMigration}>
+                知道了
+              </Button>
+            }
+          >
+            <strong>已从 8765 迁移：</strong>8765 本地入口已停用，唯一入口是{' '}
+            <span className="mono">http://127.0.0.1:8767</span>（Compose + PostgreSQL）。旧 8765 数据不会自动同步；
+            {data.version ? ` 当前版本 v${data.version.version}（${data.version.release}）。` : ''}
+          </Alert>
+        )}
         <section className="panel hero">
           <div>
             <div className="inline hero-head">

@@ -32,7 +32,7 @@ async def test_scenario_variables_and_downstream_blocking(tmp_path):
     observed = []
 
     async def executor(case, environment, collection=None, variables=None, cancel_event=None,
-                       variable_overrides=None):
+                       variable_overrides=None, run_batch_no=None):
         observed.append((case['id'], dict(variables or {}), variable_overrides))
         return {'status': 'failed' if case['id'] == 'b' else 'passed', 'variables': {'orderId': '123'}, 'durationMs': 2, 'assertions': []}
 
@@ -42,6 +42,21 @@ async def test_scenario_variables_and_downstream_blocking(tmp_path):
     assert saved['status'] == 'failed'
     assert observed == [('a', {}, {}), ('b', {'orderId': '123'}, {'orderId': '123'})]
     assert saved['results'][0]['steps'][2]['status'] == 'blocked'
+
+
+@pytest.mark.asyncio
+async def test_run_batch_is_passed_to_executor(tmp_path):
+    from backend.worker import execute_run
+    store = store_for(tmp_path)
+    observed = []
+
+    async def executor(case, environment, **kwargs):
+        observed.append(kwargs.get('run_batch_no'))
+        return {'status': 'passed', 'durationMs': 1, 'assertions': []}
+
+    run = job(store, [{'id': 'a', 'title': 'batch'}], batchNo='WB-2026-001')
+    await execute_run(store, run, executor=executor)
+    assert observed == ['WB-2026-001']
 
 
 @pytest.mark.asyncio

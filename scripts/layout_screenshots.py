@@ -6,7 +6,7 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'artifacts' / 'layout-review'
-BASE = 'http://127.0.0.1:8765'
+BASE = 'http://127.0.0.1:8767'
 
 
 def shoot(page, name, path):

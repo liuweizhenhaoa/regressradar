@@ -11,8 +11,8 @@ from backend.config import Config
 
 
 SUMMARY_FIELDS = {
-    'id', 'name', 'status', 'environmentId', 'changeId', 'createdAt',
-    'startedAt', 'finishedAt', 'stats', 'cancelRequested',
+    'id', 'name', 'status', 'environmentId', 'changeId', 'batchNo', 'createdAt',
+    'startedAt', 'finishedAt', 'stats', 'acceptanceStats', 'cancelRequested',
 }
 RUN_STATUSES = ('queued', 'running', 'passed', 'failed', 'error', 'cancelled')
 
@@ -113,8 +113,27 @@ def test_status_filter_applied_before_decode_and_counts_are_global(client, statu
         page = get_page(client, status=status, limit=2, offset=1)
     assert page['total'] == len(expected)
     assert page['activeTotal'] == 8
-    assert page['items'] == [{key: run[key] for key in SUMMARY_FIELDS} for run in expected[1:3]]
+    core = ('id', 'name', 'status', 'environmentId', 'changeId', 'createdAt', 'startedAt', 'finishedAt',
+            'stats', 'cancelRequested')
+    assert [{key: run[key] for key in core} for run in page['items']] == [
+        {key: run[key] for key in core} for run in expected[1:3]]
+    assert all(run['batchNo'] is None and 'acceptanceStats' in run for run in page['items'])
     assert decrypt.call_count == 2
+
+
+def test_batch_filter_and_search_use_decrypted_run_batch(client):
+    store = client.app.state.store
+    for batch, name in (('WB-2026-001', 'Alpha'), ('WB-2026-002', 'Beta'), ('WB-2026-001', 'Gamma')):
+        store.create_run({'name': name, 'batchNo': batch, 'caseIds': [], 'scenarioIds': [],
+                          'environmentId': 'env', 'parallel': 1, 'retries': 0, 'failFast': False,
+                          'snapshot': {'environment': {}, 'cases': [], 'scenarios': [], 'collections': {}}})
+    page = get_page(client, batch='WB-2026-001')
+    assert page['total'] == 2
+    assert {run['name'] for run in page['items']} == {'Alpha', 'Gamma'}
+    assert all(run['batchNo'] == 'WB-2026-001' for run in page['items'])
+    searched = get_page(client, q='wb-2026-002')
+    assert searched['total'] == 1 and searched['items'][0]['name'] == 'Beta'
+    assert get_page(client, batch='WB-2026-001', q='Gamma')['total'] == 1
 
 
 @pytest.mark.parametrize('params', [{}, {'offset': 20}, {'status': 'passed'}, {'q': 'missing'}])

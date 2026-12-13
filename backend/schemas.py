@@ -255,7 +255,7 @@ class RunInput(Input):
     name: Text
     changeId: OptionalIdentifier = None
     environmentId: Identifier
-    # 跨系统 E2E 的逻辑批次号；仅用于展示与串联证据，不参与用例执行。
+    # 跨系统 E2E 的逻辑批次号；执行时注入 X-Trade-Batch，并提供 {{run.batchNo}} 变量。
     batchNo: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)]] = None
     caseIds: List[Identifier] = Field(default_factory=list, max_length=1000)
     scenarioIds: List[Identifier] = Field(default_factory=list, max_length=200)

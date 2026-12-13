@@ -6,7 +6,7 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 ART = ROOT / 'artifacts'
-BASE = 'http://127.0.0.1:8765'
+BASE = 'http://127.0.0.1:8767'
 FAILED_RUN = 'fe74388bb63e42158ec16f9e43c87e7e'
 
 

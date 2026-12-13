@@ -1,6 +1,6 @@
 """把 TradeAgent 试点骨架用例的断言迁移到业务结果校验（ne + contains + 正向 code eq）。
 
-用法：.venv/bin/python scripts/fix_tradeagent_assertions.py [--base-url http://127.0.0.1:8765]
+用法：.venv/bin/python scripts/fix_tradeagent_assertions.py [--base-url http://127.0.0.1:8767]
       [--refresh-requests] [--dry-run]
 
 按确定性 uuid5 ID（fingerprint + systemId + case key）匹配已导入用例，仅更新断言；
@@ -39,7 +39,7 @@ def api(base, path, payload=None, method=None):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--base-url', default='http://127.0.0.1:8765')
+    parser.add_argument('--base-url', default='http://127.0.0.1:8767')
     parser.add_argument('--refresh-requests', action='store_true')
     parser.add_argument('--dry-run', action='store_true')
     args = parser.parse_args()

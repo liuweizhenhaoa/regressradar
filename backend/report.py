@@ -110,6 +110,7 @@ def capability_summary(results, case_index):
             reason = entry.get('error') or next((a.get('error') for a in entry.get('assertions', []) if not a.get('passed')), '')
             group['items'].append({'resultId': result.get('id'), 'stepId': entry.get('id') if 'steps' in result else None,
                                    'name': entry.get('name', ''), 'status': status,
+                                   'skeleton': bool(info.get('skeleton') or entry.get('skeleton')),
                                    'source': '场景「%s」· 步骤 %d' % (result.get('name', ''), position) if 'steps' in result else None,
                                    'error': reason})
     for group in groups.values():
@@ -170,6 +171,14 @@ def _context(run):
         items.append(('执行项统计（独立用例或场景）', '总计 %s · 通过 %s · 失败 %s · 阻塞 %s · 跳过 %s' % (
             stats.get('total', 0), stats.get('passed', 0), stats.get('failed', 0), stats.get('blocked', 0),
             stats.get('skipped', 0))))
+    acceptance = run.get('acceptanceStats')
+    if acceptance:
+        rate = acceptance.get('passRate')
+        items.append(('验收通过率（不含骨架用例）', '%s · 验收项 %s · 通过 %s · 排除骨架 %s' % (
+            '—' if rate is None else '%.1f%%' % rate, acceptance.get('total', 0),
+            acceptance.get('passed', 0), acceptance.get('excluded', 0))))
+    if run.get('batchNo'):
+        items.append(('批次', str(run['batchNo'])))
     items.append(('执行参数', '并发 %s · 失败重试 %s 次 · 失败即停 %s' % (
         run.get('parallel', 4), run.get('retries', 0), '开' if run.get('failFast') else '关')))
     wall = _wall_seconds(run)
@@ -202,10 +211,12 @@ def _md_http(result):
     return lines
 
 
-def _md_detail(result, level=3, step_index=None):
+def _md_detail(result, level=3, step_index=None, skeleton_ids=frozenset()):
     prefix = '步骤 %d · ' % step_index if step_index else ''
     lines = ['#' * level + ' ' + prefix + result.get('name', ''),
              '结果：%s · 耗时：%s ms' % (_status_label(result.get('status')), result.get('durationMs', 0))]
+    if result.get('caseId') in skeleton_ids:
+        lines.append('标记：骨架用例 · 不作为验收依据（未纳入验收通过率）')
     if result.get('error'):
         lines.append('错误：' + str(result['error']))
     if result.get('skipReason'):
@@ -243,7 +254,7 @@ def _md_detail(result, level=3, step_index=None):
         lines.append('日志：')
         lines += ['- ' + str(line) for line in result['logs']]
     for index, step in enumerate(result.get('steps', []), 1):
-        lines += _md_detail(step, min(level + 1, 6), index)
+        lines += _md_detail(step, min(level + 1, 6), index, skeleton_ids)
     return lines + ['']
 
 
@@ -281,11 +292,12 @@ def _md_capability(summary):
             label, VERDICT_LABELS[group['status']], group['total'], group['passed'], group['failed'], group['blocked'],
             group.get('skipped', 0)))
         for item in group['items']:
-            lines.append('  - %s%s：%s' % (item['name'], '（%s）' % item['source'] if item['source'] else '', item['status']))
+            lines.append('  - %s%s：%s%s' % (item['name'], '（%s）' % item['source'] if item['source'] else '',
+                                             item['status'], ' · 骨架用例，不作为验收依据' if item.get('skeleton') else ''))
     return lines + ['']
 
 
-def _render_md(run, summary):
+def _render_md(run, summary, skeleton_ids=frozenset()):
     lines = ['# 回归报告 · ' + run.get('name', run.get('id', '')), '',
              '状态：' + _status_label(run.get('status')),
              '开始：' + str(display_time(run.get('startedAt')) or '未开始'), '结束：' + str(display_time(run.get('finishedAt')) or '未结束'), '']
@@ -294,6 +306,10 @@ def _render_md(run, summary):
     context = _context(run)
     if context:
         lines += ['## 执行上下文'] + ['%s：%s' % pair for pair in context] + ['']
+    acceptance = run.get('acceptanceStats') or {}
+    if acceptance.get('excluded'):
+        lines += ['> 标记「断言待校验」的骨架用例共 %s 项，已从验收通过率中排除，不作为验收依据；'
+                  '校准断言后移除该标签即可纳入。' % acceptance['excluded'], '']
     if summary is not None:
         lines += _md_capability(summary)
     bad = [result for result in run.get('results', []) if result.get('status') in _BAD_STATUSES]
@@ -309,7 +325,7 @@ def _render_md(run, summary):
     lines += _md_path(run)
     lines += ['## 接口与用例详情']
     for result in run.get('results', []):
-        lines += _md_detail(result)
+        lines += _md_detail(result, skeleton_ids=skeleton_ids)
     lines += ['## 执行日志'] + run.get('logs', [])
     return '\n'.join(lines)
 
@@ -409,13 +425,15 @@ def _browser_path_html(steps):
     return '<p class="sublabel">浏览器执行路径</p><ol class="path">%s</ol>' % ''.join(items)
 
 
-def _detail_html(result, step_index=None):
+def _detail_html(result, step_index=None, skeleton_ids=frozenset()):
     bad = result.get('status') in _BAD_STATUSES
     title = ('步骤 %d · ' % step_index if step_index else '') + result.get('name', '')
     tag = 'h4' if step_index else 'h3'
     parts = ['<section class="case%s">' % (' bad' if bad else ''),
              '<%s>%s %s</%s>' % (tag, _esc(title), _badge(result.get('status')), tag),
              '<p class="meta">耗时 %s ms</p>' % _esc(result.get('durationMs', 0))]
+    if result.get('caseId') in skeleton_ids:
+        parts.append('<p class="warning">骨架用例 · 不作为验收依据（未纳入验收通过率）</p>')
     if result.get('error'):
         parts.append('<p class="error">%s</p>' % _esc(result['error']))
     if result.get('skipReason'):
@@ -431,7 +449,7 @@ def _detail_html(result, step_index=None):
         parts.append('<details open><summary>日志（%d 条）</summary><pre>%s</pre></details>' % (
             len(result['logs']), _esc('\n'.join(str(line) for line in result['logs']))))
     for index, step in enumerate(result.get('steps', []), 1):
-        parts.append(_detail_html(step, index))
+        parts.append(_detail_html(step, index, skeleton_ids))
     parts.append('</section>')
     return ''.join(parts)
 
@@ -463,8 +481,9 @@ def _capability_html(summary):
         label = '能力「%s」' % group['capability'] if group['moduleId'] or group['capability'] == '未知能力' else group['capability']
         if group['system']:
             label += '（系统 %s）' % group['system']
-        items = ''.join('<li>%s%s：%s</li>' % (_esc(item['name']), '（%s）' % _esc(item['source']) if item['source'] else '',
-                                              _esc(_status_label(item['status']))) for item in group['items'])
+        items = ''.join('<li>%s%s：%s%s</li>' % (_esc(item['name']), '（%s）' % _esc(item['source']) if item['source'] else '',
+                                                _esc(_status_label(item['status'])),
+                                                ' · 骨架用例，不作为验收依据' if item.get('skeleton') else '') for item in group['items'])
         rows.append('<tr><td>%s</td><td>%s</td><td>%d / %d / %d / %d / %d</td><td><ul class="compact">%s</ul></td></tr>' % (
             _esc(label), _badge(group['status']), group['total'], group['passed'], group['failed'], group['blocked'],
             group.get('skipped', 0), items))
@@ -507,7 +526,7 @@ ol.chain li{margin:8px 0}
 @media print{body{background:#ffffff;padding:0}main{border:0;padding:0;max-width:none}details{border:0}summary{color:#0c1424}pre{max-height:none;overflow:visible}}'''
 
 
-def _render_html(run, summary):
+def _render_html(run, summary, skeleton_ids=frozenset()):
     parts = ['<h1>回归报告 · %s</h1>' % _esc(run.get('name', run.get('id', ''))),
              '<p class="verdict">结论：%s</p>' % _badge(run.get('status'))]
     if run.get('status') not in ('passed', 'failed'):
@@ -518,6 +537,10 @@ def _render_html(run, summary):
     if context:
         parts.append('<h2>执行上下文</h2><table class="kv">%s</table>' % ''.join(
             '<tr><th>%s</th><td>%s</td></tr>' % (_esc(key), _esc(value)) for key, value in context))
+    acceptance = run.get('acceptanceStats') or {}
+    if acceptance.get('excluded'):
+        parts.append('<p class="warning">标记「断言待校验」的骨架用例共 %s 项，已从验收通过率中排除，'
+                     '不作为验收依据；校准断言后移除该标签即可纳入。</p>' % _esc(acceptance['excluded']))
     if summary is not None:
         parts.append(_capability_html(summary))
     bad = [result for result in run.get('results', []) if result.get('status') in _BAD_STATUSES]
@@ -533,7 +556,7 @@ def _render_html(run, summary):
     parts.append(_path_html(run))
     parts.append('<h2>接口与用例详情</h2>')
     for result in run.get('results', []):
-        parts.append(_detail_html(result))
+        parts.append(_detail_html(result, skeleton_ids=skeleton_ids))
     parts.append('<h2>执行日志</h2><pre>%s</pre>' % _esc('\n'.join(str(line) for line in run.get('logs', []))))
     title = _esc(run.get('name', '回归报告'))
     return ('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>'
@@ -543,12 +566,13 @@ def _render_html(run, summary):
 def render_report(run, format='html', case_index=None):
     run = public_run(run)
     summary = capability_summary(run.get('results', []), case_index) if case_index is not None else None
+    skeleton_ids = set((run.get('acceptanceStats') or {}).get('skeletonCaseIds') or [])
     if format == 'json':
         if summary is not None:
             run = dict(run, capabilitySummary=summary)
         return json.dumps(run, ensure_ascii=False, indent=2)
     if format == 'md':
-        return _render_md(run, summary)
+        return _render_md(run, summary, skeleton_ids)
     if format != 'html':
         raise ValueError('unsupported report format')
-    return _render_html(run, summary)
+    return _render_html(run, summary, skeleton_ids)

@@ -19,7 +19,7 @@ ROUTES = [('/', '回归工作台'), ('/systems', '系统 · 域 · 能力'), ('/
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--url', default='http://127.0.0.1:8765')
+    parser.add_argument('--url', default='http://127.0.0.1:8767')
     parser.add_argument('--output', type=Path, default=ARTIFACTS / 'seeded-ui.json')
     args = parser.parse_args()
     report = {'url': args.url, 'checks': [], 'routes': [], 'consoleErrors': [], 'pageErrors': [], 'httpErrors': [], 'screenshots': []}

@@ -322,28 +322,38 @@ describe('interaction convenience helpers', () => {
     assert.deepEqual(resultCounts([]), {});
   });
   it('readRunList restores query, status and page offset from the URL', () => {
-    assert.deepEqual(readRunList(new URLSearchParams('q=login&status=failed&page=3')), {
+    assert.deepEqual(readRunList(new URLSearchParams('q=login&status=failed&batch=WB-1&page=3')), {
       query: 'login',
       status: 'failed',
+      batch: 'WB-1',
       offset: 40,
       size: 20,
     });
-    assert.deepEqual(readRunList(new URLSearchParams('status=bogus&page=0')), { query: '', status: '', offset: 0, size: 20 });
-    assert.deepEqual(readRunList(new URLSearchParams('page=-2')), { query: '', status: '', offset: 0, size: 20 });
-    assert.deepEqual(readRunList(new URLSearchParams('page=abc')), { query: '', status: '', offset: 0, size: 20 });
-    assert.deepEqual(readRunList(new URLSearchParams()), { query: '', status: '', offset: 0, size: 20 });
+    assert.deepEqual(readRunList(new URLSearchParams('status=bogus&page=0')), { query: '', status: '', batch: '', offset: 0, size: 20 });
+    assert.deepEqual(readRunList(new URLSearchParams('page=-2')), { query: '', status: '', batch: '', offset: 0, size: 20 });
+    assert.deepEqual(readRunList(new URLSearchParams('page=abc')), { query: '', status: '', batch: '', offset: 0, size: 20 });
+    assert.deepEqual(readRunList(new URLSearchParams()), { query: '', status: '', batch: '', offset: 0, size: 20 });
   });
   it('readRunList honours an allowed page size and rejects others', () => {
-    assert.deepEqual(readRunList(new URLSearchParams('size=50&page=3')), { query: '', status: '', offset: 100, size: 50 });
-    assert.deepEqual(readRunList(new URLSearchParams('size=100&page=2')), { query: '', status: '', offset: 100, size: 100 });
-    assert.deepEqual(readRunList(new URLSearchParams('size=7&page=2')), { query: '', status: '', offset: 20, size: 20 });
+    assert.deepEqual(readRunList(new URLSearchParams('size=50&page=3')), { query: '', status: '', batch: '', offset: 100, size: 50 });
+    assert.deepEqual(readRunList(new URLSearchParams('size=100&page=2')), { query: '', status: '', batch: '', offset: 100, size: 100 });
+    assert.deepEqual(readRunList(new URLSearchParams('size=7&page=2')), { query: '', status: '', batch: '', offset: 20, size: 20 });
   });
   it('runListSearch writes shareable list state and omits defaults', () => {
     assert.equal(runListSearch({ query: '登录', status: 'failed', offset: 40 }), '?q=%E7%99%BB%E5%BD%95&status=failed&page=3');
     assert.equal(runListSearch({ query: '', status: '', offset: 0 }), '');
     assert.equal(runListSearch({ query: '', status: '', offset: 20 }), '?page=2');
+    assert.equal(runListSearch({ query: '', status: '', batch: 'WB-2026-001', offset: 0 }), '?batch=WB-2026-001');
     assert.equal(runListSearch({ query: '', status: '', offset: 100, size: 50 }), '?page=3&size=50');
     assert.equal(runListSearch({ query: '', status: '', offset: 0, size: 100 }), '?size=100');
+  });
+  it('generates a stable-format batch number and rejects control characters', async () => {
+    const { makeBatchNo, isValidBatchNo } = await import('./domain.ts');
+    assert.equal(makeBatchNo(new Date(2026, 11, 14, 9, 5, 7)), 'WB-20261214-090507');
+    assert.equal(isValidBatchNo('WB-20261214-090507'), true);
+    assert.equal(isValidBatchNo('   '), false);
+    assert.equal(isValidBatchNo('bad\nbatch'), false);
+    assert.equal(isValidBatchNo('x'.repeat(101)), false);
   });
   it('parseScopeParams locks entry scope from case, cases and scenario params', () => {
     const cases = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];

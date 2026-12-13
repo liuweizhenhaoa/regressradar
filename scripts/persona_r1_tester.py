@@ -7,7 +7,7 @@ import httpx
 
 ROOT = Path(__file__).resolve().parents[1]
 ART = ROOT / 'artifacts'
-BASE = 'http://127.0.0.1:8765'
+BASE = 'http://127.0.0.1:8767'
 client = httpx.Client(base_url=BASE, trust_env=False, timeout=30)
 findings = {'journey': [], 'friction': []}
 

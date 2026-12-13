@@ -17,7 +17,7 @@ from backend.config import Config
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--url', default='http://127.0.0.1:8765')
+    parser.add_argument('--url', default='http://127.0.0.1:8767')
     parser.add_argument('--output', type=Path, default=ROOT / 'artifacts/env-system-ui.json')
     args = parser.parse_args()
     report = {'probes': {}, 'pageErrors': [], 'consoleErrors': [], 'httpErrors': [], 'screenshots': []}

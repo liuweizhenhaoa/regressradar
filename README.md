@@ -29,6 +29,7 @@ bash scripts/setup.sh                 # 生成 .env（随机数据库密码，�
 docker compose build api              # 构建镜像（前端构建 + Python 3.12 + Chromium）
 docker compose up -d                  # 端口取自 .env；api + db 两容器，API 内联执行
 curl http://127.0.0.1:8767/api/health # {"status":"ok","mode":"standalone","worker":true}
+curl http://127.0.0.1:8767/api/version # {"version":"1.0.0","release":"2026.12.14","mode":"standalone"}
 ```
 
 依赖：Docker（Compose v2）。更新代码后必须 `docker compose build api` 再 `docker compose up -d`，否则容器仍是旧 bundle。
@@ -62,6 +63,11 @@ curl http://127.0.0.1:8767/api/health # {"status":"ok","mode":"standalone","work
 批次号规范见 [docs/batch-numbering.md](docs/batch-numbering.md)，统一结论报告模板见
 [docs/e2e-report-template.md](docs/e2e-report-template.md)。
 
+`--batch` 不只记录在运行上：执行器会为每个用例请求注入 `X-Trade-Batch: <batch>`（HTTP、Postman-Newman、浏览器一致），
+用例模板也可用 `{{run.batchNo}}` 引用；运行详情中的请求头就是本次实际发出的头。
+`run_smoke.sh` 在真实执行前会自动运行 `scripts/provision_tradeagent_data.py` 造一套新锚点
+（新订单/支付/退款/回调签名），因此可连续重复执行；需要复用既有数据时加 `--no-provision`。
+
 ```bash
 scripts/run_smoke.sh --dry-run              # 只列出将执行的用例，不创建运行
 scripts/run_smoke.sh                        # 创建运行并等待结束；失败时退出码非 0
@@ -72,6 +78,10 @@ scripts/e2e.sh --batch E2E-local-20261211-001
 运行详情固定展示**批次号、运行 ID 和每个结果的用例 ID**；批次号缺失时显示「未指定」。
 断言结果在保留 `name` / `passed` / `error` 的同时提供结构化的
 `expected` / `actual` / `message`，界面直接展示期望值、实际值与失败说明。
+
+带 `断言待校验` 标签的骨架用例会标注「骨架用例 · 不作为验收依据」，默认从验收通过率中排除；
+原始执行统计仍照常展示。用例详情提供「校准断言」入口，校准后移除该标签（或显式设置
+`acceptanceBasis: true`）即可纳入验收。
 
 ## 备份与恢复
 
@@ -108,7 +118,7 @@ PIP_INDEX_URL=<内部镜像> scripts/bootstrap_venv.sh --download  # 联网准�
 UI 验收套件在 `scripts/verify_*.py`（Playwright，隔离工作区 + 真实执行）：
 
 - **当前部署验证**：`scripts/verify_compose.py --url http://127.0.0.1:8767` 验证独立部署；它**不构建镜像**，更新后先 build。
-- 其余 `scripts/verify_*.py`、`persona_*`、`build_*` 等脚本默认指向已弃用的 `127.0.0.1:8765`，属历史本地验收工具，仅用于复现旧环境；需要对着唯一入口运行时必须显式传 `--url http://127.0.0.1:8767`（并确认脚本不会清理/改写生产数据）。
+- 其余 `scripts/verify_*.py`、`persona_*` 等脚本默认已统一指向 `127.0.0.1:8767`；仍保留 8765 的只有可回溯的历史 `build_*` 证据脚本与 `scripts/dev.sh` 的弃用闸门。需要临时改目标时显式传 `--url`。
 - **套件必须顺序执行**，运行期间不要改源码或重新构建。
 - 验收证据汇总在 `artifacts/*.json` 与截图。
 

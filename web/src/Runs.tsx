@@ -103,6 +103,7 @@ export function RunTable({
         <thead>
           <tr>
             <th>任务</th>
+            {!compact && <th>批次</th>}
             <th>状态</th>
             <th>结果</th>
             {!compact && <th>执行环境</th>}
@@ -142,15 +143,39 @@ export function RunTable({
                     {change ? `变更：${change.title}` : '未关联变更'}
                   </div>
                 </td>
+                {!compact && (
+                  <td className="mono text-sm" title={run.batchNo || '未设置批次'}>
+                    {run.batchNo || <span className="muted">—</span>}
+                  </td>
+                )}
                 <td>
                   <Badge value={run.status} />
                 </td>
                 <td>
-                  <span className={run.stats.passed ? 'text-success' : 'muted'}>{run.stats.passed}</span>
-                  <span className="muted"> / {run.stats.total}</span>
-                  {run.stats.failed > 0 && <span className="text-danger"> · {run.stats.failed} 失败</span>}
-                  {run.stats.blocked > 0 && <span className="text-warning"> · {run.stats.blocked} 阻塞</span>}
-                  {(run.stats.skipped || 0) > 0 && <span className="muted"> · {run.stats.skipped} 跳过</span>}
+                  {(() => {
+                    const stats = run.acceptanceStats || run.stats;
+                    const rate = run.acceptanceStats?.passRate;
+                    return (
+                      <>
+                        <span className={stats.passed ? 'text-success' : 'muted'}>{stats.passed}</span>
+                        <span className="muted"> / {stats.total}</span>
+                        {rate !== null && rate !== undefined && <span className="muted"> · {rate}%</span>}
+                        {stats.failed > 0 && <span className="text-danger"> · {stats.failed} 失败</span>}
+                        {stats.blocked > 0 && <span className="text-warning"> · {stats.blocked} 阻塞</span>}
+                        {(stats.skipped || 0) > 0 && <span className="muted"> · {stats.skipped} 跳过</span>}
+                        {!!run.acceptanceStats?.excluded && (
+                          <span className="muted" title="标记「断言待校验」的骨架用例不计入验收通过率；括号内为包含骨架的原始执行结果">
+                            {' '}· 排除骨架 {run.acceptanceStats.excluded}
+                            {run.acceptanceStats.rawTotal > 0 && (
+                              <>
+                                {' '}(原始 {run.acceptanceStats.rawPassRate === null ? '—' : `${run.acceptanceStats.rawPassRate}%`})
+                              </>
+                            )}
+                          </span>
+                        )}
+                      </>
+                    );
+                  })()}
                 </td>
                 {!compact && <td>{data.environments.find((e) => e.id === run.environmentId)?.name || '环境已删除'}</td>}
                 <td className="text-sm muted" title={formatDate(run.createdAt)}>
@@ -209,9 +234,10 @@ export function RunsPage() {
   const list = readRunList(params);
   const search = list.query.trim();
   const status = list.status;
+  const batch = list.batch.trim();
   const offset = list.offset;
   const size = list.size;
-  const cacheKey = `${offset}|${status}|${search}|${size}`;
+  const cacheKey = `${offset}|${status}|${search}|${batch}|${size}`;
   const [loadedPage, setLoadedPage] = useState<{ key: string; page: RunPage } | null>(() => {
     const cached = runPageCache.get(cacheKey);
     return cached ? { key: cacheKey, page: cached } : null;
@@ -220,21 +246,26 @@ export function RunsPage() {
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
   const [query, setQuery] = useState(list.query);
+  const [batchFilter, setBatchFilter] = useState(list.batch);
   const [refreshing, setRefreshing] = useState(false);
   useEffect(() => {
     setQuery(list.query);
   }, [list.query]);
   useEffect(() => {
+    setBatchFilter(list.batch);
+  }, [list.batch]);
+  useEffect(() => {
     const timer = setTimeout(() => {
-      if (query !== list.query) writeList({ query, offset: 0 });
+      if (query !== list.query || batchFilter !== list.batch) writeList({ query, batch: batchFilter, offset: 0 });
     }, 300);
     return () => clearTimeout(timer);
-  }, [query, list.query, status, size, setParams]);
-  function writeList(next: { query?: string; status?: string; offset?: number; size?: number }) {
+  }, [query, batchFilter, list.query, list.batch, status, size, setParams]);
+  function writeList(next: { query?: string; status?: string; batch?: string; offset?: number; size?: number }) {
     const searchParams = new URLSearchParams(
       runListSearch({
         query: next.query ?? list.query,
         status: next.status ?? status,
+        batch: next.batch ?? list.batch,
         offset: next.offset ?? 0,
         size: next.size ?? size,
       }).replace(/^\?/, ''),
@@ -253,6 +284,7 @@ export function RunsPage() {
         const params = new URLSearchParams({ limit: String(size), offset: String(offset) });
         if (search) params.set('q', search);
         if (status) params.set('status', status);
+        if (batch) params.set('batch', batch);
         const next = await api<RunPage>(`/runs?${params}`, { signal: controller.signal });
         if (controller.signal.aborted) return;
         if (next.total > 0 && offset >= next.total) {
@@ -278,7 +310,7 @@ export function RunsPage() {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [reload, refresh, offset, status, search, size]);
+  }, [reload, refresh, offset, status, search, batch, size]);
   const pageCount = Math.max(1, Math.ceil((page?.total ?? 0) / size));
   return (
     <>
@@ -317,7 +349,8 @@ export function RunsPage() {
         </Alert>
         <Alert>{action.error || report.error || rerunAction.error}</Alert>
         <div className="toolbar">
-          <TextField label="搜索任务" value={query} onChange={setQuery} placeholder="任务名称或 ID" />
+          <TextField label="搜索任务" value={query} onChange={setQuery} placeholder="任务名称、ID 或批次号" />
+          <TextField label="批次筛选" value={batchFilter} onChange={setBatchFilter} placeholder="精确匹配批次号" />
           <SelectField
             label="执行状态"
             value={status}
@@ -379,16 +412,17 @@ export function RunsPage() {
                 />
               ) : (
                 <Empty
-                  title={search || status || offset ? '没有匹配的任务' : '尚未执行回归'}
+                  title={search || status || batch || offset ? '没有匹配的任务' : '尚未执行回归'}
                   description={
-                    search || status ? '请调整搜索条件或清除状态筛选。' : '创建真实任务后，执行记录会出现在这里。不展示模拟历史。'
+                    search || status || batch ? '请调整搜索条件、批次或清除状态筛选。' : '创建真实任务后，执行记录会出现在这里。不展示模拟历史。'
                   }
                   action={
-                    search || status || offset ? (
+                    search || status || batch || offset ? (
                       <Button
                         onClick={() => {
                           setQuery('');
-                          writeList({ query: '', status: '', offset: 0 });
+                          setBatchFilter('');
+                          writeList({ query: '', status: '', batch: '', offset: 0 });
                         }}
                       >
                         清除筛选
@@ -773,6 +807,7 @@ function ResultView({
   onToggleOpen,
   rootId = rid,
   target,
+  skeletonCaseIds = new Set<string>(),
 }: {
   result: Result;
   rid: string;
@@ -780,6 +815,7 @@ function ResultView({
   onToggleOpen: (id: string, open: boolean) => void;
   rootId?: string;
   target?: ResultTarget | null;
+  skeletonCaseIds?: Set<string>;
 }) {
   const steps = result.steps || [];
   const stepIds = steps.map((s, i) => s.id || `${rid}-s${i}`);
@@ -813,6 +849,11 @@ function ResultView({
       <summary>
         <Badge value={result.status} />
         <span className="result-name">{result.name}</span>
+        {result.caseId && skeletonCaseIds.has(result.caseId) && (
+          <span className="result-hint" title="骨架用例不作为验收依据，未计入验收通过率">
+            骨架用例 · 不计验收
+          </span>
+        )}
         {hint && (
           <span className="result-hint" title={hint}>
             {hint}
@@ -893,6 +934,7 @@ function ResultView({
                   rootId={rootId}
                   open={openStep === stepIds[i]}
                   onToggleOpen={toggleStep}
+                  skeletonCaseIds={skeletonCaseIds}
                 />
               ))}
             </div>
@@ -1008,6 +1050,7 @@ export function RunDetail() {
     );
   const active = isActive(run.status);
   const results = run.results.filter((r) => !filter || r.status === filter);
+  const skeletonCaseIds = new Set(run.acceptanceStats?.skeletonCaseIds || []);
   const total = Math.max(1, run.stats.total);
   const duration = durationLabel(run.startedAt, run.finishedAt);
   const change = run.changeId ? data.changes.find((c) => c.id === run.changeId) : undefined;
@@ -1160,6 +1203,24 @@ export function RunDetail() {
             ))}
           </div>
           <p className="text-sm muted">每个独立用例或场景计为 1 个执行项；场景内步骤不重复计入总计。</p>
+          {run.acceptanceStats && (
+            <p className="text-sm">
+              验收通过率（不含骨架用例）：<strong>{run.acceptanceStats.passRate === null ? '—' : `${run.acceptanceStats.passRate}%`}</strong>
+              {' · '}验收项 {run.acceptanceStats.passed}/{run.acceptanceStats.total}
+              {run.acceptanceStats.excluded > 0 && (
+                <span className="muted">
+                  {' '}
+                  · 已排除 {run.acceptanceStats.excluded} 项「断言待校验」骨架用例（不作为验收依据）
+                  {run.acceptanceStats.rawTotal > 0 && (
+                    <>
+                      ，包含骨架的原始通过率为{' '}
+                      {run.acceptanceStats.rawPassRate === null ? '—' : `${run.acceptanceStats.rawPassRate}%`}
+                    </>
+                  )}
+                </span>
+              )}
+            </p>
+          )}
           <div
             className="progress"
             aria-label={`总计 ${run.stats.total} 个执行项，通过 ${run.stats.passed}，失败 ${run.stats.failed}，阻塞 ${run.stats.blocked}，跳过 ${run.stats.skipped || 0}`}
@@ -1219,6 +1280,11 @@ export function RunDetail() {
                         {group.failed > 0 && <span className="meta-assert bad">{group.failed} 失败</span>}
                         {group.blocked > 0 && <span>{group.blocked} 阻塞</span>}
                         {(group.skipped || 0) > 0 && <span>{group.skipped} 跳过</span>}
+                        {group.items.some((item) => item.skeleton) && (
+                          <span className="muted" title="标记「断言待校验」的骨架用例不作为验收依据">
+                            含骨架用例
+                          </span>
+                        )}
                       </span>
                     </summary>
                     <div className="details-content stack">
@@ -1233,6 +1299,7 @@ export function RunDetail() {
                         >
                           <Badge value={item.status} />
                           <span className="wrap">{item.name}</span>
+                          {item.skeleton && <span className="muted text-sm">骨架 · 不计验收</span>}
                           {item.source && <span className="muted text-sm">{item.source}</span>}
                         </button>
                       ))}
@@ -1274,6 +1341,7 @@ export function RunDetail() {
                   rid={rid}
                   target={resultTarget}
                   open={openResult === rid}
+                  skeletonCaseIds={skeletonCaseIds}
                   onToggleOpen={(id, isOpen) => setOpenResult((prev) => (isOpen ? id : prev === id ? null : prev))}
                 />
               );

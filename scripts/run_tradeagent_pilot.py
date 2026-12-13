@@ -1,6 +1,6 @@
 """TradeAgent OpenAPI 试点：导入 → 真实执行 → 报告 → 证据落盘。
 
-用法：.venv/bin/python scripts/run_tradeagent_pilot.py [--base-url http://127.0.0.1:8765]
+用法：.venv/bin/python scripts/run_tradeagent_pilot.py [--base-url http://127.0.0.1:8767]
 前置：本地 RegressRadar 后端（含 OpenAPI 导入能力）与 TradeAgent 试点实例已启动。
 幂等：重复运行时导入被 409 拦截，脚本如实记录并继续用已导入资产执行。
 """
@@ -38,7 +38,7 @@ def counts(base):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--base-url', default='http://127.0.0.1:8765')
+    parser.add_argument('--base-url', default='http://127.0.0.1:8767')
     args = parser.parse_args()
     base = args.base_url
     spec_text = SPEC_PATH.read_text()

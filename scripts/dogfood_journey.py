@@ -15,7 +15,7 @@ ARTIFACTS = ROOT / 'artifacts'
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--url', default='http://127.0.0.1:8765')
+    parser.add_argument('--url', default='http://127.0.0.1:8767')
     parser.add_argument('--output', type=Path, default=ARTIFACTS / 'dogfood-journey.json')
     args = parser.parse_args()
     expect.set_options(timeout=15000)

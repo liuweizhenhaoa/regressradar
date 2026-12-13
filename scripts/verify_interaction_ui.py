@@ -45,7 +45,7 @@ def ensure_failed_fixture(base):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--url', default='http://127.0.0.1:8765')
+    parser.add_argument('--url', default='http://127.0.0.1:8767')
     parser.add_argument('--output', default='artifacts/interaction-ui.json')
     args = parser.parse_args()
     ensure_failed_fixture(args.url)

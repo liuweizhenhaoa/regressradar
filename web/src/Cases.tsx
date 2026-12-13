@@ -38,6 +38,8 @@ import {
 } from './ui';
 import type { TestCase } from './types';
 type LastRun = { runId: string; runName: string; status: string; at: string };
+const SKELETON_MARKERS = new Set(['断言待校验', '骨架用例', 'skeleton', 'assertions-pending']);
+const isSkeletonCase = (item: TestCase) => item.tags.some((tag) => SKELETON_MARKERS.has(tag.trim().toLowerCase()) || SKELETON_MARKERS.has(tag.trim()));
 export function CasesPage() {
   const data = useData();
   const { remove, notify, mutate } = useStore();
@@ -292,6 +294,11 @@ export function CasesPage() {
                             {c.title}
                           </button>
                           <div className="inline cell-sub">
+                            {isSkeletonCase(c) && (
+                              <span className="tag" title="断言由 Swagger 骨架生成，需校准后才纳入验收通过率">
+                                骨架用例 · 不作为验收依据
+                              </span>
+                            )}
                             {c.tags.map((t) => (
                               <span className="tag" key={t}>
                                 {t}
@@ -743,6 +750,15 @@ export function CaseDetail() {
           </>
         }
       />
+      {isSkeletonCase(item) && (
+        <Alert type="warning">
+          此用例标记为「断言待校验」骨架用例，默认不计入验收通过率，不作为验收依据。
+          <Button variant="small" onClick={() => setEdit(true)}>
+            校准断言
+          </Button>
+          <span className="text-sm">校准并在编辑器中移除「断言待校验」标签后，该用例才会纳入验收统计。</span>
+        </Alert>
+      )}
       <div className="detail-columns">
         <div className="stack">
           {hasManualText &&

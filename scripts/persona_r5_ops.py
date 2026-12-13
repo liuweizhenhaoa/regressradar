@@ -9,7 +9,7 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 ART = ROOT / 'artifacts'
-BASE = 'http://127.0.0.1:8765'
+BASE = 'http://127.0.0.1:8767'
 STANDALONE = 'http://127.0.0.1:8767'
 client = httpx.Client(base_url=BASE, trust_env=False, timeout=60)
 state = client.get('/api/bootstrap').json()

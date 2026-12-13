@@ -129,6 +129,35 @@ async def test_http_assertions_extraction_and_precedence(server):
 
 
 @pytest.mark.asyncio
+async def test_http_injects_run_batch_header_and_resolves_template(server):
+    base, requests = server
+    case = http_case('/data?batch={{run.batchNo}}', assertions=[
+        {'type': 'json', 'path': 'query.batch[0]', 'expected': 'WB-002'}])
+    case['request'].update(method='POST', headers={'X-Trade-Batch': 'case-value', 'X-Trace': '{{run.batchNo}}'},
+                           body='batch={{run.batchNo}}')
+    result = await execute(case, {'baseUrl': base, 'variables': {}, 'secrets': {}},
+                           run_batch_no='WB-002')
+    assert result['status'] == 'passed', result
+    assert requests[0]['path'] == '/data?batch=WB-002'
+    assert requests[0]['body'] == 'batch=WB-002'
+    assert requests[0]['headers']['X-Trade-Batch'] == 'WB-002'
+    assert requests[0]['headers']['X-Trace'] == 'WB-002'
+    assert result['request']['headers']['X-Trade-Batch'] == 'WB-002'
+    assert result['request']['headers']['X-Trace'] == 'WB-002'
+
+
+@pytest.mark.asyncio
+async def test_http_without_run_batch_keeps_case_headers(server):
+    base, requests = server
+    case = http_case('/data', assertions=[{'type': 'status', 'expected': 200}])
+    case['request'].update(headers={'X-Trade-Batch': 'case-only'})
+    result = await execute(case, {'baseUrl': base, 'variables': {}, 'secrets': {}})
+    assert result['status'] == 'passed', result
+    assert requests[0]['headers']['X-Trade-Batch'] == 'case-only'
+    assert result['request']['headers']['X-Trade-Batch'] == 'case-only'
+
+
+@pytest.mark.asyncio
 async def test_http_json_ne_operator(server):
     base, _ = server
     passed = await execute(http_case(assertions=[{'type': 'json', 'path': 'nested.items[0].id', 'op': 'ne', 'expected': 8}]),

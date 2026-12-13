@@ -78,7 +78,8 @@ async def execute_run(store, run, executor=None, shutdown=None):
                 stored_collection = collections.get(case.get('collectionId'))
                 collection = stored_collection.get('collection', stored_collection) if stored_collection else None
                 result = await executor(actual, environment, collection=collection, variables=dict(variables),
-                                        cancel_event=cancel, variable_overrides=copy.deepcopy(variable_overrides or {}))
+                                        cancel_event=cancel, variable_overrides=copy.deepcopy(variable_overrides or {}),
+                                        run_batch_no=run.get('batchNo'))
             except asyncio.CancelledError:
                 cancel.set()
                 result = {'status': 'cancelled', 'error': '执行已取消', 'durationMs': 0, 'assertions': []}

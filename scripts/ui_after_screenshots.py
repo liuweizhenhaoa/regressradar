@@ -1,14 +1,14 @@
 """UI overhaul after-screenshots: 1440 / 1100 / 720 widths, read-only flows.
 
 Run from repo root:  .venv/bin/python scripts/ui_after_screenshots.py
-Requires the local server on 127.0.0.1:8765 (RADAR_WORKER=0). Never saves forms.
+Requires the local server on 127.0.0.1:8767 (RADAR_WORKER=0). Never saves forms.
 """
 
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-BASE = "http://127.0.0.1:8765"
+BASE = "http://127.0.0.1:8767"
 OUT = Path(".ui-audit/after-ui-overhaul")
 OUT.mkdir(parents=True, exist_ok=True)
 

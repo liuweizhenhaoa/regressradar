@@ -15,6 +15,8 @@ import {
   runSystemIds,
   environmentsForRun,
   parseScopeParams,
+  makeBatchNo,
+  isValidBatchNo,
 } from './domain';
 import { patchRunPrefs, readRunPrefs, rememberEnvironment } from './prefs';
 import { useAction, useData, useStore } from './store';
@@ -26,6 +28,7 @@ interface WizardDraft {
   scenarioIds: string[];
   envId: string;
   changeId: string;
+  batchNo: string;
   parallel: number;
   retries: number;
   failFast: boolean;
@@ -77,6 +80,7 @@ function wizardStart(params: URLSearchParams, data: Bootstrap) {
     scenarioIds,
     environmentId,
     changeId,
+    batchNo: typeof raw?.batchNo === 'string' && raw.batchNo ? raw.batchNo : makeBatchNo(),
     step,
     notice,
     preserveScope: !!raw || (hasEntry && hasScope),
@@ -106,6 +110,7 @@ export function RegressionPage() {
   }, []);
   const [step, setStep] = useState(initial.step);
   const [changeId, setChangeId] = useState(initial.changeId);
+  const [batchNo, setBatchNo] = useState(initial.batchNo);
   const [analyzed, setAnalyzed] = useState<{ sourceId: string; generation: number; inputsKey: string; result: Analysis } | null>(null);
   const [createChange, setCreateChange] = useState(false);
   const [staleCache, setStaleCache] = useState(false);
@@ -183,6 +188,7 @@ export function RegressionPage() {
       scenarioIds: existingIds(scenarioIds, data.scenarios),
       envId: envOptions.some((e) => e.id === environmentId) ? environmentId : '',
       changeId: change ? changeId : '',
+      batchNo,
       parallel,
       retries,
       failFast,
@@ -198,6 +204,7 @@ export function RegressionPage() {
     scenarioIds,
     environmentId,
     changeId,
+    batchNo,
     parallel,
     retries,
     failFast,
@@ -345,7 +352,10 @@ export function RegressionPage() {
   const submit = () =>
     action.act(async () => {
       if (changeId && !analysis) throw new Error('请先分析所选变更，或选择不关联变更。');
-      const input: RunInput = { name, ...(changeId ? { changeId } : {}), environmentId, caseIds, scenarioIds, parallel, retries, failFast };
+      const batch = batchNo.trim();
+      if (!isValidBatchNo(batch)) throw new Error('批次号不能为空，长度不超过 100，且不能包含控制字符。');
+      const input: RunInput = { name, ...(changeId ? { changeId } : {}), batchNo: batch,
+                                environmentId, caseIds, scenarioIds, parallel, retries, failFast };
       const errors = validateRun(input);
       if (errors.length) throw new Error(errors.join(' '));
       if (!envOptions.some((e) => e.id === environmentId)) throw new Error('所选环境已不存在或不匹配范围，请重新选择。');
@@ -638,6 +648,17 @@ export function RegressionPage() {
             <Panel title="03 / 执行配置">
               <div className="stack">
                 <TextField label="任务名称 *" value={name} onChange={setName} required />
+                <TextField
+                  label="批次号 *"
+                  value={batchNo}
+                  onChange={setBatchNo}
+                  required
+                  placeholder="例如 WB-20261214-103000"
+                />
+                <p className="field-hint">
+                  执行时统一注入请求头 <span className="mono">X-Trade-Batch</span>，用例可用{' '}
+                  <span className="mono">{'{{run.batchNo}}'}</span> 引用；用于跨系统串联同一批业务数据。
+                </p>
                 <SelectField label="执行环境 *" value={environmentId} onChange={setEnvironmentId} options={envOptions} required />
                 {!envOptions.length && (
                   <Alert type="warning">
@@ -702,6 +723,8 @@ export function RegressionPage() {
                   <dl className="details-list">
                     <dt>关联变更</dt>
                     <dd>{change?.title || '未关联（手动范围）'}</dd>
+                    <dt>批次号</dt>
+                    <dd className="mono">{batchNo.trim() || '未填写'}</dd>
                     <dt>独立用例</dt>
                     <dd>{selectedCases.length} 个</dd>
                     <dt>业务场景</dt>
