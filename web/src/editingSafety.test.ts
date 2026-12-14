@@ -24,6 +24,15 @@ test('settings separates daily AI configuration from operations and guards dirty
     assert.ok(text.includes(fragment), fragment);
   assert.equal(/localStorage|sessionStorage/.test(text), false);
 });
+test('quick request guards its edited request draft against unsaved navigation', () => {
+  const text = source('./QuickRequest.tsx');
+  for (const fragment of [
+    'editSnapshot({ environmentId, method, url, headers, body, timeout })',
+    'useUnsavedChanges(dirty',
+    'setBaseline(',
+  ])
+    assert.ok(text.includes(fragment), fragment);
+});
 test('environment surface has name-based caution, configuration gap labels and actual address', () => {
   const text = source('./Environments.tsx');
   for (const fragment of [

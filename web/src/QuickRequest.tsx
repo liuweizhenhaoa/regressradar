@@ -2,9 +2,10 @@ import { useRef, useState } from 'react';
 import { Clock, Globe2, Save, Send } from 'lucide-react';
 import { api } from './api';
 import { parseStringMap, parseTimeoutSeconds } from './domain';
+import { editSnapshot } from './editingSafety';
 import { StringMapRows } from './rowEditors';
 import { useAction, useData, useStore } from './store';
-import { Alert, Badge, Button, Code, CopyButton, Loading, Modal, PageHeader, Panel, SelectField, TextArea, TextField } from './ui';
+import { Alert, Badge, Button, Code, CopyButton, Loading, Modal, PageHeader, Panel, SelectField, TextArea, TextField, useUnsavedChanges } from './ui';
 import type { QuickRequestResult } from './types';
 
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'].map((id) => ({ id, name: id }));
@@ -26,6 +27,10 @@ export function QuickRequestPage() {
   const [title, setTitle] = useState('');
   const [systemId, setSystemId] = useState('');
   const advancedRef = useRef<HTMLDetailsElement>(null);
+  const [baseline, setBaseline] = useState(() => editSnapshot({ environmentId, method, url, headers, body, timeout }));
+  const draft = editSnapshot({ environmentId, method, url, headers, body, timeout });
+  const dirty = draft !== baseline;
+  useUnsavedChanges(dirty, { busy: action.busy || saveAction.busy });
 
   const environment = data.environments.find((item) => item.id === environmentId);
   const timeoutCheck = parseTimeoutSeconds(timeout);
@@ -80,6 +85,7 @@ export function QuickRequestPage() {
         extract: [],
         browserSteps: [],
       });
+      setBaseline(editSnapshot({ environmentId, method, url, headers, body, timeout }));
       notify('已另存为测试用例');
       setSaving(false);
     });
