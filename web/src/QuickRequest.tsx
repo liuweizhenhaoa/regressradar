@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Clock, Globe2, Save, Send } from 'lucide-react';
 import { api } from './api';
 import { parseStringMap, parseTimeoutSeconds } from './domain';
@@ -25,13 +25,24 @@ export function QuickRequestPage() {
   const [saving, setSaving] = useState(false);
   const [title, setTitle] = useState('');
   const [systemId, setSystemId] = useState('');
+  const advancedRef = useRef<HTMLDetailsElement>(null);
 
   const environment = data.environments.find((item) => item.id === environmentId);
   const timeoutCheck = parseTimeoutSeconds(timeout);
   const timeoutError = timeoutCheck.error;
+  const revealTimeoutError = () => {
+    const details = advancedRef.current;
+    if (details && !details.open) details.open = true;
+    const input = details?.querySelector<HTMLInputElement>('input[type="number"]');
+    input?.scrollIntoView({ block: 'center' });
+    input?.focus({ preventScroll: true });
+  };
   const send = () => {
     const parsed = parseTimeoutSeconds(timeout);
-    if (parsed.seconds === null) return;
+    if (parsed.seconds === null) {
+      revealTimeoutError();
+      return;
+    }
     return action.act(async () => {
       if (!environment) throw new Error('请选择执行环境。');
       if (!url.trim()) throw new Error('请填写请求路径或完整 URL。');
@@ -136,7 +147,7 @@ export function QuickRequestPage() {
                   rows={4}
                   hint="直接按文本发送；JSON 请自行保证格式。支持 {{变量}} 与动态变量。"
                 />
-                <details className="details">
+                <details className="details" ref={advancedRef}>
                   <summary>
                     高级：请求头与超时
                     {headerEntries.length > 0 && <span className="details-count">{headerEntries.length} 个请求头</span>}

@@ -86,6 +86,27 @@ def test_unsupported_type_executor_rejected_on_create_and_update(client, case_ty
     assert client.post('/api/cases', json=payload).status_code == 200
 
 
+def test_http_timeout_is_unified_to_one_through_sixty_seconds(client):
+    system, _, _, _ = setup_data(client)
+    base = {'title': 'Timeout bounds', 'systemId': system['id'], 'automation': 'http'}
+
+    def payload(kind, timeout):
+        body = {**base, 'request': {'method': 'GET', 'url': '/health', 'timeout': timeout}}
+        if kind == 'quick-requests':
+            body = {'environmentId': 'missing', 'method': 'GET', 'url': '/health', 'timeout': timeout}
+        return body
+
+    for timeout in (1, 1.5, 30, 60):
+        response = client.post('/api/cases', json=payload('cases', timeout))
+        assert response.status_code == 200, response.text
+        assert response.json()['request']['timeout'] == timeout
+    for timeout in (0, 0.5, 61, 120, 121, 900):
+        for kind in ('cases', 'quick-requests'):
+            response = client.post('/api/' + kind, json=payload(kind, timeout))
+            assert response.status_code == 422, (kind, timeout, response.text)
+            assert any(item['loc'][-1] == 'timeout' for item in response.json()['detail'])
+
+
 def test_environment_and_settings_secrets_preserved_redacted_and_encrypted(client, tmp_path):
     _, _, env, _ = setup_data(client)
     assert 'secrets' not in env and env['secretKeys'] == ['TOKEN']

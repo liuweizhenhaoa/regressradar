@@ -11,6 +11,9 @@ import {
   pretty,
   referencedVariables,
   splitList,
+  timeoutSecondsError,
+  TIMEOUT_MAX_SECONDS,
+  TIMEOUT_MIN_SECONDS,
   validateCase,
   validExtract,
   variableSources,
@@ -188,6 +191,7 @@ export function CaseEditor({
   const [advancedBaseline, setAdvancedBaseline] = useState('');
   const pendingAdvanced = advanced !== advancedBaseline;
   const errorRef = useRef<HTMLDivElement>(null);
+  const advancedRef = useRef<HTMLDetailsElement>(null);
   const [errorRevision, setErrorRevision] = useState(0);
   const reportError = (message: string) => {
     action.setError(message);
@@ -205,6 +209,13 @@ export function CaseEditor({
     setInvalidAssertionInputs({});
   };
   const parsedTags = tags === form.tags.join(', ') ? form.tags : splitList(tags);
+  const timeoutError = form.automation === 'http' ? timeoutSecondsError(form.request.timeout) : '';
+  const revealTimeoutError = () => {
+    const details = advancedRef.current;
+    if (details && !details.open) details.open = true;
+    const input = details?.querySelector<HTMLInputElement>('input[type="number"]');
+    input?.focus({ preventScroll: true });
+  };
   const current = editSnapshot({
     form: {
       ...form,
@@ -358,8 +369,10 @@ export function CaseEditor({
       onDirtyClose={!item ? () => setCancelOpen(true) : undefined}
     >
       <form
+        noValidate
         onSubmit={(e) => {
           e.preventDefault();
+          if (timeoutError) revealTimeoutError();
           void action.act(async () => {
             const saved = await save('cases', buildPayload(), item?.id);
             if (!item && !clearDraft()) notify('用例已保存，但浏览器基础草稿未能清除。请重新打开新建用例手动清除。', 'error');
@@ -551,7 +564,7 @@ export function CaseEditor({
                       }
                       suggest={suggestions}
                     />
-                    <details className="details">
+                    <details className="details" ref={advancedRef}>
                       <summary>
                         高级：请求头与超时
                         {isRecord(jsonEditorValue(headers)) && Object.keys(jsonEditorValue(headers) as Record<string, unknown>).length > 0 && (
@@ -578,13 +591,15 @@ export function CaseEditor({
                           hint={'与上方表格同步。例如 {"Authorization":"Bearer {{token}}"}'}
                           suggest={suggestions}
                         />
-                        <Field label="超时（秒）" hint="默认 30 秒；仅影响本用例的 HTTP 请求。">
+                        <Field label="超时（秒）" hint="1–60 秒，默认 30；仅影响本用例的 HTTP 请求。" error={timeoutError}>
                           <input
                             type="number"
-                            min="0.1"
-                            step="0.1"
+                            min={TIMEOUT_MIN_SECONDS}
+                            max={TIMEOUT_MAX_SECONDS}
+                            step="any"
                             value={form.request.timeout}
                             onChange={(e) => requestPatch('timeout', Number(e.target.value))}
+                            aria-invalid={timeoutError ? true : undefined}
                             required
                           />
                         </Field>

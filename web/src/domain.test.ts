@@ -16,6 +16,7 @@ import {
   domainOf,
   validateCase,
   parseTimeoutSeconds,
+  timeoutSecondsError,
   TIMEOUT_SECONDS_ERROR,
   errorMessage,
   plainBackendMessage,
@@ -200,6 +201,8 @@ describe('cases and API errors', () => {
     for (const value of ['', ' ', '0', '0.5', '0.999', '-1', '60.1', '61', '120', '999', 'abc', 'Infinity', 'NaN']) {
       assert.deepEqual(parseTimeoutSeconds(value), { seconds: null, error: TIMEOUT_SECONDS_ERROR });
     }
+    for (const value of [1, 1.5, 30, 60]) assert.equal(timeoutSecondsError(value), '');
+    for (const value of [0, 0.5, 61, 121, null, undefined, '30', NaN, Infinity]) assert.equal(timeoutSecondsError(value), TIMEOUT_SECONDS_ERROR);
   });
   it('validates HTTP and browser fields before saving', () => {
     assert.ok(validateCase({ title: '', systemId: '', automation: 'http', request: { url: '', timeout: 0 } }).length > 2);
@@ -207,6 +210,13 @@ describe('cases and API errors', () => {
       validateCase({ title: 'API', systemId: 's', automation: 'http', request: { url: '/health', timeout: 10 }, assertions: [] }),
       [],
     );
+    for (const timeout of [1, 1.5, 60])
+      assert.deepEqual(validateCase({ title: 'API', systemId: 's', automation: 'http', request: { url: '/health', timeout } }), []);
+    for (const timeout of [0, 0.5, 61, 121, 900])
+      assert.deepEqual(
+        validateCase({ title: 'API', systemId: 's', automation: 'http', request: { url: '/health', timeout } }),
+        [TIMEOUT_SECONDS_ERROR],
+      );
     assert.match(
       validateCase({ title: 'UI', systemId: 's', automation: 'browser', browserSteps: [{ action: 'click' }] }).join(' '),
       /selector/,
@@ -222,6 +232,14 @@ describe('cases and API errors', () => {
   });
   it('formats backend validation arrays', () =>
     assert.match(errorMessage({ detail: [{ loc: ['body', 'name'], msg: 'Field required' }] }), /name: Field required/));
+  it('maps timeout validation errors to the shared Chinese range message', () => {
+    for (const loc of [['body', 'request', 'timeout'], ['body', 'timeout']]) {
+      const message = errorMessage({ detail: [{ loc, msg: 'Input should be less than or equal to 60' }] });
+      assert.match(message, /超时（秒）/);
+      assert.match(message, /1–60 秒/);
+      assert.doesNotMatch(message, /Input should/);
+    }
+  });
   it('translates known backend conflict messages and keeps unknown ones verbatim', () => {
     assert.match(errorMessage(new Error('Entity is still referenced and cannot be deleted')), /仍被其他记录引用/);
     assert.match(errorMessage({ detail: 'System code must be unique' }), /系统标识已被占用/);

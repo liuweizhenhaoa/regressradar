@@ -260,14 +260,21 @@ export function environmentsForRun<T extends { systemId?: string | null }>(envir
   if (!systemIds.length) return environments;
   return environments.filter((e) => !e.systemId || systemIds.includes(e.systemId));
 }
+export const TIMEOUT_MIN_SECONDS = 1;
+export const TIMEOUT_MAX_SECONDS = 60;
 export const TIMEOUT_SECONDS_ERROR = '超时时间需在 1–60 秒之间。';
-/** Parse an HTTP timeout input with the same 1–60 second rule used by send and save-as-case. */
+/** Validate a numeric HTTP timeout with the same 1–60 second rule used by quick request and case editor. */
+export function timeoutSecondsError(value: unknown): string {
+  return typeof value === 'number' && Number.isFinite(value) && value >= TIMEOUT_MIN_SECONDS && value <= TIMEOUT_MAX_SECONDS
+    ? ''
+    : TIMEOUT_SECONDS_ERROR;
+}
+/** Parse an HTTP timeout input with the same 1–60 second rule used by send, save-as-case and case editor. */
 export function parseTimeoutSeconds(value: string): { seconds: number | null; error: string } {
   const text = value.trim();
+  if (!text) return { seconds: null, error: TIMEOUT_SECONDS_ERROR };
   const seconds = Number(text);
-  if (!text || !Number.isFinite(seconds) || seconds < 1 || seconds > 60) {
-    return { seconds: null, error: TIMEOUT_SECONDS_ERROR };
-  }
+  if (timeoutSecondsError(seconds)) return { seconds: null, error: TIMEOUT_SECONDS_ERROR };
   return { seconds, error: '' };
 }
 export function validateCase(value: unknown): string[] {
@@ -281,7 +288,7 @@ export function validateCase(value: unknown): string[] {
   if (value.automation === 'http') {
     const r = isRecord(value.request) ? value.request : {};
     if (typeof r.url !== 'string' || !r.url.trim()) errors.push('HTTP 请求 URL 不能为空。');
-    if (typeof r.timeout !== 'number' || r.timeout <= 0 || !Number.isFinite(r.timeout)) errors.push('请求超时必须大于 0（秒）。');
+    if (timeoutSecondsError(r.timeout)) errors.push(TIMEOUT_SECONDS_ERROR);
     if (r.headers !== undefined && (!isRecord(r.headers) || Object.values(r.headers).some((v) => typeof v !== 'string')))
       errors.push('请求头必须是字符串键值对象。');
   }
@@ -342,9 +349,12 @@ export function errorMessage(error: unknown): string {
     if (typeof error.detail === 'string') return plainBackendMessage(error.detail);
     if (Array.isArray(error.detail))
       return error.detail
-        .map((d) =>
-          isRecord(d) ? `${Array.isArray(d.loc) ? d.loc.filter((x) => x !== 'body').join('.') : '字段'}: ${d.msg || '无效值'}` : String(d),
-        )
+        .map((d) => {
+          if (!isRecord(d)) return String(d);
+          const loc = Array.isArray(d.loc) ? d.loc.filter((x) => x !== 'body').join('.') : '';
+          if (loc === 'request.timeout' || loc === 'timeout') return `超时（秒）：${TIMEOUT_SECONDS_ERROR}`;
+          return `${loc || '字段'}: ${d.msg || '无效值'}`;
+        })
         .join('；');
   }
   return '请求失败，请检查后端服务或稍后重试。';

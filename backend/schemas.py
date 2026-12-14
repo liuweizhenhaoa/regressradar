@@ -89,7 +89,7 @@ class RequestInput(Input):
     url: str = ''
     headers: Dict[str, str] = Field(default_factory=dict)
     body: str = ''
-    timeout: float = Field(default=30, gt=0, le=120)
+    timeout: float = Field(default=30, ge=1, le=60)
 
     @field_validator('method')
     @classmethod

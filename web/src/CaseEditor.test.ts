@@ -451,3 +451,31 @@ test('changing assertion type clears its invalid literal and uses the new type d
   assert.equal(view.error, '');
   assert.deepEqual(view.saved[0].assertions, [{ type: 'status', expected: 200 }]);
 });
+
+test('invalid HTTP timeout shows a Chinese inline error and blocks submit before saving', async () => {
+  const view = editor({ item: validItem([]) });
+  const timeoutField = () =>
+    view.elements().find((element) => element.type === 'Field' && element.props.label === '超时（秒）');
+  const field = timeoutField();
+  assert.ok(field);
+  assert.equal(field.props.error, '');
+  const input = field.props.children;
+  assert.equal(input.props.min, 1);
+  assert.equal(input.props.max, 60);
+  input.props.onChange({ target: { value: '121' } });
+  const invalidField = timeoutField();
+  assert.ok(invalidField);
+  assert.equal(invalidField.props.error, domain.TIMEOUT_SECONDS_ERROR);
+  assert.equal(invalidField.props.children.props['aria-invalid'], true);
+  await view.submit();
+  assert.equal(view.saved.length, 0);
+  assert.equal(view.closed, 0);
+  assert.match(view.error, /1–60 秒/);
+  assert.doesNotMatch(view.error, /Input should/);
+  invalidField.props.children.props.onChange({ target: { value: '60' } });
+  assert.equal(timeoutField()?.props.error, '');
+  await view.submit();
+  assert.equal(view.error, '');
+  assert.equal(view.saved.length, 1);
+  assert.equal(view.saved[0].request.timeout, 60);
+});
