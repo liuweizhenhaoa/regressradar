@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Copy, Pencil, Play, Plus, Trash2, Upload, Zap } from 'lucide-react';
 import { api } from './api';
@@ -8,6 +8,7 @@ import {
   automationLabel,
   assertionLabel,
   canExecuteCase,
+  errorMessage,
   filterCases,
   formatDate,
   isDynamicVariable,
@@ -42,21 +43,31 @@ const SKELETON_MARKERS = new Set(['断言待校验', '骨架用例', 'skeleton',
 const isSkeletonCase = (item: TestCase) => item.tags.some((tag) => SKELETON_MARKERS.has(tag.trim().toLowerCase()) || SKELETON_MARKERS.has(tag.trim()));
 export function CasesPage() {
   const data = useData();
-  const { remove, notify, mutate } = useStore();
+  const { notify, mutate } = useStore();
   const bulk = useAction();
   const [params, setParams] = useSearchParams();
   const [editing, setEditing] = useState<TestCase | 'new' | null>(null);
   const [quick, setQuick] = useState<TestCase | null>(null);
   const [cloning, setCloning] = useState('');
+  // 复制 / 批量删除的失败必须常驻可读，不能只靠一闪而过的 toast。
+  const [cloneError, setCloneError] = useState<{ item: TestCase; message: string } | null>(null);
+  const [bulkResult, setBulkResult] = useState<{ summary: string; failed: { title: string; reason: string }[] } | null>(null);
+  const noticeRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!cloneError && !bulkResult) return;
+    noticeRef.current?.focus();
+    noticeRef.current?.scrollIntoView({ block: 'center' });
+  }, [cloneError, bulkResult]);
   function cloneCase(item: TestCase) {
     if (cloning) return;
     setCloning(item.id);
+    setCloneError(null);
     void (async () => {
       try {
         const copy = await mutate<TestCase>(`/cases/${encodeURIComponent(item.id)}/clone`);
         notify(`已复制用例「${copy.title}」`);
       } catch (e) {
-        notify(e instanceof Error ? e.message : '复制用例失败', 'error');
+        setCloneError({ item, message: errorMessage(e) });
       } finally {
         setCloning('');
       }
@@ -212,6 +223,45 @@ export function CasesPage() {
           >
             最近执行加载失败：{lastRunError}。用例仍可查看，请重试获取执行状态。
           </Alert>
+        </div>
+      )}
+      {(cloneError || bulkResult) && (
+        <div className="banner" ref={noticeRef} tabIndex={-1} aria-label="用例操作反馈">
+          {cloneError && (
+            <Alert
+              action={
+                <Button variant="small" busy={cloning === cloneError.item.id} onClick={() => cloneCase(cloneError.item)}>
+                  重试复制
+                </Button>
+              }
+            >
+              复制用例「{cloneError.item.title}」未确认成功：{cloneError.message} 重试前请先确认库里是否已生成副本，避免重复用例。
+            </Alert>
+          )}
+          {bulkResult && (
+            <Alert
+              type={bulkResult.failed.length ? 'warning' : 'success'}
+              action={
+                <Button variant="ghost small" onClick={() => setBulkResult(null)}>
+                  收起
+                </Button>
+              }
+            >
+              {bulkResult.summary}
+              {bulkResult.failed.length > 0 && (
+                <>
+                  <ul className="text-sm">
+                    {bulkResult.failed.map((f) => (
+                      <li key={f.title}>
+                        {f.title}：{f.reason}
+                      </li>
+                    ))}
+                  </ul>
+                  未删除的用例仍保持勾选，解除引用后可再次批量删除。
+                </>
+              )}
+            </Alert>
+          )}
         </div>
       )}
       <div className="md-columns">
@@ -493,18 +543,27 @@ export function CasesPage() {
               onClick={() =>
                 void bulk.act(async () => {
                   let ok = 0;
-                  const failed: string[] = [];
+                  const failed: { id: string; title: string; reason: string }[] = [];
                   for (const c of selectedCases) {
                     try {
-                      await remove('cases', c.id);
+                      // 逐条删除不再各发一条 toast：结果统一在页面常驻汇总。
+                      await mutate(`/cases/${encodeURIComponent(c.id)}`, undefined, 'DELETE');
                       ok++;
-                    } catch {
-                      failed.push(c.id);
+                    } catch (e) {
+                      failed.push({ id: c.id, title: c.title, reason: errorMessage(e) });
                     }
                   }
-                  setSelected((ids) => ids.filter((id) => !selectedCases.some((c) => c.id === id) || failed.includes(id)));
+                  setSelected((ids) => ids.filter((id) => !selectedCases.some((c) => c.id === id) || failed.some((f) => f.id === id)));
                   setBulkDelete(false);
-                  notify(`已删除 ${ok} 个用例${failed.length ? `，${failed.length} 个因被引用保留` : ''}`);
+                  const referenced = failed.length > 0 && failed.every((f) => f.reason.includes('引用'));
+                  const summary = `已删除 ${ok} 个用例${
+                    failed.length ? `，${failed.length} 个${referenced ? '因被引用保留' : '未删除'}` : ''
+                  }`;
+                  if (failed.length) setBulkResult({ summary, failed });
+                  else {
+                    setBulkResult(null);
+                    notify(summary);
+                  }
                 })
               }
             >

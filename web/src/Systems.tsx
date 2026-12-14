@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, Boxes, Component, Layers, Pencil, Plus, Zap } from 'lucide-react';
 import { CaseEditor } from './CaseEditor';
@@ -279,6 +279,12 @@ export function SystemsPage() {
     setDomainSelected(domainId);
     document.getElementById('capability-directory')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
+  const archiveErrorRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!action.error) return;
+    archiveErrorRef.current?.focus();
+    archiveErrorRef.current?.scrollIntoView({ block: 'center' });
+  }, [action.error]);
   const toggleArchive = (s: System) =>
     void action.act(() =>
       save(
@@ -318,6 +324,11 @@ export function SystemsPage() {
         }
       />
       <div className="stack">
+        {action.error && (
+          <div className="banner" ref={archiveErrorRef} tabIndex={-1} aria-label="系统归档操作失败">
+            <Alert>{action.error} 本次归档 / 恢复未确认成功，请核对系统状态后重试。</Alert>
+          </div>
+        )}
         <div className="toolbar">
           <TextField
             label="搜索系统"

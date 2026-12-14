@@ -16,6 +16,7 @@ import {
   domainOf,
   validateCase,
   errorMessage,
+  plainBackendMessage,
   nextStep,
   relativeTime,
   durationLabel,
@@ -205,6 +206,13 @@ describe('cases and API errors', () => {
   });
   it('formats backend validation arrays', () =>
     assert.match(errorMessage({ detail: [{ loc: ['body', 'name'], msg: 'Field required' }] }), /name: Field required/));
+  it('translates known backend conflict messages and keeps unknown ones verbatim', () => {
+    assert.match(errorMessage(new Error('Entity is still referenced and cannot be deleted')), /仍被其他记录引用/);
+    assert.match(errorMessage({ detail: 'System code must be unique' }), /系统标识已被占用/);
+    assert.equal(errorMessage(new Error('后端自定义中文提示')), '后端自定义中文提示');
+    assert.equal(plainBackendMessage('  Wait for the run to finish before retrying  '), '任务仍在执行，结束后才能重试失败项。');
+    assert.equal(plainBackendMessage('unknown backend text'), 'unknown backend text');
+  });
 });
 describe('workspace next step', () => {
   const base = { systems: 1, cases: 1, environments: 1, runs: 1, changes: 1, pendingChanges: 1, latestRunId: 'r1' };

@@ -269,15 +269,23 @@ export function ScenariosPage() {
   const [params, setParams] = useSearchParams();
   const [quick, setQuick] = useState<Scenario | null>(null);
   const [cloning, setCloning] = useState('');
+  const [cloneError, setCloneError] = useState<{ item: Scenario; message: string } | null>(null);
+  const cloneErrorRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!cloneError) return;
+    cloneErrorRef.current?.focus();
+    cloneErrorRef.current?.scrollIntoView({ block: 'center' });
+  }, [cloneError]);
   function cloneScenario(item: Scenario) {
     if (cloning) return;
     setCloning(item.id);
+    setCloneError(null);
     void (async () => {
       try {
         const copy = await mutate<Scenario>(`/scenarios/${encodeURIComponent(item.id)}/clone`);
         notify(`已复制场景「${copy.name}」`);
       } catch (e) {
-        notify(e instanceof Error ? e.message : '复制场景失败', 'error');
+        setCloneError({ item, message: errorMessage(e) });
       } finally {
         setCloning('');
       }
@@ -345,6 +353,19 @@ export function ScenariosPage() {
           placeholder="全部优先级"
         />
       </div>
+      {cloneError && (
+        <div className="banner" ref={cloneErrorRef} tabIndex={-1} aria-label="复制场景失败">
+          <Alert
+            action={
+              <Button variant="small" busy={cloning === cloneError.item.id} onClick={() => cloneScenario(cloneError.item)}>
+                重试复制
+              </Button>
+            }
+          >
+            复制场景「{cloneError.item.name}」未确认成功：{cloneError.message} 重试前请先确认库里是否已生成副本，避免重复场景。
+          </Alert>
+        </div>
+      )}
       <div className="md-columns">
         <div className="md-main">
           {list.length ? (

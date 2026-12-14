@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { editSnapshot, jsonEditorValue } from './editingSafety';
 import { Copy, Globe2, KeyRound, Pencil, Plus, ArrowLeftRight } from 'lucide-react';
 import { api } from './api';
-import { environmentPayload, formatDate, isDynamicVariable, parseStringMap, pretty, referencedVariables } from './domain';
+import { environmentPayload, errorMessage, formatDate, isDynamicVariable, parseStringMap, pretty, referencedVariables } from './domain';
 import { useAction, useData, useStore } from './store';
 import {
   Alert,
@@ -354,15 +354,23 @@ export function EnvironmentsPage() {
   const [editing, setEditing] = useState<Environment | 'new' | null>(null);
   const [bulk, setBulk] = useState(false);
   const [cloning, setCloning] = useState('');
+  const [cloneError, setCloneError] = useState<{ item: Environment; message: string } | null>(null);
+  const cloneErrorRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!cloneError) return;
+    cloneErrorRef.current?.focus();
+    cloneErrorRef.current?.scrollIntoView({ block: 'center' });
+  }, [cloneError]);
   function cloneEnvironment(item: Environment) {
     if (cloning) return;
     setCloning(item.id);
+    setCloneError(null);
     void (async () => {
       try {
         const copy = await mutate<Environment>(`/environments/${encodeURIComponent(item.id)}/clone`);
         notify(`已复制环境「${copy.name}」，密钥未复制`);
       } catch (e) {
-        notify(e instanceof Error ? e.message : '复制环境失败', 'error');
+        setCloneError({ item, message: errorMessage(e) });
       } finally {
         setCloning('');
       }
@@ -482,6 +490,19 @@ export function EnvironmentsPage() {
           </>
         }
       />
+      {cloneError && (
+        <div className="banner" ref={cloneErrorRef} tabIndex={-1} aria-label="复制环境失败">
+          <Alert
+            action={
+              <Button variant="small" busy={cloning === cloneError.item.id} onClick={() => cloneEnvironment(cloneError.item)}>
+                重试复制
+              </Button>
+            }
+          >
+            复制环境「{cloneError.item.name}」未确认成功：{cloneError.message} 重试前请先确认是否已生成副本，避免重复环境。
+          </Alert>
+        </div>
+      )}
       {environments.length ? (
         <div className="stack">
           <div className="toolbar">

@@ -295,10 +295,21 @@ export function validateCase(value: unknown): string[] {
     errors.push('变量提取需要非空 name 和 path。');
   return errors;
 }
+// 后端固定英文提示的中文对照：只翻译已知原文，未知消息原样透出，不臆造原因。
+const BACKEND_MESSAGE_ZH: Record<string, string> = {
+  'Entity is still referenced and cannot be deleted': '仍被其他记录引用，无法删除；请先解除引用（场景步骤、能力归属或环境绑定）。',
+  'Entity ID already exists': '记录 ID 已存在，请刷新工作区后重试。',
+  'System code must be unique': '系统标识已被占用，请换一个唯一标识。',
+  'Domain is referenced by capabilities in its current system': '该域下仍有能力，无法删除；请先移动或删除这些能力。',
+  'Module is referenced by cases in its current system': '该能力下仍有分支用例，无法删除；请先调整用例归属。',
+  'Wait for the run to finish before retrying': '任务仍在执行，结束后才能重试失败项。',
+  'The original run snapshot is unavailable': '原执行快照已不可用，无法按原快照重试；请改用按最新配置重跑。',
+};
+export const plainBackendMessage = (text: string): string => BACKEND_MESSAGE_ZH[text.trim()] ?? text;
 export function errorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message;
+  if (error instanceof Error) return plainBackendMessage(error.message);
   if (isRecord(error) && 'detail' in error) {
-    if (typeof error.detail === 'string') return error.detail;
+    if (typeof error.detail === 'string') return plainBackendMessage(error.detail);
     if (Array.isArray(error.detail))
       return error.detail
         .map((d) =>
