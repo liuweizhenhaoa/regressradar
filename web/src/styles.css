@@ -509,10 +509,16 @@ pre {
   display: none !important;
 }
 .content {
-  padding: 22px 24px 64px;
-  max-width: 1280px;
-  margin: auto;
+  padding: 24px;
+  max-width: none;
+  margin: 0;
   width: 100%;
+}
+/* 宽屏放宽但不写死：上限 1560，且永远留出侧栏与两侧 24px 内边距，小屏不溢出。 */
+@media (min-width: 1600px) {
+  .content {
+    max-width: min(1560px, calc(100vw - var(--side-w) - 48px));
+  }
 }
 .page-header {
   display: flex;
@@ -1411,11 +1417,6 @@ tbody tr:has(.badge.P2) td:first-child {
   border: 1px dashed var(--ln3);
   border-radius: var(--r-sm);
   background: var(--bg2);
-}
-@media (min-width: 1500px) {
-  .content {
-    padding-top: 26px;
-  }
 }
 @media (max-width: 1120px) {
   .grid.four {
