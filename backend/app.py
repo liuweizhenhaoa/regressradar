@@ -339,14 +339,29 @@ RUN_SUMMARY_FIELDS = ('id', 'name', 'status', 'environmentId', 'changeId', 'batc
                       'startedAt', 'finishedAt', 'stats', 'acceptanceStats', 'cancelRequested')
 
 
+def _run_snapshot_secrets(run):
+    """Collect historical credentials from a run's immutable execution snapshot.
+
+    Response bodies and logs can be megabytes of data and cannot influence the
+    user-entered run name, so avoid JSON-parsing them while scanning run history.
+    """
+    return _secret_values((run or {}).get('snapshot') or {})
+
+
+def _redacted_run_name(run, secrets):
+    return _redact(run.get('name', ''), secrets | _run_snapshot_secrets(run))
+
+
 def _run_summaries(store, runs, secrets=None):
     known = _known_secrets(store) if secrets is None else secrets
     summaries = []
     for run in runs:
-        # Redact the FULL run first: old snapshot credentials may occur in its name.
         annotated = annotate_acceptance(run)
-        public = _public(store, annotated, secrets=known)
-        summaries.append({key: public.get(key) for key in RUN_SUMMARY_FIELDS})
+        summary = {key: annotated.get(key) for key in RUN_SUMMARY_FIELDS}
+        # Old snapshot credentials may occur in the run name. Redact only the
+        # projected summary fields with secrets from the full snapshot instead of
+        # deep-copying and redacting the complete results/logs payload.
+        summaries.append(_redact(summary, known | _run_snapshot_secrets(annotated)))
     return summaries
 
 
@@ -1024,7 +1039,7 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
         store = request.app.state.store
         secrets = _known_secrets(store)
         page = store.list_runs_page(limit=limit, offset=offset, status=status, q=q, batch=batch,
-                                    search_name=lambda run: _public(store, run, secrets=secrets).get('name', ''))
+                                    search_name=lambda run: _redacted_run_name(run, secrets))
         page['items'] = _run_summaries(store, page['items'], secrets=secrets)
         return page
 

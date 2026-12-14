@@ -615,6 +615,18 @@ export function runListSearch(state: { query: string; status: string; batch?: st
   const text = params.toString();
   return text ? `?${text}` : '';
 }
+/** Keep the last successful run page visible while a new key is loading (stale-while-revalidate). */
+export function resolveRunPageDisplay<T>(
+  loaded: { key: string; page: T } | null,
+  activeKey: string,
+  pendingKey: string,
+): { page: T | null; stale: boolean; loading: boolean } {
+  return {
+    page: loaded?.page ?? null,
+    stale: !!loaded && loaded.key !== activeKey,
+    loading: pendingKey === activeKey,
+  };
+}
 export function parseScopeParams(
   params: URLSearchParams,
   cases: { id: string }[],

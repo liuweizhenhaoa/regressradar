@@ -2068,6 +2068,50 @@ tbody tr:has(.badge.P2) td:first-child {
 .summary-stats {
   max-width: 600px;
 }
+.runs-panel {
+  position: relative;
+}
+.runs-panel .runs-progress {
+  height: 2px;
+  background: var(--bg2);
+  overflow: hidden;
+}
+.runs-panel .runs-progress span {
+  display: block;
+  width: 38%;
+  height: 100%;
+  background: var(--cy);
+  animation: runs-progress 1s ease-in-out infinite;
+}
+@keyframes runs-progress {
+  from {
+    transform: translateX(-110%);
+  }
+  to {
+    transform: translateX(280%);
+  }
+}
+.panel-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--tx3);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.runs-table {
+  transition: opacity 0.15s ease;
+}
+.runs-table.is-updating {
+  opacity: 0.72;
+}
+@media (prefers-reduced-motion: reduce) {
+  .runs-panel .runs-progress span {
+    animation: none;
+    width: 100%;
+    opacity: 0.55;
+  }
+}
 .runs-table:not(.compact) th:nth-child(1) {
   width: 32%;
 }

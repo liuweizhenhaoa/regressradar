@@ -28,6 +28,7 @@ import {
   resultCounts,
   readRunList,
   runListSearch,
+  resolveRunPageDisplay,
   parseScopeParams,
   nextHitIndex,
   entityLabel,
@@ -356,6 +357,25 @@ describe('interaction convenience helpers', () => {
     assert.equal(runListSearch({ query: '', status: '', batch: 'WB-2026-001', offset: 0 }), '?batch=WB-2026-001');
     assert.equal(runListSearch({ query: '', status: '', offset: 100, size: 50 }), '?page=3&size=50');
     assert.equal(runListSearch({ query: '', status: '', offset: 0, size: 100 }), '?size=100');
+  });
+  it('resolveRunPageDisplay retains stale rows while a new query key loads', () => {
+    const loaded = { key: '0|||20', page: { items: [{ id: 'run-1' }], total: 1 } };
+    assert.deepEqual(resolveRunPageDisplay(null, '0|SMOKE||20', '0|SMOKE||20'), { page: null, stale: false, loading: true });
+    assert.deepEqual(resolveRunPageDisplay(loaded, '0|||20', '0|||20'), {
+      page: loaded.page,
+      stale: false,
+      loading: true,
+    });
+    assert.deepEqual(resolveRunPageDisplay(loaded, '0|SMOKE||20', '0|SMOKE||20'), {
+      page: loaded.page,
+      stale: true,
+      loading: true,
+    });
+    assert.deepEqual(resolveRunPageDisplay(loaded, '0|SMOKE||20', ''), {
+      page: loaded.page,
+      stale: true,
+      loading: false,
+    });
   });
   it('generates a stable-format batch number and rejects control characters', async () => {
     const { makeBatchNo, isValidBatchNo } = await import('./domain.ts');

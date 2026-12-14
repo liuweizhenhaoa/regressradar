@@ -263,6 +263,16 @@ def test_historical_snapshot_redacted_before_summary_projection(client):
     assert get_page(client, q='Historical [REDACTED]')['total'] == 1
 
 
+def test_run_search_and_summaries_avoid_redacting_full_result_payloads(client):
+    store = client.app.state.store
+    seed_history(store, 5, large_body='large response ' * 1000)
+    with patch('backend.app._public', side_effect=AssertionError('run list must project before redacting')):
+        page = get_page(client, q='checkout', limit=2, offset=1)
+    assert [run['id'] for run in page['items']] == ['history-0003', 'history-0002']
+    assert page['total'] == 5
+    assert all(set(run) == SUMMARY_FIELDS for run in page['items'])
+
+
 def test_detail_and_json_report_keep_original_full_results(client):
     store = client.app.state.store
     original = seed_history(store, 7, large_body='large response ' * 1000)[0]

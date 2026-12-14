@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, CheckCircle2, Download, Play, RefreshCw, RotateCw, Square, XCircle } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Download, LoaderCircle, Play, RefreshCw, RotateCw, Square, XCircle } from 'lucide-react';
 import { api, downloadReport } from './api';
 import { CrossPlatformLinks } from './CrossPlatformLinks';
 import {
@@ -21,6 +21,7 @@ import {
   resultCounts,
   readRunList,
   runListSearch,
+  resolveRunPageDisplay,
   assertionLabel,
   displayResultError,
   RUN_PAGE_SIZES,
@@ -86,6 +87,7 @@ function AssertionDetail({ assertion }: { assertion: ResultAssertion }) {
 export function RunTable({
   runs,
   compact = false,
+  busy = false,
   onRerun,
   onCancel,
   onReport,
@@ -94,6 +96,7 @@ export function RunTable({
 }: {
   runs: RunSummary[];
   compact?: boolean;
+  busy?: boolean;
   onRerun?: (run: RunSummary) => void;
   onCancel?: (run: RunSummary) => void;
   onReport?: (run: RunSummary) => void;
@@ -106,7 +109,7 @@ export function RunTable({
   const withActions = !compact && !!(onRerun || onCancel || onReport);
   return (
     <div className="table-scroll">
-      <table className={`runs-table ${compact ? 'compact' : ''}`}>
+      <table className={`runs-table ${compact ? 'compact' : ''} ${busy ? 'is-updating' : ''}`} aria-busy={busy || undefined}>
         <thead>
           <tr>
             <th>任务</th>
@@ -252,8 +255,11 @@ export function RunsPage() {
     const cached = runPageCache.get(cacheKey);
     return cached ? { key: cacheKey, page: cached } : null;
   });
-  const page = loadedPage?.key === cacheKey ? loadedPage.page : null;
+  const [loadingKey, setLoadingKey] = useState('');
   const [error, setError] = useState('');
+  const display = resolveRunPageDisplay(loadedPage, cacheKey, loadingKey);
+  const page = display.page;
+  const updating = !!page && (display.loading || (display.stale && !error));
   const [reload, setReload] = useState(0);
   const [query, setQuery] = useState(list.query);
   const [batchFilter, setBatchFilter] = useState(list.batch);
@@ -267,7 +273,7 @@ export function RunsPage() {
   useEffect(() => {
     const timer = setTimeout(() => {
       if (query !== list.query || batchFilter !== list.batch) writeList({ query, batch: batchFilter, offset: 0 });
-    }, 300);
+    }, 350);
     return () => clearTimeout(timer);
   }, [query, batchFilter, list.query, list.batch, status, size, setParams]);
   function writeList(next: { query?: string; status?: string; batch?: string; offset?: number; size?: number }) {
@@ -301,6 +307,7 @@ export function RunsPage() {
     let timer: ReturnType<typeof setTimeout>;
     let hadActive = data.runCounts.active > 0;
     setError('');
+    setLoadingKey(cacheKey);
     async function load() {
       try {
         const params = new URLSearchParams({ limit: String(size), offset: String(offset) });
@@ -324,7 +331,10 @@ export function RunsPage() {
       } catch (e) {
         if (!controller.signal.aborted) setError(errorMessage(e));
       } finally {
-        if (!controller.signal.aborted) setRefreshing(false);
+        if (!controller.signal.aborted) {
+          setRefreshing(false);
+          setLoadingKey((key) => (key === cacheKey ? '' : key));
+        }
       }
     }
     void load();
@@ -444,7 +454,24 @@ export function RunsPage() {
         </div>
         <div className="md-columns">
           <div className="md-main">
-            <Panel title={`回归任务${page ? ` · ${page.total}` : ''}`} padded={false}>
+            <Panel
+              className="runs-panel"
+              title={`回归任务${page ? ` · ${page.total}` : ''}`}
+              extra={
+                updating ? (
+                  <span className="panel-status" role="status" aria-live="polite">
+                    <LoaderCircle className="spin" size={14} />
+                    {display.stale ? '正在加载筛选结果…' : '正在更新…'}
+                  </span>
+                ) : undefined
+              }
+              padded={false}
+            >
+              {updating && (
+                <div className="runs-progress" aria-hidden="true">
+                  <span />
+                </div>
+              )}
               {!page && !error ? (
                 <Loading />
               ) : !page ? (
@@ -452,6 +479,7 @@ export function RunsPage() {
               ) : page.items.length ? (
                 <RunTable
                   runs={page.items}
+                  busy={updating}
                   selectedId={selectedId}
                   onSelect={(r) => select(r.id === selectedId ? null : r.id)}
                   onRerun={(r) =>
