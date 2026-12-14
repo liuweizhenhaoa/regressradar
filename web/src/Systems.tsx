@@ -678,7 +678,7 @@ export function CapabilitySide({ item, onEdit }: { item: Module; onEdit?: () => 
         <div className="stack">
           <Link className="btn primary" to={`/cases?module=${item.id}`}>
             <Zap size={14} />
-            查看分支用例 · {branchCases.length}
+            查看分支用例 · {branchCases.length} →
           </Link>
           {onEdit && (
             <Button onClick={onEdit}>
@@ -688,7 +688,7 @@ export function CapabilitySide({ item, onEdit }: { item: Module; onEdit?: () => 
           )}
           <div className="inline">
             <Link className="btn ghost small" to={`/capabilities/${item.id}`}>
-              完整详情
+              完整详情 →
             </Link>
             <DeleteButton entity="modules" id={item.id} name={`${systemName(item.systemId)} / ${item.name}`} />
           </div>

@@ -88,7 +88,7 @@ export function OpenApiImport({ active }: { active: boolean }) {
             {sourceErrors.length > 0 && (text.trim() || url.trim()) && <Alert type="warning">{sourceErrors[0]}</Alert>}
             <Button
               type="button"
-              variant="primary"
+              variant={preview && !result ? undefined : 'primary'}
               busy={previewAction.busy}
               disabled={busy || sourceErrors.length > 0 || (!text.trim() && !url.trim())}
               onClick={() =>

@@ -492,7 +492,7 @@ function ChangeSide({ item, onEdit }: { item: Change; onEdit: () => void }) {
               立即分析
             </Button>
           ) : (
-            <Link className="btn primary" to={`/regression?change=${item.id}`}>
+            <Link className="btn primary" to={`/regression?change=${item.id}`} title="跳转到回归执行向导页面">
               <Play size={14} />
               发起回归验证
             </Link>
@@ -503,7 +503,7 @@ function ChangeSide({ item, onEdit }: { item: Change; onEdit: () => void }) {
           </Button>
           <div className="inline">
             <Link className="btn ghost small" to={`/changes/${item.id}`}>
-              完整详情
+              完整详情 →
             </Link>
             <DeleteButton entity="changes" id={item.id} name={item.title} />
           </div>
@@ -567,7 +567,7 @@ function ChangeSide({ item, onEdit }: { item: Change; onEdit: () => void }) {
               </div>
             )}
             <Link className="btn small" to={`/changes/${item.id}`}>
-              查看完整分析与文件匹配
+              查看完整分析与文件匹配 →
             </Link>
           </div>
         )}
@@ -764,7 +764,7 @@ function ChangeDetailView({ id }: { id?: string }) {
                           ? '验证执行中，结束后可在报告里确认结论。'
                           : '分析已就绪，发起回归即可获得当前配置下的验证依据。'}
                     </p>
-                    <Link className="btn small" to={`/regression?change=${item.id}`}>
+                    <Link className="btn small" to={`/regression?change=${item.id}`} title="跳转到回归执行向导页面">
                       <Play size={13} />
                       发起回归验证
                     </Link>

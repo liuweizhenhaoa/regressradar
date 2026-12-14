@@ -4,7 +4,7 @@ import { api } from './api';
 import { editSnapshot } from './editingSafety';
 import type { Settings } from './types';
 import { useAction, useData, useStore } from './store';
-import { Alert, Badge, Button, Code, Modal, PageHeader, Panel, TextField, useUnsavedChanges } from './ui';
+import { Alert, Badge, Button, Code, CopyButton, Modal, PageHeader, Panel, TextField, useUnsavedChanges } from './ui';
 interface CleanupItem {
   id: string;
   name: string;
@@ -206,17 +206,47 @@ export function SettingsPage() {
                 <div>
                   <h3>备份与恢复</h3>
                   <p className="muted text-sm">
-                    {data.mode === 'local' ? (
-                      <>
-                        本地模式：<code>python scripts/backup.py --data-dir .data --output backups/radar.db</code> 在线备份
-                        SQLite；恢复前停止服务后加 <code>--restore 备份文件</code>。
-                      </>
-                    ) : (
-                      <>
-                        独立部署：使用 <code>pg_dump</code> / <code>pg_restore</code> 备份 compose 的 postgres 数据卷。
-                      </>
-                    )}
+                    {data.mode === 'local'
+                      ? '本地模式：用 scripts/backup.py 在线备份 SQLite；恢复前需停止服务。以下命令可直接复制。'
+                      : '独立部署：用 pg_dump / pg_restore 备份 compose 的 postgres 数据卷（服务名 db，库与用户均为 radar）。以下命令可直接复制。'}
                   </p>
+                  <div className="stack">
+                    {(data.mode === 'local'
+                      ? [
+                          {
+                            label: '在线备份',
+                            cmd: 'python scripts/backup.py --data-dir .data --output backups/radar.db',
+                            note: '在仓库根目录执行；省略 --output 时默认写入 backups/radar-时间戳.db。',
+                          },
+                          {
+                            label: '恢复备份',
+                            cmd: 'python scripts/backup.py --data-dir .data --restore backups/radar.db',
+                            note: '恢复前先停止服务，避免与正在写入的连接冲突。',
+                          },
+                        ]
+                      : [
+                          {
+                            label: '备份数据卷',
+                            cmd: 'docker compose exec -T db pg_dump -U radar -d radar -Fc > backups/radar.dump',
+                            note: '在 compose.yaml 所在目录执行；db / radar 来自 compose 的服务名与 POSTGRES_DB、POSTGRES_USER。',
+                          },
+                          {
+                            label: '恢复备份',
+                            cmd: 'docker compose stop api\ndocker compose exec -T db pg_restore -U radar -d radar --clean --if-exists < backups/radar.dump\ndocker compose start api',
+                            note: '先停 api 再恢复，避免连接占用；--clean --if-exists 会覆盖库中同名对象。',
+                          },
+                        ]
+                    ).map((entry) => (
+                      <div className="stack" key={entry.label}>
+                        <div className="copy-row">
+                          <span className="compare-label">{entry.label}</span>
+                          <CopyButton text={entry.cmd} label={`复制${entry.label}`} />
+                        </div>
+                        <Code value={entry.cmd} />
+                        <p className="field-hint">{entry.note}</p>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               </div>
               <div className="ops-row">

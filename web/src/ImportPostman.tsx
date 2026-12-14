@@ -4,7 +4,8 @@ import { Download, Upload } from 'lucide-react';
 import { isRecord, parseJson, previewPostman, pretty } from './domain';
 import { OpenApiImport } from './ImportOpenApi';
 import { useAction, useData, useStore } from './store';
-import { Alert, Badge, Button, Empty, Field, PageHeader, Panel, SelectField, TextArea } from './ui';
+import { Alert, Badge, Button, Code, CopyButton, Empty, Field, PageHeader, Panel, SelectField, TextArea } from './ui';
+const JSON_EXAMPLE = '[{"title":"查询订单","priority":"P1","steps":["打开订单列表"],"expected":"显示订单"}]';
 interface ImportSummary {
   collectionId: string;
   count: number;
@@ -122,11 +123,15 @@ function CaseTextImport({ format, active, action }: { format: 'json' | 'csv'; ac
           {format === 'json' && (
             <details className="details">
               <summary>JSON 字段与示例</summary>
-              <div className="details-content">
+              <div className="details-content stack">
                 <p className="muted text-sm">
-                  支持 title、moduleId、type、priority、steps、expected、request、tags、assertions、extract；steps 可为字符串数组。示例：
-                  <code>{'[{"title":"查询订单","priority":"P1","steps":["打开订单列表"],"expected":"显示订单"}]'}</code>
+                  支持 title、moduleId、type、priority、steps、expected、request、tags、assertions、extract；steps 可为字符串数组。
                 </p>
+                <div className="copy-row">
+                  <span className="compare-label">最小示例</span>
+                  <CopyButton text={JSON_EXAMPLE} label="复制示例" />
+                </div>
+                <Code value={JSON_EXAMPLE} />
               </div>
             </details>
           )}

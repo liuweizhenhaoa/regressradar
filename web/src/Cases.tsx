@@ -405,7 +405,7 @@ export function CasesPage() {
                               <div className="details-content stack">
                                 <Link className="btn ghost small" to={`/regression?case=${c.id}`} aria-label={`执行用例 ${c.title}`}>
                                   <Play size={13} />
-                                  执行向导
+                                  执行向导 →
                                 </Link>
                                 <Button variant="ghost small" onClick={() => setEditing(c)} aria-label={`编辑用例 ${c.title}`}>
                                   <Pencil size={13} />
@@ -614,10 +614,10 @@ function CaseSide({
           <div className="inline">
             <Link className="btn ghost small" to={`/regression?case=${item.id}`}>
               <Play size={13} />
-              执行向导
+              执行向导 →
             </Link>
             <Link className="btn ghost small" to={`/cases/${item.id}`}>
-              完整详情
+              完整详情 →
             </Link>
           </div>
           <div className="inline">
