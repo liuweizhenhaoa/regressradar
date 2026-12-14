@@ -336,7 +336,11 @@ class AssetUX(unittest.TestCase):
             expect(form.get_by_text('已导入 1 条用例。', exact=True)).to_be_visible()
             expect(form.get_by_role('button', name='导入用例', exact=True)).to_be_disabled()
         self.assertEqual([p for p, _ in self.imports], ['/api/import/postman', '/api/import/cases', '/api/import/cases'])
-        self.assertEqual(self.imports[1][1], {'text': '[{"title":"夹具 JSON"}]', 'systemId': 's1'})
+        json_import = self.imports[1][1]
+        self.assertEqual(set(json_import), {'text', 'systemId'})
+        self.assertEqual(json_import['systemId'], 's1')
+        # 失焦格式化只调整展示文本；提交的 JSON 必须与原始内容语义等价。
+        self.assertEqual(json.loads(json_import['text']), [{'title': '夹具 JSON'}])
         self.assertEqual(self.imports[2][1], {'text': '标题,类型\n夹具 CSV,MANUAL', 'systemId': 's2'})
         self.page.reload()
         expect(self.main.get_by_text('已从真实 Collection 导入 1 个用例。', exact=True)).to_be_visible()
@@ -379,12 +383,19 @@ class AssetUX(unittest.TestCase):
             picker.select_option(kind)
             expect(form).to_have_count(1)
             if kind == 'postman':
-                expect(form.get_by_role('textbox', name='或粘贴 Collection JSON *', exact=True)).to_have_value(json.dumps(drafts[kind]['collection']))
-                expect(form.get_by_role('textbox', name='Environment JSON', exact=True)).to_have_value(json.dumps(drafts[kind]['environment']))
+                collection = form.get_by_role('textbox', name='或粘贴 Collection JSON *', exact=True)
+                environment = form.get_by_role('textbox', name='Environment JSON', exact=True)
+                # 失焦格式化会重排缩进，比较解析后的值而不是原始文本。
+                self.assertEqual(json.loads(collection.input_value()), drafts[kind]['collection'])
+                self.assertEqual(json.loads(environment.input_value()), drafts[kind]['environment'])
                 expect(form.get_by_label('目标系统 *', exact=False)).to_have_value('s1')
                 expect(form.get_by_label('目标能力（可选）', exact=False)).to_have_value('m1')
             else:
-                expect(form.get_by_role('textbox', name=f'用例 {kind.upper()} 内容', exact=True)).to_have_value(drafts[kind]['text'])
+                control = form.get_by_role('textbox', name=f'用例 {kind.upper()} 内容', exact=True)
+                if kind == 'json':
+                    self.assertEqual(json.loads(control.input_value()), json.loads(drafts[kind]['text']))
+                else:
+                    expect(control).to_have_value(drafts[kind]['text'])
                 expect(form.get_by_label('导入目标系统', exact=False)).to_have_value(drafts[kind]['systemId'])
         storage = self.page.evaluate('() => JSON.stringify([Object.entries(sessionStorage), Object.entries(localStorage)])')
         for secret in ('json-draft-secret', 'csv-draft-secret', 'collection-body-secret', 'environment-secret'):
@@ -410,7 +421,15 @@ class AssetUX(unittest.TestCase):
                 expect(submit).to_have_attribute('aria-busy', 'true')
                 try:
                     self.assert_import_locked()
-                    self.assertEqual(self.imports[-1], (path, payload))
+                    actual_path, actual_payload = self.imports[-1]
+                    self.assertEqual(actual_path, path)
+                    if kind == 'json':
+                        # 提交文本可能被格式化，但解析后的 JSON 必须与输入完全一致。
+                        self.assertEqual(set(actual_payload), set(payload))
+                        self.assertEqual(actual_payload['systemId'], payload['systemId'])
+                        self.assertEqual(json.loads(actual_payload['text']), json.loads(payload['text']))
+                    else:
+                        self.assertEqual(actual_payload, payload)
                     self.assertEqual(len(self.imports), ('json', 'csv', 'postman').index(kind) + 1)
                 finally:
                     route, body = self.pending_imports.pop()
@@ -521,6 +540,19 @@ class AssetUX(unittest.TestCase):
         expect(self.main.get_by_role('link', name='查看生成的场景', exact=True)).to_have_attribute('href', '/scenarios/sc2')
         self.main.get_by_role('button', name='收起', exact=True).click()
         self.assertIsNone(self.page.evaluate('() => sessionStorage.getItem("radar-last-import")'))
+
+    def test_invalid_json_blur_shows_inline_hint_without_dialog(self):
+        self.go('/quick')
+        body = self.main.get_by_label('请求体', exact=False)
+        field = body.locator('xpath=ancestor::div[contains(@class,"json-field")]')
+        status = field.get_by_role('status')
+        body.fill('{"a":1, "b": }')
+        self.main.get_by_label('路径或完整 URL *', exact=False).click()
+        expect(status).to_have_text('不是合法 JSON，已保持原样。')
+        self.assertEqual(self.page.get_by_role('dialog').count(), 0)
+        body.fill('hello plain text')
+        self.main.get_by_label('路径或完整 URL *', exact=False).click()
+        expect(status).to_have_count(0)
 
 
 if __name__ == '__main__':

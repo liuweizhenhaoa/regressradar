@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { formatJsonText } from './jsonFormat.ts';
+import { formatJsonText, looksLikeJson } from './jsonFormat.ts';
 
 test('formats a compact JSON object with two-space indentation', () => {
   const result = formatJsonText('{"b":2,"a":[1,2]}');
@@ -60,4 +60,12 @@ test('large integers and string escapes are preserved exactly', () => {
   assert.equal(result.ok, true);
   assert.equal(result.text.includes('407614921413627904'), true);
   assert.equal(result.text.includes('"line\\nquote\\"end"'), true);
+});
+
+test('loose body fields only treat brace/bracket-leading text as JSON', () => {
+  assert.equal(looksLikeJson('  {"a":1,}'), true);
+  assert.equal(looksLikeJson('[1,'), true);
+  assert.equal(looksLikeJson('hello world'), false);
+  assert.equal(looksLikeJson('123'), false);
+  assert.equal(looksLikeJson('curl -X POST /orders'), false);
 });

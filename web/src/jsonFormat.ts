@@ -157,3 +157,9 @@ export function formatJsonText(text: string): JsonFormatResult {
   if (formatted === text) return { ok: true, text, changed: false, message: '已是格式化 JSON。' };
   return { ok: true, text: formatted, changed: true, message: '已按 2 空格缩进格式化。' };
 }
+
+/** 请求体允许纯文本；只有明显像 JSON 的非法内容才值得提示。 */
+export function looksLikeJson(text: string): boolean {
+  const trimmed = text.trim();
+  return trimmed.startsWith('{') || trimmed.startsWith('[');
+}

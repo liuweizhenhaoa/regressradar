@@ -125,6 +125,7 @@ export function QuickRequestPage() {
                   onChange={setBody}
                   mono
                   json
+                  jsonAllowText
                   rows={4}
                   hint="直接按文本发送；JSON 请自行保证格式。支持 {{变量}} 与动态变量。"
                 />

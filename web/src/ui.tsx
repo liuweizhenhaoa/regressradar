@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import { canGoBack, toggleId, isDiff, diffLineKind } from './domain';
 import type { VariableSuggestion } from './domain';
-import { formatJsonText } from './jsonFormat';
+import { formatJsonText, looksLikeJson } from './jsonFormat';
 import { useAction, useStore } from './store';
 import type { EntityName } from './types';
 export function Button({
@@ -334,6 +334,7 @@ export function TextArea({
   wide,
   suggest,
   json = false,
+  jsonAllowText = false,
 }: {
   label: string;
   value: string;
@@ -346,6 +347,8 @@ export function TextArea({
   suggest?: VariableSuggestion[];
   /** 对合法 JSON 对象/数组在失焦、粘贴后按 2 空格缩进格式化；含模板变量时保持原样。 */
   json?: boolean;
+  /** 允许纯文本（如请求体）：失焦时仅对看起来像 JSON 的非法内容提示。 */
+  jsonAllowText?: boolean;
 }) {
   const completion = useVariableCompletion(value, onChange, suggest);
   const [jsonNotice, setJsonNotice] = useState<{ text: string; ok: boolean } | null>(null);
@@ -373,8 +376,18 @@ export function TextArea({
           onBlur={(e) => {
             completion.handlers.onBlur();
             if (!json) return;
-            const result = formatJsonText(e.currentTarget.value);
-            if (result.changed) onChange(result.text);
+            const text = e.currentTarget.value;
+            const result = formatJsonText(text);
+            if (result.changed) {
+              onChange(result.text);
+              setJsonNotice(null);
+              return;
+            }
+            if (result.reason === 'invalid' && (!jsonAllowText || looksLikeJson(text))) {
+              setJsonNotice({ text: result.message, ok: false });
+              return;
+            }
+            setJsonNotice(null);
           }}
           onPaste={(e) => {
             if (!json) return;
@@ -383,7 +396,14 @@ export function TextArea({
             // Let the native paste and React onChange land first, then format the whole value.
             window.setTimeout(() => {
               const result = formatJsonText(el.value);
-              if (!result.changed) return;
+              if (!result.changed) {
+                if (result.reason === 'invalid' && (!jsonAllowText || looksLikeJson(el.value))) {
+                  setJsonNotice({ text: result.message, ok: false });
+                } else {
+                  setJsonNotice(null);
+                }
+                return;
+              }
               onChange(result.text);
               setJsonNotice({ text: result.message, ok: true });
               requestAnimationFrame(() => {
