@@ -41,6 +41,7 @@ import { ScenarioDetail, ScenariosPage } from './Scenarios';
 import { SettingsPage } from './Settings';
 import { CapabilityDetail, SystemsPage } from './Systems';
 import { useStore } from './store';
+import { crossPlatformTargetPath, hasCrossPlatformContext, readCrossPlatformQuery } from './crossPlatform.ts';
 import { errorMessage, nextHitIndex, searchAssets } from './domain';
 import type { RunPage } from './types';
 import { Alert, Button, Empty, Loading } from './ui';
@@ -79,9 +80,25 @@ const nav = [
   { to: '/settings', label: '工作区设置', icon: Settings },
 ] as const;
 export function App() {
-  const { data, loading, error, refresh, refreshing } = useStore();
+  const { data, loading, error, refresh, refreshing, updateCrossPlatform } = useStore();
   const location = useLocation();
   const navigate = useNavigate();
+  const appliedDeepLinkSearch = useRef<string | null>(null);
+  // 接收端：任意页面收到 batch / traceId / runId 时写入全局上下文；缺失字段忽略。
+  useEffect(() => {
+    if (appliedDeepLinkSearch.current === location.search) return;
+    appliedDeepLinkSearch.current = location.search;
+    const incoming = readCrossPlatformQuery(location.search);
+    if (!hasCrossPlatformContext(incoming)) return;
+    updateCrossPlatform(incoming);
+  }, [location.search, updateCrossPlatform]);
+  // 根路由收到深链后跳到对应业务页面：runId → 执行详情，batch / traceId → 执行记录。
+  useEffect(() => {
+    if (location.pathname !== '/') return;
+    const incoming = readCrossPlatformQuery(location.search);
+    if (!hasCrossPlatformContext(incoming)) return;
+    navigate(crossPlatformTargetPath(incoming), { replace: true });
+  }, [location.pathname, location.search, navigate]);
   const [open, setOpen] = useState(false);
   const [help, setHelp] = useState(false);
   const [query, setQuery] = useState('');

@@ -503,7 +503,7 @@ function ChangeSide({ item, onEdit }: { item: Change; onEdit: () => void }) {
           </Button>
           <div className="inline">
             <Link className="btn ghost small" to={`/changes/${item.id}`}>
-              完整详情 →
+              完整详情 <span aria-hidden="true">→</span>
             </Link>
             <DeleteButton entity="changes" id={item.id} name={item.title} />
           </div>

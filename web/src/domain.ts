@@ -1,3 +1,4 @@
+import type { CrossPlatformContext } from './crossPlatform.ts';
 import type { RunInput, StringMap } from './types.ts';
 export const pretty = (value: unknown) => JSON.stringify(value, null, 2);
 export const splitList = (value: string) => [
@@ -586,7 +587,10 @@ export function isValidBatchNo(value: string): boolean {
   return text.length > 0 && text.length <= 100 && !/[\u0000-\u001f\u007f]/.test(text);
 }
 export const RUN_PAGE_SIZES = [20, 50, 100];
-export function readRunList(params: URLSearchParams): { query: string; status: string; batch: string; offset: number; size: number } {
+export function readRunList(
+  params: URLSearchParams,
+  context?: Partial<CrossPlatformContext> | null,
+): { query: string; status: string; batch: string; offset: number; size: number } {
   const status = params.get('status') || '';
   const sizeParam = Number.parseInt(params.get('size') || '20', 10);
   const size = RUN_PAGE_SIZES.includes(sizeParam) ? sizeParam : 20;
@@ -594,7 +598,8 @@ export function readRunList(params: URLSearchParams): { query: string; status: s
   return {
     query: params.get('q') || '',
     status: RUN_STATUSES.includes(status) ? status : '',
-    batch: params.get('batch') || '',
+    // 跨平台深链过来的批次筛选：URL 未显式带 batch 时从全局上下文回填。
+    batch: params.get('batch') || context?.batch?.trim() || '',
     offset: Number.isFinite(page) && page > 1 ? (page - 1) * size : 0,
     size,
   };

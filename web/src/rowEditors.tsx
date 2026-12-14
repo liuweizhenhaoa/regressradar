@@ -217,7 +217,7 @@ export function BrowserStepRows({ value, onChange }: { value: string; onChange: 
         </div>
       </div>
       <p className="field-hint">
-        密码等敏感输入请存入环境密钥，值写 {'{{password}}'} 并勾选「敏感值」；click / fill / expect_text 默认作用于第一个匹配元素。
+        密码请存入环境密钥，value 使用 {'{{password}}'}；其他敏感输入勾选「敏感值」，不要填写明文。click / fill / expect_text 默认作用于第一个匹配元素。
       </p>
     </div>
   );

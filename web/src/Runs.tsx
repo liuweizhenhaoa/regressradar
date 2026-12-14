@@ -2,6 +2,12 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, CheckCircle2, Download, Play, RefreshCw, RotateCw, Square, XCircle } from 'lucide-react';
 import { api, downloadReport } from './api';
+import { CrossPlatformLinks } from './CrossPlatformLinks';
+import {
+  CROSS_PLATFORM_FIELDS,
+  crossPlatformParamsForRun,
+  hasCrossPlatformContext,
+} from './crossPlatform.ts';
 import { QuickRun } from './QuickRun';
 import {
   durationLabel,
@@ -95,6 +101,7 @@ export function RunTable({
   onSelect?: (run: RunSummary) => void;
 }) {
   const data = useData();
+  const { crossPlatform } = useStore();
   const navigate = useNavigate();
   const withActions = !compact && !!(onRerun || onCancel || onReport);
   return (
@@ -142,6 +149,9 @@ export function RunTable({
                     {duration ? `耗时 ${duration} · ` : ''}
                     {change ? `变更：${change.title}` : '未关联变更'}
                   </div>
+                  {withActions && (
+                    <CrossPlatformLinks params={crossPlatformParamsForRun(run, crossPlatform)} compact />
+                  )}
                 </td>
                 {!compact && (
                   <td className="mono text-sm" title={run.batchNo || '未设置批次'}>
@@ -224,14 +234,14 @@ export function RunTable({
 const runPageCache = new Map<string, RunPage>();
 export function RunsPage() {
   const data = useData();
-  const { refresh, mutate, notify } = useStore();
+  const { refresh, mutate, notify, crossPlatform, updateCrossPlatform, clearCrossPlatform } = useStore();
   const [params, setParams] = useSearchParams();
   const [selectedId, select] = useSelection();
   const action = useAction();
   const report = useAction();
   const rerunAction = useAction();
   const [rerun, setRerun] = useState<Run | null>(null);
-  const list = readRunList(params);
+  const list = readRunList(params, crossPlatform);
   const search = list.query.trim();
   const status = list.status;
   const batch = list.batch.trim();
@@ -272,8 +282,20 @@ export function RunsPage() {
     );
     const sel = params.get('sel');
     if (sel) searchParams.set('sel', sel);
+    // 保留跨平台上下文参数：切换状态 / 分页 / 搜索不应丢掉 deep link 的 traceId 与 runId。
+    for (const key of ['traceId', 'runId'] as const) {
+      const value = (params.get(key) || crossPlatform[key] || '').trim();
+      if (value) searchParams.set(key, value);
+    }
     setParams(searchParams, { replace: true });
   }
+  const clearContext = () => {
+    clearCrossPlatform();
+    setBatchFilter('');
+    const next = new URLSearchParams(params);
+    for (const key of CROSS_PLATFORM_FIELDS) next.delete(key);
+    setParams(next, { replace: true });
+  };
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
@@ -348,9 +370,45 @@ export function RunsPage() {
           {error && `${page ? '同步中断，显示最后收到的数据：' : ''}${error}`}
         </Alert>
         <Alert>{action.error || report.error || rerunAction.error}</Alert>
+        {hasCrossPlatformContext(crossPlatform) && (
+          <section className="cross-platform-context" aria-label="跨平台上下文">
+            <div className="inline text-sm">
+              <strong>跨平台上下文</strong>
+              {crossPlatform.batch && (
+                <span>
+                  批次 <code className="mono">{crossPlatform.batch}</code>
+                </span>
+              )}
+              {crossPlatform.traceId && (
+                <span>
+                  Trace <code className="mono">{crossPlatform.traceId}</code>
+                </span>
+              )}
+              {crossPlatform.runId && (
+                <span>
+                  运行 <code className="mono">{crossPlatform.runId}</code>
+                </span>
+              )}
+            </div>
+            <div className="inline">
+              <CrossPlatformLinks params={crossPlatform} compact />
+              <Button variant="ghost small" onClick={clearContext}>
+                清除上下文
+              </Button>
+            </div>
+          </section>
+        )}
         <div className="toolbar">
           <TextField label="搜索任务" value={query} onChange={setQuery} placeholder="任务名称、ID 或批次号" />
-          <TextField label="批次筛选" value={batchFilter} onChange={setBatchFilter} placeholder="精确匹配批次号" />
+          <TextField
+            label="批次筛选"
+            value={batchFilter}
+            onChange={(value) => {
+              setBatchFilter(value);
+              if (value.trim() !== crossPlatform.batch) updateCrossPlatform({ batch: value });
+            }}
+            placeholder="精确匹配批次号"
+          />
           <SelectField
             label="执行状态"
             value={status}
@@ -422,6 +480,7 @@ export function RunsPage() {
                         onClick={() => {
                           setQuery('');
                           setBatchFilter('');
+                          updateCrossPlatform({ batch: '' });
                           writeList({ query: '', status: '', batch: '', offset: 0 });
                         }}
                       >
@@ -537,6 +596,7 @@ function RunSide({
   onCancel: (id: string) => void;
 }) {
   const data = useData();
+  const { crossPlatform } = useStore();
   const [run, setRun] = useState<Run | null>(null);
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [error, setError] = useState('');
@@ -605,6 +665,7 @@ function RunSide({
             )}
             <CopyButton text={run.id} label="复制 ID" />
           </div>
+          <CrossPlatformLinks params={crossPlatformParamsForRun(run, crossPlatform)} compact />
         </div>
       </Panel>
       <Panel title="任务概要">
@@ -949,7 +1010,7 @@ function ResultView({
 export function RunDetail() {
   const { id } = useParams();
   const data = useData();
-  const { refresh, mutate, notify } = useStore();
+  const { refresh, mutate, notify, crossPlatform } = useStore();
   const navigate = useNavigate();
   const back = useBackToList('/runs');
   const action = useAction();
@@ -1091,6 +1152,7 @@ export function RunDetail() {
         }
         actions={
           <>
+            <CrossPlatformLinks params={crossPlatformParamsForRun(run, crossPlatform)} />
             <Button
               busy={refreshing}
               onClick={() => {
@@ -1241,6 +1303,11 @@ export function RunDetail() {
             <span>
               运行 ID <code className="mono">{run.id}</code>
             </span>
+            {crossPlatform.traceId && (
+              <span>
+                Trace ID <code className="mono">{crossPlatform.traceId}</code>
+              </span>
+            )}
             <span>
               创建 <span title={formatDate(run.createdAt)}>{relativeTime(run.createdAt)}</span>
             </span>

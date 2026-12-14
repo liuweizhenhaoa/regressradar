@@ -3,6 +3,12 @@ import type { Dispatch, ReactNode, SetStateAction } from 'react';
 import { AlertCircle, CheckCircle2, X } from 'lucide-react';
 import { api } from './api';
 import { entityLabel, errorMessage } from './domain';
+import {
+  normalizeCrossPlatformContext,
+  resolveInitialCrossPlatformContext,
+  writeStoredCrossPlatformContext,
+} from './crossPlatform.ts';
+import type { CrossPlatformContext } from './crossPlatform.ts';
 import type { Bootstrap, EntityMap, EntityName } from './types';
 interface Toast {
   id: number;
@@ -16,6 +22,10 @@ interface Store {
   refreshing: boolean;
   selectedCaseIds: string[];
   setSelectedCaseIds: Dispatch<SetStateAction<string[]>>;
+  /** 跨平台深链上下文（batch / traceId / runId），刷新后从 sessionStorage 恢复。 */
+  crossPlatform: CrossPlatformContext;
+  updateCrossPlatform: (patch: Partial<CrossPlatformContext>) => void;
+  clearCrossPlatform: () => void;
   refresh: () => Promise<void>;
   save: <K extends EntityName>(entity: K, body: unknown, id?: string) => Promise<EntityMap[K]>;
   remove: (entity: EntityName, id: string) => Promise<void>;
@@ -26,6 +36,16 @@ const Context = createContext<Store | null>(null);
 export function DataProvider({ children }: { children: ReactNode }) {
   const [data, setData] = useState<Bootstrap | null>(null);
   const [selectedCaseIds, setSelectedCaseIds] = useState<string[]>([]);
+  const [crossPlatform, setCrossPlatform] = useState<CrossPlatformContext>(() =>
+    resolveInitialCrossPlatformContext(typeof window === 'undefined' ? '' : window.location.search),
+  );
+  const updateCrossPlatform = useCallback((patch: Partial<CrossPlatformContext>) => {
+    setCrossPlatform((current) => normalizeCrossPlatformContext({ ...current, ...patch }));
+  }, []);
+  const clearCrossPlatform = useCallback(() => setCrossPlatform(normalizeCrossPlatformContext({})), []);
+  useEffect(() => {
+    writeStoredCrossPlatformContext(crossPlatform);
+  }, [crossPlatform]);
   useEffect(() => {
     if (!data) return;
     const existing = new Set(data.cases.map((c) => c.id));
@@ -117,7 +137,22 @@ export function DataProvider({ children }: { children: ReactNode }) {
   );
   return (
     <Context.Provider
-      value={{ data, loading, refreshing, error, refresh, save, remove, mutate, notify, selectedCaseIds, setSelectedCaseIds }}
+      value={{
+        data,
+        loading,
+        refreshing,
+        error,
+        refresh,
+        save,
+        remove,
+        mutate,
+        notify,
+        selectedCaseIds,
+        setSelectedCaseIds,
+        crossPlatform,
+        updateCrossPlatform,
+        clearCrossPlatform,
+      }}
     >
       {children}
       <div className="toast-stack" aria-live="polite">

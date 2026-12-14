@@ -601,23 +601,18 @@ export function CaseEditor({
                 {form.automation === 'browser' && (
                   <div className="stack">
                     <BrowserStepRows value={browser} onChange={setBrowser} />
-                    <details className="details">
-                      <summary>高级：浏览器步骤 JSON</summary>
-                      <div className="details-content">
-                        <TextArea
-                          label="浏览器步骤 · JSON 数组"
-                          value={browser}
-                          onChange={setBrowser}
-                          mono
-                          json
-                          rows={8}
-                          hint={
-                            '与上方表格同步。示例：[{"action":"goto","value":"/"},{"action":"fill","selector":"#email","value":"a@b.com"},{"action":"click","selector":"button"},{"action":"expect_text","selector":"h1","value":"Welcome"}]。也支持 expect_url。click / fill / expect_text 默认作用于第一个匹配元素，需要唯一定位时请写更精确的选择器。密码请存入环境密钥，value 使用 {{password}}；其他敏感输入增加 sensitive: true，不要填写明文。'
-                          }
-                          suggest={suggestions}
-                        />
-                      </div>
-                    </details>
+                    <TextArea
+                      label="浏览器步骤 · JSON 数组"
+                      value={browser}
+                      onChange={setBrowser}
+                      mono
+                      json
+                      rows={8}
+                      hint={
+                        '与上方表格同步。示例：[{"action":"goto","value":"/"},{"action":"fill","selector":"#email","value":"a@b.com"},{"action":"click","selector":"button"},{"action":"expect_text","selector":"h1","value":"Welcome"}]。也支持 expect_url。click / fill / expect_text 默认作用于第一个匹配元素，需要唯一定位时请写更精确的选择器。'
+                      }
+                      suggest={suggestions}
+                    />
                   </div>
                 )}{' '}
                 {form.automation === 'manual' && (

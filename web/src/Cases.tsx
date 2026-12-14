@@ -617,7 +617,7 @@ function CaseSide({
               执行向导 →
             </Link>
             <Link className="btn ghost small" to={`/cases/${item.id}`}>
-              完整详情 →
+              完整详情 <span aria-hidden="true">→</span>
             </Link>
           </div>
           <div className="inline">

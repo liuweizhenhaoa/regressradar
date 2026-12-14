@@ -572,7 +572,7 @@ function ScenarioSide({
               执行向导 →
             </Link>
             <Link className="btn ghost small" to={`/scenarios/${item.id}`}>
-              完整详情 →
+              完整详情 <span aria-hidden="true">→</span>
             </Link>
           </div>
           <div className="inline">

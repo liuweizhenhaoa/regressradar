@@ -688,7 +688,7 @@ export function CapabilitySide({ item, onEdit }: { item: Module; onEdit?: () => 
           )}
           <div className="inline">
             <Link className="btn ghost small" to={`/capabilities/${item.id}`}>
-              完整详情 →
+              完整详情 <span aria-hidden="true">→</span>
             </Link>
             <DeleteButton entity="modules" id={item.id} name={`${systemName(item.systemId)} / ${item.name}`} />
           </div>
