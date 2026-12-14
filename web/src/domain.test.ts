@@ -39,6 +39,8 @@ import {
   diffLineKind,
   runSystemIds,
   environmentsForRun,
+  parseRows,
+  parseMapRows,
 } from './domain.ts';
 
 describe('JSON validation', () => {
@@ -649,5 +651,27 @@ describe('variableSuggestions', () => {
       ['apikey'],
     );
     assert.equal(shared.find((s) => s.name === 'apikey')?.hint.includes('密钥'), true);
+  });
+});
+
+describe('结构化行编辑的宽松解析', () => {
+  it('keeps legacy object arrays editable as rows', () => {
+    assert.deepEqual(parseRows('[{"name":"orderId","path":"data.id"}]'), [{ name: 'orderId', path: 'data.id' }]);
+    assert.deepEqual(parseRows('[]'), []);
+  });
+  it('returns null for malformed or non-row JSON so the raw editor stays usable', () => {
+    assert.equal(parseRows('{'), null);
+    assert.equal(parseRows('{"name":"orderId"}'), null);
+    assert.equal(parseRows('[1,2]'), null);
+    assert.equal(parseRows('["orderId"]'), null);
+    assert.equal(parseRows('null'), null);
+  });
+  it('parses string maps and rejects non-string values without coercing them', () => {
+    assert.deepEqual(parseMapRows('{"Authorization":"Bearer t"}'), [['Authorization', 'Bearer t']]);
+    assert.deepEqual(parseMapRows('{}'), []);
+    assert.equal(parseMapRows('{"token":123}'), null);
+    assert.equal(parseMapRows('{"nested":{"a":"b"}}'), null);
+    assert.equal(parseMapRows('[]'), null);
+    assert.equal(parseMapRows('{'), null);
   });
 });

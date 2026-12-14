@@ -13,6 +13,9 @@ type Element = { type: string | ((props: Props) => Element); props: Props };
 const compiled = ts.transpileModule(readFileSync(new URL('./CaseEditor.tsx', import.meta.url), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
 }).outputText;
+const rowEditorsCompiled = ts.transpileModule(readFileSync(new URL('./rowEditors.tsx', import.meta.url), 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
+}).outputText;
 const basicDraft = { title: '草稿 A', systemId: 's1', moduleId: 'm1', type: 'API', priority: 'P1' };
 const originalDraft = JSON.stringify({ version: 1, metadata: basicDraft }, null, 4);
 const validItem = (assertions: Assertion[]): TestCase => ({
@@ -112,11 +115,16 @@ function editor({ item, draft = null }: { item?: TestCase; draft?: string | null
     },
   };
   const exports: Props = {};
+  const requireShim = (name: string) => {
+    assert.ok(name in modules, `unexpected dependency: ${name}`);
+    return modules[name];
+  };
+  // 结构化行编辑器已抽到 rowEditors.tsx：用同一套 hook / UI 替身真实执行，不跳过解析逻辑。
+  const rowEditorsExports: Props = {};
+  modules['./rowEditors'] = rowEditorsExports;
+  new Function('require', 'exports', rowEditorsCompiled)(requireShim, rowEditorsExports);
   new Function('require', 'exports', 'localStorage', 'window', compiled)(
-    (name: string) => {
-      assert.ok(name in modules, `unexpected dependency: ${name}`);
-      return modules[name];
-    },
+    requireShim,
     exports,
     {
       getItem: (key: string) => storage.get(key) ?? null,

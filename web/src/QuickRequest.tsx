@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Clock, Globe2, Save, Send } from 'lucide-react';
 import { api } from './api';
 import { parseStringMap } from './domain';
+import { StringMapRows } from './rowEditors';
 import { useAction, useData, useStore } from './store';
 import { Alert, Badge, Button, Code, CopyButton, Loading, Modal, PageHeader, Panel, SelectField, TextArea, TextField } from './ui';
 import type { QuickRequestResult } from './types';
@@ -135,6 +136,14 @@ export function QuickRequestPage() {
                     {headerEntries.length > 0 && <span className="details-count">{headerEntries.length} 个请求头</span>}
                   </summary>
                   <div className="details-content stack">
+                    <StringMapRows
+                      label="请求头"
+                      value={headers}
+                      onChange={setHeaders}
+                      namePlaceholder="请求头名，如 Authorization"
+                      valuePlaceholder="值，如 Bearer {{token}}"
+                      addLabel="添加请求头"
+                    />
                     <TextArea
                       label="请求头 · JSON"
                       value={headers}
@@ -142,7 +151,7 @@ export function QuickRequestPage() {
                       mono
                       json
                       rows={3}
-                      hint={'例如 {"Authorization":"Bearer {{token}}","Content-Type":"application/json"}'}
+                      hint={'与上方表格同步。例如 {"Authorization":"Bearer {{token}}","Content-Type":"application/json"}'}
                     />
                     <TextField label="超时（秒）" value={timeout} onChange={setTimeout} type="number" hint="1–60 秒，默认 30。" />
                   </div>

@@ -6,6 +6,7 @@ import {
   isRecord,
   parseArray,
   parseJson,
+  parseRows,
   parseStringMap,
   pretty,
   referencedVariables,
@@ -16,6 +17,7 @@ import {
   variableSuggestions,
 } from './domain';
 import { useAction, useData, useStore } from './store';
+import { BrowserStepRows, ExtractRows, StringMapRows } from './rowEditors';
 import { Alert, Button, EditableTitle, Field, FormFooter, Modal, SelectField, TextArea, TextField, options, useUnsavedChanges } from './ui';
 import type { Assertion, BrowserStep, Extract, TestCase } from './types';
 const defaults: Omit<TestCase, 'id'> = {
@@ -33,14 +35,6 @@ const defaults: Omit<TestCase, 'id'> = {
   extract: [],
   browserSteps: [],
 };
-function parseRows<T>(value: string): T[] | null {
-  try {
-    const parsed: unknown = JSON.parse(value);
-    return Array.isArray(parsed) && parsed.every(isRecord) ? (parsed as T[]) : null;
-  } catch {
-    return null;
-  }
-}
 function AssertionRows({
   value,
   onChange,
@@ -157,44 +151,6 @@ function AssertionRows({
           <Button variant="small" onClick={() => commit([...rows, { type: 'status', expected: 200 }])}>
             <Plus size={13} />
             添加断言
-          </Button>
-        </div>
-      </div>
-    </div>
-  );
-}
-function ExtractRows({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  const rows = parseRows<Extract>(value);
-  if (!rows) return <Alert type="warning">提取 JSON 当前无法解析为结构化行，请直接编辑下方 JSON。</Alert>;
-  const commit = (next: Extract[]) => onChange(pretty(next));
-  const patchRow = (i: number, next: Extract) => commit(rows.map((r, n) => (n === i ? next : r)));
-  return (
-    <div className="field">
-      <span className="field-label">提取结构化编辑（与下方 JSON 同步）</span>
-      <div className="row-editor" role="group" aria-label="提取结构化编辑">
-        {rows.map((r, i) => (
-          <div className="row-editor-line" key={i}>
-            <input
-              aria-label={`提取 ${i + 1} 变量名`}
-              placeholder="变量名，如 orderId"
-              value={r.name || ''}
-              onChange={(e) => patchRow(i, { ...r, name: e.target.value })}
-            />
-            <input
-              aria-label={`提取 ${i + 1} 路径`}
-              placeholder="data.id 或 $.data.id"
-              value={r.path || ''}
-              onChange={(e) => patchRow(i, { ...r, path: e.target.value })}
-            />
-            <Button variant="ghost icon" aria-label={`删除提取 ${i + 1}`} onClick={() => commit(rows.filter((_, n) => n !== i))}>
-              <Trash2 size={14} />
-            </Button>
-          </div>
-        ))}
-        <div>
-          <Button variant="small" onClick={() => commit([...rows, { name: '', path: '' }])}>
-            <Plus size={13} />
-            添加提取
           </Button>
         </div>
       </div>
@@ -603,6 +559,15 @@ export function CaseEditor({
                         )}
                       </summary>
                       <div className="details-content stack">
+                        <StringMapRows
+                          label="请求头"
+                          value={headers}
+                          onChange={setHeaders}
+                          namePlaceholder="请求头名，如 Authorization"
+                          valuePlaceholder="值，如 Bearer {{token}}"
+                          addLabel="添加请求头"
+                          disabled={action.busy}
+                        />
                         <TextArea
                           label="请求头 · JSON"
                           value={headers}
@@ -610,7 +575,7 @@ export function CaseEditor({
                           mono
                           json
                           rows={3}
-                          hint={'例如 {"Authorization":"Bearer {{token}}"}'}
+                          hint={'与上方表格同步。例如 {"Authorization":"Bearer {{token}}"}'}
                           suggest={suggestions}
                         />
                         <Field label="超时（秒）" hint="默认 30 秒；仅影响本用例的 HTTP 请求。">
@@ -634,18 +599,26 @@ export function CaseEditor({
                   </Alert>
                 )}
                 {form.automation === 'browser' && (
-                  <TextArea
-                    label="浏览器步骤 · JSON 数组"
-                    value={browser}
-                    onChange={setBrowser}
-                    mono
-                    json
-                    rows={8}
-                    hint={
-                      '示例：[{"action":"goto","value":"/"},{"action":"fill","selector":"#email","value":"a@b.com"},{"action":"click","selector":"button"},{"action":"expect_text","selector":"h1","value":"Welcome"}]。也支持 expect_url。click / fill / expect_text 默认作用于第一个匹配元素，需要唯一定位时请写更精确的选择器。密码请存入环境密钥，value 使用 {{password}}；其他敏感输入增加 sensitive: true，不要填写明文。'
-                    }
-                    suggest={suggestions}
-                  />
+                  <div className="stack">
+                    <BrowserStepRows value={browser} onChange={setBrowser} />
+                    <details className="details">
+                      <summary>高级：浏览器步骤 JSON</summary>
+                      <div className="details-content">
+                        <TextArea
+                          label="浏览器步骤 · JSON 数组"
+                          value={browser}
+                          onChange={setBrowser}
+                          mono
+                          json
+                          rows={8}
+                          hint={
+                            '与上方表格同步。示例：[{"action":"goto","value":"/"},{"action":"fill","selector":"#email","value":"a@b.com"},{"action":"click","selector":"button"},{"action":"expect_text","selector":"h1","value":"Welcome"}]。也支持 expect_url。click / fill / expect_text 默认作用于第一个匹配元素，需要唯一定位时请写更精确的选择器。密码请存入环境密钥，value 使用 {{password}}；其他敏感输入增加 sensitive: true，不要填写明文。'
+                          }
+                          suggest={suggestions}
+                        />
+                      </div>
+                    </details>
+                  </div>
                 )}{' '}
                 {form.automation === 'manual' && (
                   <Alert type="warning">手动用例不会产生伪造的通过结果。执行时将由服务端标记为阻塞 / 需人工处理。</Alert>

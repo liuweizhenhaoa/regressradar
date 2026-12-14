@@ -3,6 +3,7 @@ import { editSnapshot, jsonEditorValue } from './editingSafety';
 import { Copy, Globe2, KeyRound, Pencil, Plus, ArrowLeftRight } from 'lucide-react';
 import { api } from './api';
 import { environmentPayload, errorMessage, formatDate, isDynamicVariable, parseStringMap, pretty, referencedVariables } from './domain';
+import { StringMapRows } from './rowEditors';
 import { useAction, useData, useStore } from './store';
 import {
   Alert,
@@ -149,13 +150,21 @@ export function EnvironmentEditor({
               placeholder="https://api.example.com"
               hint="HTTP 相对地址将基于此 URL 执行。"
             />
+            <StringMapRows
+              label="环境变量"
+              value={variables}
+              onChange={setVariables}
+              namePlaceholder="变量名，如 orderId"
+              valuePlaceholder="值，如 1001"
+              addLabel="添加环境变量"
+            />
             <TextArea
               label="环境变量 · JSON"
               value={variables}
               onChange={setVariables}
               mono
               json
-              hint={'字符串键值对象。在用例中使用 {{variableName}} 引用。'}
+              hint={'与上方表格同步。字符串键值对象，在用例中使用 {{variableName}} 引用。'}
             />
             {variables.includes('[REDACTED]') && (
               <Alert type="info">
@@ -172,13 +181,23 @@ export function EnvironmentEditor({
                 <Alert type="warning">
                   密钥值不会回显。下方只填写需要新增或替换的密钥；留空对象将保留已有值。不要将敏感值写入普通变量。
                 </Alert>
+                <StringMapRows
+                  label="密钥"
+                  value={secrets}
+                  onChange={setSecrets}
+                  nameLabel="密钥名"
+                  valueLabel="新值"
+                  namePlaceholder="密钥名，如 apiToken"
+                  valuePlaceholder="新值，保存后不回显"
+                  addLabel="添加密钥"
+                />
                 <TextArea
                   label="新增 / 替换密钥 · JSON"
                   value={secrets}
                   onChange={setSecrets}
                   mono
                   json
-                  hint={'例如 {"apiToken":"new-value"}。保存后仅显示键名。'}
+                  hint={'与上方表格同步。例如 {"apiToken":"new-value"}，保存后仅显示键名。'}
                 />
                 {!!item?.secretKeys?.length && (
                   <MultiSelect

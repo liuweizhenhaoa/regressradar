@@ -32,6 +32,25 @@ export function parseArray<T>(text: string, label: string, validate?: (item: unk
 }
 export const validExtract = (v: unknown) =>
   isRecord(v) && typeof v.name === 'string' && !!v.name.trim() && typeof v.path === 'string' && !!v.path.trim();
+/** 结构化行编辑的宽松解析：解析不了返回 null，界面退回 JSON 原文继续编辑，绝不静默丢数据。 */
+export function parseRows<T>(value: string): T[] | null {
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return Array.isArray(parsed) && parsed.every(isRecord) ? (parsed as T[]) : null;
+  } catch {
+    return null;
+  }
+}
+/** 名称 / 值表格的宽松解析：非对象或含非字符串值时返回 null，保留旧 JSON 原文可编辑。 */
+export function parseMapRows(value: string): [string, string][] | null {
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!isRecord(parsed) || Object.values(parsed).some((v) => typeof v !== 'string')) return null;
+    return Object.entries(parsed) as [string, string][];
+  } catch {
+    return null;
+  }
+}
 export function moveItem<T>(items: T[], from: number, to: number): T[] {
   if (from < 0 || to < 0 || from >= items.length || to >= items.length) return items;
   const next = [...items];

@@ -14,6 +14,7 @@ import {
   validExtract,
 } from './domain';
 import { QuickRun } from './QuickRun';
+import { ExtractRows, StringMapRows } from './rowEditors';
 import { useAction, useData, useStore } from './store';
 import {
   Alert,
@@ -221,7 +222,20 @@ function ScenarioEditor({ item, onClose }: { item?: Scenario; onClose: () => voi
                       高级：变量传递（可选）
                       {(s.variables.trim() !== '{}' || s.extract.trim() !== '[]') && <span className="details-count">已配置</span>}
                     </summary>
-                    <div className="details-content">
+                    <div className="details-content stack">
+                      <StringMapRows
+                        label={`步骤 ${i + 1} 输入变量`}
+                        value={s.variables}
+                        onChange={(v) => patchStep(i, 'variables', v)}
+                        namePlaceholder="变量名，如 userId"
+                        valuePlaceholder="值，如 {{createdUserId}}"
+                        addLabel="添加输入变量"
+                      />
+                      <ExtractRows
+                        label={`步骤 ${i + 1} 响应提取`}
+                        value={s.extract}
+                        onChange={(v) => patchStep(i, 'extract', v)}
+                      />
                       <div className="form-grid">
                         <TextArea
                           label={`步骤 ${i + 1} 输入变量 · JSON`}
@@ -230,7 +244,7 @@ function ScenarioEditor({ item, onClose }: { item?: Scenario; onClose: () => voi
                           mono
                           json
                           rows={3}
-                          hint={'字符串对象，如 {"userId":"{{createdUserId}}"}'}
+                          hint={'与上方表格同步。字符串对象，如 {"userId":"{{createdUserId}}"}'}
                         />
                         <TextArea
                           label={`步骤 ${i + 1} 响应提取 · JSON`}
@@ -239,7 +253,7 @@ function ScenarioEditor({ item, onClose }: { item?: Scenario; onClose: () => voi
                           mono
                           json
                           rows={3}
-                          hint={'如 [{"name":"orderId","path":"data.id"}]'}
+                          hint={'与上方表格同步。如 [{"name":"orderId","path":"data.id"}]'}
                         />
                       </div>
                     </div>
@@ -555,10 +569,10 @@ function ScenarioSide({
           <div className="inline">
             <Link className="btn ghost small" to={`/regression?scenario=${item.id}`}>
               <Play size={13} />
-              执行向导
+              执行向导 →
             </Link>
             <Link className="btn ghost small" to={`/scenarios/${item.id}`}>
-              完整详情
+              完整详情 →
             </Link>
           </div>
           <div className="inline">
@@ -735,7 +749,7 @@ export function ScenarioDetail() {
               <Zap size={14} />
               快速执行
             </Button>
-            <Link className="btn primary" to={`/regression?scenario=${item.id}`}>
+            <Link className="btn primary" to={`/regression?scenario=${item.id}`} title="跳转到回归执行向导页面">
               <Play size={14} />
               执行场景
             </Link>
