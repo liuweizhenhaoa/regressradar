@@ -267,12 +267,30 @@ export function CopyButton({ text, label = '复制', small = true }: { text: str
     </Button>
   );
 }
-export function Field({ label, hint, children, wide }: { label: string; hint?: ReactNode; children: ReactNode; wide?: boolean }) {
+export function Field({
+  label,
+  hint,
+  error,
+  children,
+  wide,
+}: {
+  label: string;
+  hint?: ReactNode;
+  error?: string;
+  children: ReactNode;
+  wide?: boolean;
+}) {
   return (
     <label className={`field ${wide ? 'wide' : ''}`}>
       <span className="field-label">{label}</span>
       {children}
-      {hint && <span className="field-hint">{hint}</span>}
+      {error ? (
+        <span className="field-hint field-error" role="alert">
+          {error}
+        </span>
+      ) : (
+        hint && <span className="field-hint">{hint}</span>
+      )}
     </label>
   );
 }
@@ -281,6 +299,7 @@ export function TextField({
   value,
   onChange,
   hint,
+  error,
   required,
   placeholder,
   type = 'text',
@@ -291,6 +310,7 @@ export function TextField({
   value: string;
   onChange: (value: string) => void;
   hint?: ReactNode;
+  error?: string;
   required?: boolean;
   placeholder?: string;
   type?: string;
@@ -299,7 +319,7 @@ export function TextField({
 }) {
   const completion = useVariableCompletion(value, onChange, suggest);
   return (
-    <Field label={label} hint={hint} wide={wide}>
+    <Field label={label} hint={hint} error={error} wide={wide}>
       <span className="suggest-anchor">
         <input
           ref={(el) => {
@@ -313,6 +333,7 @@ export function TextField({
           onBlur={completion.handlers.onBlur}
           required={required}
           placeholder={placeholder}
+          aria-invalid={error ? true : undefined}
           aria-autocomplete={suggest ? 'list' : undefined}
           aria-expanded={suggest ? completion.open : undefined}
           aria-controls={completion.open ? completion.popId : undefined}

@@ -1018,6 +1018,9 @@ tbody tr:has(.badge.P2) td:first-child {
   font-size: 11px;
   color: var(--tx3);
 }
+.field-hint.field-error {
+  color: var(--rd-text);
+}
 .field input:not([type='checkbox']),
 .field select,
 .field textarea {

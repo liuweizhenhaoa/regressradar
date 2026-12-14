@@ -15,6 +15,8 @@ import {
   capabilityOf,
   domainOf,
   validateCase,
+  parseTimeoutSeconds,
+  TIMEOUT_SECONDS_ERROR,
   errorMessage,
   plainBackendMessage,
   nextStep,
@@ -188,6 +190,16 @@ describe('cases and API errors', () => {
     assert.equal(domainOf(domains, capabilityOf(modules, { moduleId: 'm1' }))?.name, '支付域');
     assert.equal(domainOf(domains, undefined), undefined);
     assert.equal(domainOf(domains, { domainId: 'missing' }), undefined);
+  });
+  it('parses quick request timeout with one 1–60 second rule for send and save-as-case', () => {
+    for (const value of ['1', '1.5', '30', '60', ' 45 ']) {
+      const parsed = parseTimeoutSeconds(value);
+      assert.equal(parsed.error, '');
+      assert.equal(parsed.seconds, Number(value.trim()));
+    }
+    for (const value of ['', ' ', '0', '0.5', '0.999', '-1', '60.1', '61', '120', '999', 'abc', 'Infinity', 'NaN']) {
+      assert.deepEqual(parseTimeoutSeconds(value), { seconds: null, error: TIMEOUT_SECONDS_ERROR });
+    }
   });
   it('validates HTTP and browser fields before saving', () => {
     assert.ok(validateCase({ title: '', systemId: '', automation: 'http', request: { url: '', timeout: 0 } }).length > 2);

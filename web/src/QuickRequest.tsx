@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Clock, Globe2, Save, Send } from 'lucide-react';
 import { api } from './api';
-import { parseStringMap } from './domain';
+import { parseStringMap, parseTimeoutSeconds } from './domain';
 import { StringMapRows } from './rowEditors';
 import { useAction, useData, useStore } from './store';
 import { Alert, Badge, Button, Code, CopyButton, Loading, Modal, PageHeader, Panel, SelectField, TextArea, TextField } from './ui';
@@ -27,29 +27,34 @@ export function QuickRequestPage() {
   const [systemId, setSystemId] = useState('');
 
   const environment = data.environments.find((item) => item.id === environmentId);
-  const send = () =>
-    action.act(async () => {
+  const timeoutCheck = parseTimeoutSeconds(timeout);
+  const timeoutError = timeoutCheck.error;
+  const send = () => {
+    const parsed = parseTimeoutSeconds(timeout);
+    if (parsed.seconds === null) return;
+    return action.act(async () => {
       if (!environment) throw new Error('请选择执行环境。');
       if (!url.trim()) throw new Error('请填写请求路径或完整 URL。');
-      const seconds = Number(timeout);
-      if (!Number.isFinite(seconds) || seconds <= 0 || seconds > 60) throw new Error('超时时间需在 1–60 秒之间。');
       setResult(
         await api<QuickRequestResult>('/quick-requests', {
           method: 'POST',
-          body: { environmentId, method, url, headers: parseStringMap(headers, '请求头'), body, timeout: seconds },
+          body: { environmentId, method, url, headers: parseStringMap(headers, '请求头'), body, timeout: parsed.seconds },
         }),
       );
     });
+  };
   const openSave = () => {
+    saveAction.setError('');
     setTitle(`${method} ${url}`.slice(0, 120));
     setSystemId(environment?.systemId || data.systems.filter((s) => !s.archived)[0]?.id || '');
     setSaving(true);
   };
-  const saveCase = () =>
-    saveAction.act(async () => {
+  const saveCase = () => {
+    const parsed = parseTimeoutSeconds(timeout);
+    if (parsed.seconds === null) return;
+    return saveAction.act(async () => {
       if (!systemId) throw new Error('请选择用例所属系统。');
       if (!title.trim()) throw new Error('请填写用例标题。');
-      const seconds = Number(timeout);
       await save('cases', {
         title: title.trim(),
         systemId,
@@ -59,7 +64,7 @@ export function QuickRequestPage() {
         steps: '',
         expected: '',
         automation: 'http',
-        request: { method, url, headers: parseStringMap(headers, '请求头'), body, timeout: seconds },
+        request: { method, url, headers: parseStringMap(headers, '请求头'), body, timeout: parsed.seconds },
         assertions: [],
         extract: [],
         browserSteps: [],
@@ -67,6 +72,7 @@ export function QuickRequestPage() {
       notify('已另存为测试用例');
       setSaving(false);
     });
+  };
 
   const resolvedUrl = url.startsWith('/') && environment?.baseUrl ? `${environment.baseUrl.replace(/\/$/, '')}${url}` : url;
   let headerEntries: [string, string][] = [];
@@ -153,7 +159,14 @@ export function QuickRequestPage() {
                       rows={3}
                       hint={'与上方表格同步。例如 {"Authorization":"Bearer {{token}}","Content-Type":"application/json"}'}
                     />
-                    <TextField label="超时（秒）" value={timeout} onChange={setTimeout} type="number" hint="1–60 秒，默认 30。" />
+                    <TextField
+                      label="超时（秒）"
+                      value={timeout}
+                      onChange={setTimeout}
+                      type="number"
+                      hint="1–60 秒，默认 30。"
+                      error={timeoutError}
+                    />
                   </div>
                 </details>
                 <Alert type="warning">这会向所选环境发送一次真实请求，可能产生业务数据；请确认目标地址与可写范围。</Alert>
@@ -260,6 +273,17 @@ export function QuickRequestPage() {
             </Alert>
             <TextField label="用例标题 *" value={title} onChange={setTitle} required />
             <SelectField label="所属系统 *" value={systemId} onChange={setSystemId} options={data.systems.filter((s) => !s.archived)} required />
+            <div className="field">
+              <span className="field-label">请求超时（秒）</span>
+              <span className="text-sm">{timeout.trim() ? `${timeout.trim()} 秒` : '未填写'}</span>
+              {timeoutError ? (
+                <span className="field-hint field-error" role="alert">
+                  {timeoutError}
+                </span>
+              ) : (
+                <span className="field-hint">允许 1–60 秒；无效时请先在「高级：请求头与超时」中修正。</span>
+              )}
+            </div>
             <div className="modal-footer">
               <Button onClick={() => setSaving(false)} disabled={saveAction.busy}>
                 取消

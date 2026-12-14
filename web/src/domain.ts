@@ -260,6 +260,16 @@ export function environmentsForRun<T extends { systemId?: string | null }>(envir
   if (!systemIds.length) return environments;
   return environments.filter((e) => !e.systemId || systemIds.includes(e.systemId));
 }
+export const TIMEOUT_SECONDS_ERROR = '超时时间需在 1–60 秒之间。';
+/** Parse an HTTP timeout input with the same 1–60 second rule used by send and save-as-case. */
+export function parseTimeoutSeconds(value: string): { seconds: number | null; error: string } {
+  const text = value.trim();
+  const seconds = Number(text);
+  if (!text || !Number.isFinite(seconds) || seconds < 1 || seconds > 60) {
+    return { seconds: null, error: TIMEOUT_SECONDS_ERROR };
+  }
+  return { seconds, error: '' };
+}
 export function validateCase(value: unknown): string[] {
   if (!isRecord(value)) return ['用例必须是 JSON 对象。'];
   const errors: string[] = [];
