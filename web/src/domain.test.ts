@@ -29,6 +29,7 @@ import {
   readRunList,
   runListSearch,
   resolveRunPageDisplay,
+  readSystemListFilters,
   parseScopeParams,
   nextHitIndex,
   entityLabel,
@@ -357,6 +358,32 @@ describe('interaction convenience helpers', () => {
     assert.equal(runListSearch({ query: '', status: '', batch: 'WB-2026-001', offset: 0 }), '?batch=WB-2026-001');
     assert.equal(runListSearch({ query: '', status: '', offset: 100, size: 50 }), '?page=3&size=50');
     assert.equal(runListSearch({ query: '', status: '', offset: 0, size: 100 }), '?size=100');
+  });
+  it('readSystemListFilters backfills systems search, system/domain and archived filters from URL', () => {
+    assert.deepEqual(readSystemListFilters(new URLSearchParams('q=TradeAgent&system=sys-1&domain=dom-1&archived=1')), {
+      query: 'TradeAgent',
+      systemId: 'sys-1',
+      domainId: 'dom-1',
+      showArchived: true,
+    });
+    assert.deepEqual(readSystemListFilters(new URLSearchParams('showArchived=true')), {
+      query: '',
+      systemId: '',
+      domainId: '',
+      showArchived: true,
+    });
+    assert.deepEqual(readSystemListFilters(new URLSearchParams('archived=0')), {
+      query: '',
+      systemId: '',
+      domainId: '',
+      showArchived: false,
+    });
+    assert.deepEqual(readSystemListFilters(new URLSearchParams()), {
+      query: '',
+      systemId: '',
+      domainId: '',
+      showArchived: false,
+    });
   });
   it('resolveRunPageDisplay retains stale rows while a new query key loads', () => {
     const loaded = { key: '0|||20', page: { items: [{ id: 'run-1' }], total: 1 } };

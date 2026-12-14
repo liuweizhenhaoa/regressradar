@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Boxes, Component, Layers, Pencil, Plus, Zap } from 'lucide-react';
 import { CaseEditor } from './CaseEditor';
 import { QuickRun } from './QuickRun';
-import { automationLabel, canExecuteCase, splitList } from './domain';
+import { automationLabel, canExecuteCase, readSystemListFilters, splitList } from './domain';
 import { useAction, useData, useStore } from './store';
 import {
   Alert,
@@ -253,15 +253,21 @@ export function SystemsPage() {
   const data = useData();
   const { save } = useStore();
   const action = useAction();
+  const [params, setParams] = useSearchParams();
+  const { query, systemId: selected, domainId: domainSelected, showArchived } = readSystemListFilters(params);
   const [systemEdit, setSystemEdit] = useState<System | 'new' | null>(null);
   const [domainEdit, setDomainEdit] = useState<Domain | 'new' | null>(null);
   const [capabilityEdit, setCapabilityEdit] = useState<Module | 'new' | null>(null);
-  const [selected, setSelected] = useState('');
-  const [domainSelected, setDomainSelected] = useState('');
   const [capSel, selectCap] = useSelection();
   const capFocus = capSel ? data.modules.find((m) => m.id === capSel) : undefined;
-  const [query, setQuery] = useState('');
-  const [showArchived, setShowArchived] = useState(false);
+  const update = (values: Record<string, string>) => {
+    const next = new URLSearchParams(params);
+    for (const [key, value] of Object.entries(values)) {
+      if (value) next.set(key, value);
+      else next.delete(key);
+    }
+    setParams(next, { replace: true, flushSync: true });
+  };
   const activeSystems = data.systems.filter((s) => !s.archived);
   const archivedSystems = data.systems.length - activeSystems.length;
   const systems = (showArchived ? data.systems : activeSystems).filter((s) =>
@@ -275,8 +281,7 @@ export function SystemsPage() {
   const systemName = (id: string) => data.systems.find((s) => s.id === id)?.name || '未知系统';
   const domainOptions = domains.map((d) => ({ id: d.id, name: `${systemName(d.systemId)} / ${d.name}` }));
   const jumpToCapabilities = (systemId: string, domainId = '') => {
-    setSelected(systemId);
-    setDomainSelected(domainId);
+    update({ system: systemId, domain: domainId });
     document.getElementById('capability-directory')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
   const archiveErrorRef = useRef<HTMLDivElement>(null);
@@ -333,15 +338,15 @@ export function SystemsPage() {
           <TextField
             label="搜索系统"
             value={query}
-            onChange={(v) => {
-              setQuery(v);
-              setSelected('');
-              setDomainSelected('');
-            }}
+            onChange={(v) => update({ q: v, system: '', domain: '' })}
             placeholder="系统名称、标识、负责人"
           />
           {archivedSystems > 0 && (
-            <Button variant="ghost small" onClick={() => setShowArchived((v) => !v)} aria-pressed={showArchived}>
+            <Button
+              variant="ghost small"
+              onClick={() => update({ archived: showArchived ? '' : '1' })}
+              aria-pressed={showArchived}
+            >
               {showArchived ? '隐藏已归档' : `显示已归档（${archivedSystems}）`}
             </Button>
           )}
@@ -412,7 +417,7 @@ export function SystemsPage() {
               action={
                 !query &&
                 (archivedSystems && !showArchived ? (
-                  <Button onClick={() => setShowArchived(true)}>显示已归档（{archivedSystems}）</Button>
+                  <Button onClick={() => update({ archived: '1' })}>显示已归档（{archivedSystems}）</Button>
                 ) : (
                   <Button onClick={() => setSystemEdit('new')}>新建系统</Button>
                 ))
@@ -486,15 +491,7 @@ export function SystemsPage() {
               }
               action={
                 query || selected ? (
-                  <Button
-                    onClick={() => {
-                      setQuery('');
-                      setSelected('');
-                      setDomainSelected('');
-                    }}
-                  >
-                    清除筛选
-                  </Button>
+                  <Button onClick={() => update({ q: '', system: '', domain: '' })}>清除筛选</Button>
                 ) : activeSystems.length ? (
                   <Button onClick={() => setDomainEdit('new')}>新建域</Button>
                 ) : undefined
@@ -521,17 +518,14 @@ export function SystemsPage() {
                     <SelectField
                       label="筛选所属系统"
                       value={selected}
-                      onChange={(v) => {
-                        setSelected(v);
-                        setDomainSelected('');
-                      }}
+                      onChange={(v) => update({ system: v, domain: '' })}
                       options={systems}
                       placeholder={query ? '搜索结果内全部系统' : '全部系统'}
                     />
                     <SelectField
                       label="筛选所属域"
                       value={domainSelected}
-                      onChange={setDomainSelected}
+                      onChange={(v) => update({ domain: v })}
                       options={domainOptions}
                       placeholder="全部域"
                     />

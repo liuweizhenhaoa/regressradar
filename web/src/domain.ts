@@ -615,6 +615,21 @@ export function runListSearch(state: { query: string; status: string; batch?: st
   const text = params.toString();
   return text ? `?${text}` : '';
 }
+/** Read systems page filters from URL so refresh and direct links restore the same state. */
+export function readSystemListFilters(params: URLSearchParams): {
+  query: string;
+  systemId: string;
+  domainId: string;
+  showArchived: boolean;
+} {
+  const archived = params.get('archived') || params.get('showArchived') || '';
+  return {
+    query: params.get('q') || '',
+    systemId: params.get('system') || '',
+    domainId: params.get('domain') || '',
+    showArchived: archived === '1' || archived === 'true',
+  };
+}
 /** Keep the last successful run page visible while a new key is loading (stale-while-revalidate). */
 export function resolveRunPageDisplay<T>(
   loaded: { key: string; page: T } | null,
