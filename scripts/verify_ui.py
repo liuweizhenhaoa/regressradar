@@ -355,7 +355,9 @@ class Acceptance:
             with self.page.expect_response(lambda r: r.url == url and r.request.method == "DELETE") as response:
                 self.page.get_by_role("dialog").get_by_role("button", name="确认删除", exact=True).click()
             check(response.value.status == 409, f"Dependent {kind} deletion was not rejected")
-            expect(self.page.get_by_role("dialog").get_by_role("alert")).to_contain_text("referenced")
+            expect(self.page.get_by_role("dialog").get_by_role("alert")).to_contain_text(
+                re.compile(r"referenced|仍被其他记录引用")
+            )
             check(self.read(f"/{kind}/{entity['id']}")["id"] == entity["id"], "Rejected deletion removed entity")
             self.page.get_by_role("dialog").get_by_role("button", name="保留", exact=True).click()
 

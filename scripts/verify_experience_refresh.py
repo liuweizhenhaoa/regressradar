@@ -124,7 +124,8 @@ def test_round2_full_json_requires_apply_before_save(page, workspace):
     expect(dialog).to_be_visible()
     expect(dialog.get_by_role('alert')).to_contain_text('尚未应用')
     assert page.request.get(base + '/api/cases/' + created['id']).json()['title'] == 'JSON 编辑专用'
-    expect(editor).to_have_value(json.dumps(payload, ensure_ascii=False))
+    # 失焦会把合法 JSON 格式化为 2 空格缩进：按语义比对，确认 JSON 未被表单状态覆盖。
+    assert json.loads(editor.input_value()) == payload
     dialog.get_by_role('button', name='应用到表单', exact=True).click()
     dialog.get_by_role('button', name='保存', exact=True).click()
     expect(dialog).not_to_be_visible()
@@ -282,7 +283,8 @@ def test_five_round2_stale_json_and_lossless_tags(page, workspace):
     dialog.get_by_role('button', name='应用到表单', exact=True).click()
     assert len(prompts) == 1 and '覆盖' in prompts[0]
     expect(dialog.get_by_label('请求 URL *', exact=False)).to_have_value('/newer-request')
-    expect(editor).to_have_value(json.dumps(payload, ensure_ascii=False))
+    # 失焦会把合法 JSON 格式化为 2 空格缩进：按语义比对，确认 JSON 未被表单状态覆盖。
+    assert json.loads(editor.input_value()) == payload
     if os.environ.get('FIVE_CAPTURE') == '1':
         page.screenshot(path=str(ROOT / 'artifacts' / 'five-round2-json-retained-1440.png'))
     page.once('dialog', lambda prompt: prompt.accept())
