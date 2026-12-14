@@ -124,6 +124,7 @@ export function QuickRequestPage() {
                   value={body}
                   onChange={setBody}
                   mono
+                  json
                   rows={4}
                   hint="直接按文本发送；JSON 请自行保证格式。支持 {{变量}} 与动态变量。"
                 />
@@ -138,6 +139,7 @@ export function QuickRequestPage() {
                       value={headers}
                       onChange={setHeaders}
                       mono
+                      json
                       rows={3}
                       hint={'例如 {"Authorization":"Bearer {{token}}","Content-Type":"application/json"}'}
                     />

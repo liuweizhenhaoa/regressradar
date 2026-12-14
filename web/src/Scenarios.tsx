@@ -228,6 +228,7 @@ function ScenarioEditor({ item, onClose }: { item?: Scenario; onClose: () => voi
                           value={s.variables}
                           onChange={(v) => patchStep(i, 'variables', v)}
                           mono
+                          json
                           rows={3}
                           hint={'字符串对象，如 {"userId":"{{createdUserId}}"}'}
                         />
@@ -236,6 +237,7 @@ function ScenarioEditor({ item, onClose }: { item?: Scenario; onClose: () => voi
                           value={s.extract}
                           onChange={(v) => patchStep(i, 'extract', v)}
                           mono
+                          json
                           rows={3}
                           hint={'如 [{"name":"orderId","path":"data.id"}]'}
                         />

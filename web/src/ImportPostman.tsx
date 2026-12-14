@@ -156,7 +156,7 @@ function CaseTextImport({ format, active, action }: { format: 'json' | 'csv'; ac
               }}
             />
           </Field>
-          <TextArea label={`用例 ${formatLabel} 内容`} value={text} onChange={change} mono rows={6} required />
+          <TextArea label={`用例 ${formatLabel} 内容`} value={text} onChange={change} mono json={format === 'json'} rows={6} required />
           <Alert type="warning">
             最多 200 条。仅有文本步骤的用例保留为手工用例；JSON 中配置 request.url 的用例才能使用 HTTP 执行器。整批校验通过后写入。
           </Alert>
@@ -365,6 +365,7 @@ export function ImportPostmanPage() {
                     action.setError('');
                   }}
                   mono
+                  json
                   rows={12}
                   required
                 />
@@ -387,6 +388,7 @@ export function ImportPostmanPage() {
                         action.setError('');
                       }}
                       mono
+                      json
                       rows={5}
                     />
                     <p className="muted text-sm">环境原文可能包含密钥，请仅导入可信内容。变量与脚本由后端解析和执行。</p>

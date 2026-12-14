@@ -154,6 +154,7 @@ export function EnvironmentEditor({
               value={variables}
               onChange={setVariables}
               mono
+              json
               hint={'字符串键值对象。在用例中使用 {{variableName}} 引用。'}
             />
             {variables.includes('[REDACTED]') && (
@@ -176,6 +177,7 @@ export function EnvironmentEditor({
                   value={secrets}
                   onChange={setSecrets}
                   mono
+                  json
                   hint={'例如 {"apiToken":"new-value"}。保存后仅显示键名。'}
                 />
                 {!!item?.secretKeys?.length && (

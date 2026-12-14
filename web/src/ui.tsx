@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { canGoBack, toggleId, isDiff, diffLineKind } from './domain';
 import type { VariableSuggestion } from './domain';
+import { formatJsonText } from './jsonFormat';
 import { useAction, useStore } from './store';
 import type { EntityName } from './types';
 export function Button({
@@ -332,6 +333,7 @@ export function TextArea({
   required,
   wide,
   suggest,
+  json = false,
 }: {
   label: string;
   value: string;
@@ -342,9 +344,17 @@ export function TextArea({
   required?: boolean;
   wide?: boolean;
   suggest?: VariableSuggestion[];
+  /** 对合法 JSON 对象/数组在失焦、粘贴后按 2 空格缩进格式化；含模板变量时保持原样。 */
+  json?: boolean;
 }) {
   const completion = useVariableCompletion(value, onChange, suggest);
-  return (
+  const [jsonNotice, setJsonNotice] = useState<{ text: string; ok: boolean } | null>(null);
+  const manualFormat = () => {
+    const result = formatJsonText(value);
+    if (result.changed) onChange(result.text);
+    setJsonNotice({ text: result.message, ok: result.ok });
+  };
+  const field = (
     <Field label={label} hint={hint} wide={wide}>
       <span className="suggest-anchor">
         <textarea
@@ -354,10 +364,34 @@ export function TextArea({
           className={mono ? 'mono' : ''}
           value={value}
           rows={rows}
-          onChange={(e) => completion.handlers.onChange(e.target.value)}
+          onChange={(e) => {
+            if (json) setJsonNotice(null);
+            completion.handlers.onChange(e.target.value);
+          }}
           onSelect={completion.handlers.onSelect}
           onKeyDown={completion.handlers.onKeyDown}
-          onBlur={completion.handlers.onBlur}
+          onBlur={(e) => {
+            completion.handlers.onBlur();
+            if (!json) return;
+            const result = formatJsonText(e.currentTarget.value);
+            if (result.changed) onChange(result.text);
+          }}
+          onPaste={(e) => {
+            if (!json) return;
+            const el = e.currentTarget;
+            const suffix = el.value.slice(el.selectionEnd ?? el.value.length);
+            // Let the native paste and React onChange land first, then format the whole value.
+            window.setTimeout(() => {
+              const result = formatJsonText(el.value);
+              if (!result.changed) return;
+              onChange(result.text);
+              setJsonNotice({ text: result.message, ok: true });
+              requestAnimationFrame(() => {
+                const caret = Math.max(0, result.text.length - suffix.length);
+                el.setSelectionRange(caret, caret);
+              });
+            }, 0);
+          }}
           required={required}
           spellCheck={!mono}
           aria-autocomplete={suggest ? 'list' : undefined}
@@ -368,6 +402,22 @@ export function TextArea({
         {completion.pop}
       </span>
     </Field>
+  );
+  if (!json) return field;
+  return (
+    <div className="json-field">
+      {field}
+      <span className="json-toolbar">
+        <Button variant="ghost small" onMouseDown={(e) => e.preventDefault()} onClick={manualFormat}>
+          格式化
+        </Button>
+        {jsonNotice && (
+          <span className={`text-sm ${jsonNotice.ok ? 'muted' : 'text-warning'}`} role="status">
+            {jsonNotice.text}
+          </span>
+        )}
+      </span>
+    </div>
   );
 }
 function useVariableCompletion(value: string, onChange: (value: string) => void, suggest?: VariableSuggestion[]) {

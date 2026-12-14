@@ -588,6 +588,7 @@ export function CaseEditor({
                       value={form.request.body}
                       onChange={(v) => requestPatch('body', v)}
                       mono
+                      json
                       hint={
                         '需要每次执行都不同的值时，用内置动态变量：{{$timestamp}} 当前时间（Unix 秒）、{{$isoTimestamp}} UTC 时间、{{$uuid}} 随机 UUID、{{$randomString(8)}} 随机字母数字（默认 8 位）、{{$sha256(变量名)}} 对变量解析值做 SHA-256（变量可再引用动态变量，适合回调签名）。执行时生成，无需在环境配置；输入 {{ 弹出补全候选。'
                       }
@@ -606,6 +607,7 @@ export function CaseEditor({
                           value={headers}
                           onChange={setHeaders}
                           mono
+                          json
                           rows={3}
                           hint={'例如 {"Authorization":"Bearer {{token}}"}'}
                           suggest={suggestions}
@@ -636,6 +638,7 @@ export function CaseEditor({
                     value={browser}
                     onChange={setBrowser}
                     mono
+                    json
                     rows={8}
                     hint={
                       '示例：[{"action":"goto","value":"/"},{"action":"fill","selector":"#email","value":"a@b.com"},{"action":"click","selector":"button"},{"action":"expect_text","selector":"h1","value":"Welcome"}]。也支持 expect_url。click / fill / expect_text 默认作用于第一个匹配元素，需要唯一定位时请写更精确的选择器。密码请存入环境密钥，value 使用 {{password}}；其他敏感输入增加 sensitive: true，不要填写明文。'
@@ -668,6 +671,7 @@ export function CaseEditor({
                           value={assertions}
                           onChange={replaceAssertions}
                           mono
+                          json
                           rows={5}
                           hint={
                             '与上方结构化编辑同步。支持 {"type":"status","expected":200}、{"type":"json","path":"data.id","expected":1}、{"type":"contains","expected":"ok"}、{"type":"duration","expected":[4500,15000]}（毫秒区间）。'
@@ -692,6 +696,7 @@ export function CaseEditor({
                               value={extract}
                               onChange={setExtract}
                               mono
+                              json
                               rows={3}
                               hint={'与上方结构化编辑同步。例如 [{"name":"orderId","path":"data.id"}]。提取结果可供场景后续步骤引用。'}
                             />
@@ -744,7 +749,7 @@ export function CaseEditor({
                     读取当前表单
                   </Button>
                 </div>
-                <TextArea label="完整用例 JSON" value={advanced} onChange={setAdvanced} mono rows={10} />
+                <TextArea label="完整用例 JSON" value={advanced} onChange={setAdvanced} mono json rows={10} />
                 {pendingAdvanced && <Alert type="warning">JSON 修改尚未应用。请先应用到表单，或放弃修改后保存。</Alert>}
                 <div className="inline">
                   <Button onClick={applyAdvanced} disabled={!advanced.trim()}>
