@@ -43,6 +43,24 @@ test('quick request guards its edited request draft against unsaved navigation',
   ])
     assert.ok(safetyText.includes(fragment), fragment);
 });
+test('import page and its subforms guard pasted import content against unsaved navigation', () => {
+  const pageText = source('./ImportPostman.tsx');
+  for (const fragment of [
+    'editSnapshot({ importType, text, envText, systemId, moduleId })',
+    'editSnapshot({ text, systemId })',
+    'useUnsavedChanges(dirty, { busy })',
+    'useUnsavedChanges(active && dirty',
+    'onImported={markImported}',
+  ])
+    assert.ok(pageText.includes(fragment), fragment);
+  const openApiText = source('./ImportOpenApi.tsx');
+  for (const fragment of [
+    'editSnapshot({ text, url, keys, systemChoice })',
+    'useUnsavedChanges(active && dirty, { busy })',
+    'onImported: () => void',
+  ])
+    assert.ok(openApiText.includes(fragment), fragment);
+});
 test('environment surface has name-based caution, configuration gap labels and actual address', () => {
   const text = source('./Environments.tsx');
   for (const fragment of [

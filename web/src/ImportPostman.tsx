@@ -2,9 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Download, Upload } from 'lucide-react';
 import { isRecord, parseJson, previewPostman, pretty } from './domain';
+import { editSnapshot } from './editingSafety';
 import { OpenApiImport } from './ImportOpenApi';
 import { useAction, useData, useStore } from './store';
-import { Alert, Badge, Button, Code, CopyButton, Empty, Field, PageHeader, Panel, SelectField, TextArea } from './ui';
+import { Alert, Badge, Button, Code, CopyButton, Empty, Field, PageHeader, Panel, SelectField, TextArea, useUnsavedChanges } from './ui';
 const JSON_EXAMPLE = '[{"title":"查询订单","priority":"P1","steps":["打开订单列表"],"expected":"显示订单"}]';
 interface ImportSummary {
   collectionId: string;
@@ -27,13 +28,26 @@ function importSummary(value: unknown): ImportSummary | null {
     return null;
   return { collectionId: value.collectionId, count: value.count, scenarioId: value.scenarioId };
 }
-function CaseTextImport({ format, active, action }: { format: 'json' | 'csv'; active: boolean; action: ReturnType<typeof useAction> }) {
+function CaseTextImport({
+  format,
+  active,
+  action,
+  onImported,
+}: {
+  format: 'json' | 'csv';
+  active: boolean;
+  action: ReturnType<typeof useAction>;
+  onImported: () => void;
+}) {
   const formatLabel = format.toUpperCase();
   const data = useData();
   const { mutate } = useStore();
   const [text, setText] = useState('');
   const [systemId, setSystemId] = useState('');
   const [count, setCount] = useState<number | null>(null);
+  const [baseline, setBaseline] = useState(() => editSnapshot({ text, systemId }));
+  const dirty = editSnapshot({ text, systemId }) !== baseline;
+  useUnsavedChanges(active && dirty, { busy: action.busy });
   function change(value: string) {
     setText(value);
     setCount(null);
@@ -59,6 +73,8 @@ function CaseTextImport({ format, active, action }: { format: 'json' | 'csv'; ac
             void action.act(async () => {
               const result = await mutate<{ count: number }>('/import/cases', { text, systemId });
               setCount(result.count);
+              setBaseline(editSnapshot({ text, systemId }));
+              onImported();
             });
           }}
         >
@@ -187,6 +203,11 @@ export function ImportPostmanPage() {
   const [envText, setEnvText] = useState('');
   const [systemId, setSystemId] = useState('');
   const [moduleId, setModuleId] = useState('');
+  const [baseline, setBaseline] = useState(() => editSnapshot({ importType, text, envText, systemId, moduleId }));
+  const draft = editSnapshot({ importType, text, envText, systemId, moduleId });
+  const dirty = draft !== baseline;
+  const markImported = () => setBaseline(editSnapshot({ importType, text, envText, systemId, moduleId }));
+  useUnsavedChanges(dirty, { busy });
   const moduleOptions = data.modules
     .filter((m) => m.systemId === systemId)
     .map((m) => ({ id: m.id, name: `${m.name} · ${data.domains.find((d) => d.id === m.domainId)?.name || '未归域'}` }));
@@ -346,6 +367,7 @@ export function ImportPostmanPage() {
               } catch {}
               window.dispatchEvent(new CustomEvent('radar-import-complete', { detail: { collectionId, count, scenarioId } }));
               setResult({ collectionId, count, scenarioId, warnings });
+              markImported();
             });
           }}
         >
@@ -468,9 +490,9 @@ export function ImportPostmanPage() {
             </Panel>
           </div>
         </form>
-        <CaseTextImport format="json" active={importType === 'json'} action={jsonAction} />
-        <CaseTextImport format="csv" active={importType === 'csv'} action={csvAction} />
-        <OpenApiImport active={importType === 'openapi'} />
+        <CaseTextImport format="json" active={importType === 'json'} action={jsonAction} onImported={markImported} />
+        <CaseTextImport format="csv" active={importType === 'csv'} action={csvAction} onImported={markImported} />
+        <OpenApiImport active={importType === 'openapi'} onImported={markImported} />
       </fieldset>
     </>
   );

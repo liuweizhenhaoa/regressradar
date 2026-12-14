@@ -14,10 +14,11 @@ import {
   type OpenApiCommitResult,
   type OpenApiPreview,
 } from './openapi';
+import { editSnapshot } from './editingSafety';
 import { useAction, useData, useStore } from './store';
-import { Alert, Badge, Button, Empty, Field, Panel, SelectField, TextField } from './ui';
+import { Alert, Badge, Button, Empty, Field, Panel, SelectField, TextField, useUnsavedChanges } from './ui';
 
-export function OpenApiImport({ active }: { active: boolean }) {
+export function OpenApiImport({ active, onImported }: { active: boolean; onImported: () => void }) {
   const data = useData();
   const { mutate } = useStore();
   const previewAction = useAction();
@@ -31,6 +32,9 @@ export function OpenApiImport({ active }: { active: boolean }) {
   const [keys, setKeys] = useState<string[]>([]);
   const [systemChoice, setSystemChoice] = useState('');
   const [result, setResult] = useState<OpenApiCommitResult | null>(null);
+  const [baseline, setBaseline] = useState(() => editSnapshot({ text, url, keys, systemChoice }));
+  const dirty = editSnapshot({ text, url, keys, systemChoice }) !== baseline;
+  useUnsavedChanges(active && dirty, { busy });
   const sourceErrors = validateOpenApiSource(text, url);
   const summary = useMemo(() => (preview ? selectionSummary(preview.cases, keys) : { total: 0, normal: 0 }), [preview, keys]);
   const systemOptions = preview
@@ -189,6 +193,8 @@ export function OpenApiImport({ active }: { active: boolean }) {
                         ...(systemChoice !== 'new' ? { systemId: systemChoice } : {}),
                       });
                       setResult(committed);
+                      setBaseline(editSnapshot({ text, url, keys, systemChoice }));
+                      onImported();
                     })
                   }
                 >
