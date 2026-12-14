@@ -71,20 +71,25 @@ export function QuickRequestPage() {
     return saveAction.act(async () => {
       if (!systemId) throw new Error('请选择用例所属系统。');
       if (!title.trim()) throw new Error('请填写用例标题。');
-      await save('cases', {
-        title: title.trim(),
-        systemId,
-        type: 'API',
-        priority: 'P1',
-        tags: [],
-        steps: '',
-        expected: '',
-        automation: 'http',
-        request: { method, url, headers: parseStringMap(headers, '请求头'), body, timeout: parsed.seconds },
-        assertions: [],
-        extract: [],
-        browserSteps: [],
-      });
+      await save(
+        'cases',
+        {
+          title: title.trim(),
+          systemId,
+          type: 'API',
+          priority: 'P1',
+          tags: [],
+          steps: '',
+          expected: '',
+          automation: 'http',
+          request: { method, url, headers: parseStringMap(headers, '请求头'), body, timeout: parsed.seconds },
+          assertions: [],
+          extract: [],
+          browserSteps: [],
+        },
+        undefined,
+        { silent: true },
+      );
       setBaseline(editSnapshot({ environmentId, method, url, headers, body, timeout }));
       notify('已另存为测试用例');
       setSaving(false);

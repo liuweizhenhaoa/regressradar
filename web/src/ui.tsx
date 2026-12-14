@@ -626,9 +626,9 @@ function useUnloadProtection(active: boolean, latest: () => boolean) {
     return () => window.removeEventListener('beforeunload', leave);
   }, [active]);
 }
-/** BrowserRouter Link / navigate push, replace and numeric go; not browser-initiated POP.
+/** BrowserRouter Link / navigate push, replace, numeric go, plus browser back/forward (popstate).
  * Returns a synchronous release for successful saves, before an onSaved navigation.
- * No popstate repairs: browser back/forward and direct history calls are not blocked.
+ * Canceled history traversals restore the prior entry before BrowserRouter updates location.
  */
 export function useUnsavedChanges(dirty: boolean, { busy = false }: { busy?: boolean } = {}) {
   const navigation = useContext(UNSAFE_NavigationContext);

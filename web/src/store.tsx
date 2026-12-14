@@ -27,7 +27,7 @@ interface Store {
   updateCrossPlatform: (patch: Partial<CrossPlatformContext>) => void;
   clearCrossPlatform: () => void;
   refresh: () => Promise<void>;
-  save: <K extends EntityName>(entity: K, body: unknown, id?: string) => Promise<EntityMap[K]>;
+  save: <K extends EntityName>(entity: K, body: unknown, id?: string, options?: { silent?: boolean }) => Promise<EntityMap[K]>;
   remove: (entity: EntityName, id: string) => Promise<void>;
   mutate: <T>(path: string, body?: unknown, method?: string) => Promise<T>;
   notify: (text: string, type?: 'success' | 'error') => void;
@@ -121,9 +121,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
     [refresh],
   );
   const save = useCallback(
-    async <K extends EntityName>(entity: K, body: unknown, id?: string) => {
+    async <K extends EntityName>(entity: K, body: unknown, id?: string, options?: { silent?: boolean }) => {
       const result = await mutate<EntityMap[K]>(`/${entity}${id ? `/${encodeURIComponent(id)}` : ''}`, body, id ? 'PUT' : 'POST');
-      notify(`${entityLabel(entity)}已保存`);
+      if (!options?.silent) notify(`${entityLabel(entity)}已保存`);
       return result;
     },
     [mutate, notify],

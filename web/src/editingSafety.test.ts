@@ -30,8 +30,18 @@ test('quick request guards its edited request draft against unsaved navigation',
     'editSnapshot({ environmentId, method, url, headers, body, timeout })',
     'useUnsavedChanges(dirty',
     'setBaseline(',
+    '{ silent: true }',
   ])
     assert.ok(text.includes(fragment), fragment);
+  const storeText = source('./store.tsx');
+  for (const fragment of ['options?: { silent?: boolean }', 'if (!options?.silent) notify(']) assert.ok(storeText.includes(fragment), fragment);
+  const safetyText = source('./editingSafety.ts');
+  for (const fragment of [
+    "window.addEventListener('popstate', handlePopState)",
+    'event.stopImmediatePropagation()',
+    'window.history.go(lastHistoryIndex - current)',
+  ])
+    assert.ok(safetyText.includes(fragment), fragment);
 });
 test('environment surface has name-based caution, configuration gap labels and actual address', () => {
   const text = source('./Environments.tsx');
