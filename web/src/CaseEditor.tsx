@@ -14,6 +14,7 @@ import {
   timeoutSecondsError,
   TIMEOUT_MAX_SECONDS,
   TIMEOUT_MIN_SECONDS,
+  TIMEOUT_SECONDS_ERROR,
   validateCase,
   validExtract,
   variableSources,
@@ -210,6 +211,10 @@ export function CaseEditor({
   };
   const parsedTags = tags === form.tags.join(', ') ? form.tags : splitList(tags);
   const timeoutError = form.automation === 'http' ? timeoutSecondsError(form.request.timeout) : '';
+  const updateTimeout = (value: number) => {
+    requestPatch('timeout', value);
+    if (action.error.includes(TIMEOUT_SECONDS_ERROR)) action.setError('');
+  };
   const revealTimeoutError = () => {
     const details = advancedRef.current;
     if (details && !details.open) details.open = true;
@@ -372,7 +377,11 @@ export function CaseEditor({
         noValidate
         onSubmit={(e) => {
           e.preventDefault();
-          if (timeoutError) revealTimeoutError();
+          if (timeoutError) {
+            action.setError('');
+            revealTimeoutError();
+            return;
+          }
           void action.act(async () => {
             const saved = await save('cases', buildPayload(), item?.id);
             if (!item && !clearDraft()) notify('用例已保存，但浏览器基础草稿未能清除。请重新打开新建用例手动清除。', 'error');
@@ -598,7 +607,7 @@ export function CaseEditor({
                             max={TIMEOUT_MAX_SECONDS}
                             step="any"
                             value={form.request.timeout}
-                            onChange={(e) => requestPatch('timeout', Number(e.target.value))}
+                            onChange={(e) => updateTimeout(Number(e.target.value))}
                             aria-invalid={timeoutError ? true : undefined}
                             required
                           />

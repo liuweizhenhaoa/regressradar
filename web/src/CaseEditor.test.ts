@@ -470,12 +470,25 @@ test('invalid HTTP timeout shows a Chinese inline error and blocks submit before
   await view.submit();
   assert.equal(view.saved.length, 0);
   assert.equal(view.closed, 0);
-  assert.match(view.error, /1–60 秒/);
-  assert.doesNotMatch(view.error, /Input should/);
+  assert.equal(view.error, '', 'invalid timeout stays inline without duplicating a top alert');
   invalidField.props.children.props.onChange({ target: { value: '60' } });
   assert.equal(timeoutField()?.props.error, '');
+  assert.equal(view.error, '');
   await view.submit();
   assert.equal(view.error, '');
   assert.equal(view.saved.length, 1);
   assert.equal(view.saved[0].request.timeout, 60);
+});
+
+test('changing timeout clears a stale timeout error from the top alert', async () => {
+  const view = editor({ item: validItem([]) });
+  const raw = { ...validItem([]), id: undefined, request: { ...validItem([]).request, timeout: 121 } };
+  view.field('完整用例 JSON').onChange(JSON.stringify(raw));
+  view.button('应用到表单').onClick();
+  assert.match(view.error, /1–60 秒/);
+  const timeoutInput = () =>
+    view.elements().find((element) => element.type === 'Field' && element.props.label === '超时（秒）')?.props.children;
+  timeoutInput().props.onChange({ target: { value: '60' } });
+  assert.equal(view.error, '');
+  assert.equal(view.elements().find((element) => element.type === 'Field' && element.props.label === '超时（秒）')?.props.error, '');
 });
