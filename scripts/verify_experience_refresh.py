@@ -931,7 +931,10 @@ def test_cycle3_invalid_impact_link_never_selects_unrelated_work(page, workspace
     page.reload(wait_until='networkidle')
     expect(page.get_by_role('combobox', name='聚焦能力', exact=True)).to_have_value(case['moduleId'])
     page.goto(base + '/impact', wait_until='networkidle')
-    expect(page.get_by_role('combobox', name='聚焦能力', exact=True)).to_have_value(case['moduleId'])
+    # 默认不自动聚焦任何能力：未选择时给空闲态与下一步，不替用户挑范围。
+    expect(page.get_by_role('combobox', name='聚焦能力', exact=True)).to_have_value('')
+    expect(page.get_by_role('heading', name='选择要聚焦的能力', exact=True)).to_be_visible()
+    expect(page.get_by_role('link', name='带这些用例发起回归', exact=True)).to_have_count(0)
 
 
 @pytest.mark.parametrize('width', [1440, 390])

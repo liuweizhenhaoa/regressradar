@@ -133,6 +133,13 @@ class ExecutionUX(unittest.TestCase):
     def goto(self, path):
         self.page.goto(self.url + path, wait_until='networkidle')
 
+    def open_first_failure(self):
+        """详情默认全部收起：只有点「定位失败详情」才展开顶层结果与失败步骤。"""
+        self.page.get_by_role('button', name='定位失败详情', exact=True).first.click()
+        root = self.page.locator('.result-row').filter(has=self.page.locator(':scope > summary > .result-name', has_text='场景结果 r1')).first
+        expect(root).to_have_attribute('open', '')
+        return root, root.locator('.result-row').first
+
     def draft(self):
         return self.page.evaluate('(key) => JSON.parse(sessionStorage.getItem(key))', DRAFT_KEY)
 
@@ -172,6 +179,10 @@ class ExecutionUX(unittest.TestCase):
         expect(panel).to_contain_text('首个原因')
         expect(panel.get_by_role('link', name='检查并修改源用例')).to_have_attribute('href', '/cases/c1')
         expect(panel).to_contain_text('原快照')
+        # 能力汇总默认收起，点击组标题后才出现成员。
+        group = self.page.locator('.capability-row').first
+        expect(group).not_to_have_attribute('open', '')
+        group.locator(':scope > summary').click()
         self.page.locator('.capability-item', has_text='r2 步骤 2').click()
         target = self.page.locator('details.result-row').filter(has=self.page.locator('summary > .result-name', has_text='r2 步骤 2')).last
         expect(target).to_have_attribute('open', '')
@@ -183,7 +194,7 @@ class ExecutionUX(unittest.TestCase):
         self.page.locator('.capability-item', has_text='r2 步骤 2').click()
         expect(target).to_have_attribute('open', '')
 
-    def assert_live_failure_expands_once(self, with_placeholders, width):
+    def assert_live_failure_stays_collapsed(self, with_placeholders, width):
         finished = copy.deepcopy(self.run)
         self.run['status'] = 'running'
         self.run['finishedAt'] = None
@@ -204,15 +215,24 @@ class ExecutionUX(unittest.TestCase):
         self.run = finished
         expect(self.page.get_by_role('button', name='按最新配置重跑', exact=True)).to_be_visible()
         root = self.page.locator('.result-row').filter(has=self.page.locator(':scope > summary > .result-name', has_text='场景结果 r1')).first
-        expect(root).to_have_attribute('open', '')
         step = root.locator('.result-row').first
-        expect(step).to_have_attribute('open', '')
         group = self.page.locator('.capability-row').first
-        expect(group).to_have_attribute('open', '')
-        step.locator(':scope > summary').scroll_into_view_if_needed()
+        # 失败到达后也不自动展开：列表保持紧凑，常驻失败面板给出下一步。
+        expect(root).not_to_have_attribute('open', '')
+        expect(group).not_to_have_attribute('open', '')
+        expect(self.page.get_by_role('heading', name='首个失败 / 错误')).to_be_visible()
+        expect(self.page.get_by_text('失败项已自动展开', exact=False)).to_have_count(0)
         assert self.page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         if os.environ.get('CYCLE3_CAPTURE') == '1':
             self.page.screenshot(path=str(ROOT / f'artifacts/cycle3-live-failure-{width}.png'), animations='disabled')
+        # 点击才展开：失败面板定位顶层 + 失败步骤，能力面板定位失败组。
+        self.page.get_by_role('button', name='定位失败详情', exact=True).first.click()
+        expect(root).to_have_attribute('open', '')
+        expect(step).to_have_attribute('open', '')
+        self.page.get_by_role('button', name='定位首个失败能力', exact=True).click()
+        expect(group).to_have_attribute('open', '')
+        step.locator(':scope > summary').scroll_into_view_if_needed()
+        assert self.page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         step.locator(':scope > summary').click()
         root.locator(':scope > summary').click()
         group.locator(':scope > summary').click()
@@ -222,13 +242,14 @@ class ExecutionUX(unittest.TestCase):
         expect(root).not_to_have_attribute('open', '')
         expect(step).not_to_have_attribute('open', '')
         expect(group).not_to_have_attribute('open', '')
-        self.page.get_by_role('button', name='定位失败详情', exact=True).click()
+        self.page.get_by_role('button', name='定位失败详情', exact=True).first.click()
         expect(root).to_have_attribute('open', '')
         expect(step).to_have_attribute('open', '')
+        # 换任务：上一任务展开的项收起，新任务同样默认全收起。
         self.goto('/runs/new')
-        expect(self.page.locator('.capability-row').first).to_have_attribute('open', '')
-        expect(root).to_have_attribute('open', '')
-        expect(root.locator('.result-row').first).to_be_visible()
+        expect(self.page.locator('.capability-row').first).not_to_have_attribute('open', '')
+        expect(root).not_to_have_attribute('open', '')
+        expect(self.page.locator('.result-row[open]')).to_have_count(0)
         other = self.page.locator('.result-row').filter(has=self.page.locator(':scope > summary > .result-name', has_text='场景结果 r2')).first
         expect(other).not_to_have_attribute('open', '')
         self.assertEqual(self.posts, [])
@@ -244,13 +265,14 @@ class ExecutionUX(unittest.TestCase):
             self.page.screenshot(path=str(ROOT / 'artifacts/cycle3-overview-history-error-mobile.png'), animations='disabled')
 
     def test_cycle3_live_failure_from_empty_results(self):
-        self.assert_live_failure_expands_once(False, 1440)
+        self.assert_live_failure_stays_collapsed(False, 1440)
 
     def test_cycle3_live_failure_from_queued_steps_mobile(self):
-        self.assert_live_failure_expands_once(True, 390)
+        self.assert_live_failure_stays_collapsed(True, 390)
 
     def test_result_tabs_full_keyboard_and_aria(self):
         self.goto('/runs/run')
+        self.open_first_failure()
         tabs = self.page.locator('details.result-row[open] > .result-body [role="tablist"]').first
         buttons = tabs.get_by_role('tab')
         first = buttons.nth(0)
@@ -495,6 +517,7 @@ class ExecutionUX(unittest.TestCase):
                 step.pop('response')
                 step['logs'] = []
         self.goto('/runs/run')
+        self.open_first_failure()
         tabs = self.page.get_by_role('tablist').first
         expect(tabs.get_by_role('tab')).to_have_count(1)
         tab = tabs.get_by_role('tab')

@@ -205,7 +205,7 @@ def main():
                 # U6 执行详情：缺失变量错误为中文指路，无英文残留
                 goto(f"/runs/{run['id']}")
                 row = page.locator('.result-row').first
-                # 失败结果行会被自动展开；仅在未展开时点 summary，避免误关。
+                # 结果行默认收起；仅在未展开时点 summary，避免误关。
                 alert = row.locator('.result-body .alert')
                 if not alert.is_visible():
                     row.locator(':scope > summary').click()

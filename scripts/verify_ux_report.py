@@ -201,22 +201,27 @@ def main():
                 expect(page.locator('.runs-table tbody tr')).to_have_count(10)
                 probe('runs_page_size_and_jump', True)
 
-                # B5 失败提示只出现在有失败的详情
+                # B5 默认不自动展开；失败定位入口只出现在有失败的详情
                 goto('/runs/ux-通过任务')
-                expect(page.get_by_text('失败项已自动展开', exact=False)).to_have_count(0)
+                expect(page.get_by_role('button', name='定位首个失败', exact=True)).to_have_count(0)
+                expect(page.locator('.result-row[open]')).to_have_count(0)
                 goto('/runs/ux-失败任务')
-                expect(page.get_by_text('失败项已自动展开', exact=False)).to_be_visible()
-                probe('auto_expand_hint_only_with_failures', True)
+                expect(page.locator('.result-row[open]')).to_have_count(0)
+                expect(page.get_by_text('失败项已自动展开', exact=False)).to_have_count(0)
+                page.get_by_role('button', name='定位首个失败', exact=True).click()
+                expect(page.locator('.result-row[open]').first).to_be_visible()
+                probe('failure_locator_only_with_failures', True)
 
                 # C1 用例库：最近执行列（次要列默认收起，先展开）
+                # 列表里的最近执行已改为「执行记录 + 右栏选中」深链，不再跳整页详情。
                 goto('/cases')
                 page.get_by_role('button', name='显示更多列', exact=True).click()
                 row_a = page.locator('.cases-table tbody tr', has_text='ux-下单成功').first
-                last_link = row_a.locator('a[href$="/runs/ux-最新异常"]')
+                last_link = row_a.locator('a[href$="/runs?sel=ux-最新异常"]')
                 expect(last_link).to_be_visible()
                 expect(last_link).to_contain_text('错误')
                 row_b = page.locator('.cases-table tbody tr', has_text='ux-下单失败').first
-                expect(row_b.locator('a[href$="/runs/ux-失败任务"]')).to_contain_text('失败')
+                expect(row_b.locator('a[href$="/runs?sel=ux-失败任务"]')).to_contain_text('失败')
                 row_free = page.locator('.cases-table tbody tr', has_text='ux-游离用例').first
                 expect(row_free).to_contain_text('未执行')
                 probe('cases_last_run_column', True)

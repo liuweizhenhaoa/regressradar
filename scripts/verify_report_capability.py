@@ -137,7 +137,7 @@ def main():
                 def goto(path):
                     page.goto(args.url + path, wait_until='networkidle')
 
-                # U1 能力汇总面板：判定徽标 + 系统徽标 + 计数，失败组自动展开
+                # U1 能力汇总面板：判定徽标 + 系统徽标 + 计数；默认收起，点击组标题才展开
                 goto(f"/runs/{run['id']}")
                 panel = page.locator('.panel', has_text='能力汇总 · 3')
                 expect(panel).to_be_visible()
@@ -145,6 +145,8 @@ def main():
                 expect(refund_row.locator('summary .badge.failed')).to_be_visible()
                 expect(refund_row.locator('summary')).to_contain_text('报告·交易系统')
                 expect(refund_row.locator('summary')).to_contain_text('0/1 通过')
+                expect(panel.locator('.capability-row[open]')).to_have_count(0)
+                refund_row.locator('summary').click()
                 expect(refund_row).to_have_attribute('open', '')
                 expect(refund_row.locator('.capability-item', has_text='退款校验-预期失败')).to_be_visible()
                 shot('report-capability-desktop.png')
