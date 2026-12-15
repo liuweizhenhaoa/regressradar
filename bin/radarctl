@@ -1,0 +1,385 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""radarctl — RegressRadar 自动化测试平台 CLI（纯 Python3 标准库，无第三方依赖）。
+
+统一 CLI 约定（三平台一致，见 closedloop-iteration/docs/CLI总览.md）：
+  - 默认连本地 standalone http://127.0.0.1:8767；--base-url 或环境变量 RADAR_BASE_URL 覆盖。
+  - 人类可读输出为默认；--json 输出 API 原始 JSON（机器可读）。
+  - 退出码：0=成功；1=业务失败/资源不存在（HTTP 4xx、run 未通过）；2=用法/连接/服务端错误（HTTP 5xx、超时）。
+  - 错误一律打印到 stderr（HTTP 状态 + 服务端 detail），绝不静默失败。
+  - 不实现任何删除类操作（DELETE/prune/cleanup）；update 为全量 PUT，慎用。
+
+示例：
+  bin/radarctl status
+  bin/radarctl list runs --limit 5 --status passed
+  bin/radarctl list cases --json
+  bin/radarctl get run <runId>
+  bin/radarctl run --case <caseId> --env <envId> --batch CLI-$(date +%s)
+  bin/radarctl run --suite smoke --no-wait
+  bin/radarctl report <runId> --format md --out /tmp/report.md
+  bin/radarctl quick --env <envId> --url http://host.docker.internal:18080/actuator/health
+  bin/radarctl retry <runId> / cancel <runId>
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+SCRIPTS = ROOT / 'scripts'
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+
+import radar_suite  # noqa: E402  纯标准库封装（api/select_cases/choose_environment/create_run/wait_run）
+
+DEFAULT_BASE = os.environ.get('RADAR_BASE_URL') or os.environ.get('RADAR_URL') or 'http://127.0.0.1:8767'
+ENTITY_KINDS = ('systems', 'domains', 'modules', 'environments', 'cases', 'scenarios', 'changes')
+LIST_KINDS = ENTITY_KINDS + ('runs',)
+GET_KINDS = ENTITY_KINDS + ('run',)
+
+
+def die(msg: str, code: int = 2):
+    print('error: %s' % msg, file=sys.stderr)
+    sys.exit(code)
+
+
+def emit(args, payload, human):
+    """--json 输出原始 JSON；否则人类可读摘要（human 为字符串或可调用）。"""
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        print(human() if callable(human) else human)
+
+
+def api(args, path, method='GET', payload=None):
+    try:
+        return radar_suite.api(args.base_url, path, method, payload, timeout=args.timeout)
+    except radar_suite.RadarError as exc:
+        text = str(exc)
+        code = 1 if any(s in text for s in ('HTTP 4',)) else 2
+        die(text, code)
+
+
+def fmt_stats(stats):
+    stats = stats or {}
+    return '%s/%s passed' % (stats.get('passed', 0), stats.get('total', 0))
+
+
+def run_line(item):
+    return '%s  %-8s %-14s batch=%s  %s' % (
+        item.get('id'), item.get('status'), fmt_stats(item.get('stats')),
+        item.get('batchNo') or '—', (item.get('name') or '')[:48])
+
+
+def entity_line(kind, item):
+    if kind == 'cases':
+        return '%s  [%s/%s] %s  tags=%s' % (item.get('id'), item.get('automation'),
+                                            item.get('priority'), (item.get('title') or '')[:52],
+                                            ','.join(item.get('tags') or []) or '—')
+    if kind == 'environments':
+        return '%s  %s  baseUrl=%s' % (item.get('id'), (item.get('name') or '')[:36],
+                                       item.get('baseUrl') or '—')
+    if kind == 'scenarios':
+        return '%s  %s  steps=%d' % (item.get('id'), (item.get('name') or '')[:52],
+                                     len(item.get('steps') or []))
+    return '%s  %s' % (item.get('id'), (item.get('name') or item.get('title') or '')[:60])
+
+
+# ---------------------------------------------------------------- 子命令
+
+def cmd_status(args):
+    health = api(args, '/api/health')
+    version = api(args, '/api/version')
+    payload = {'health': health, 'version': version}
+    emit(args, payload, lambda: 'radar %s mode=%s worker=%s version=%s (%s)' % (
+        health.get('status'), health.get('mode'), health.get('worker'),
+        version.get('version'), version.get('release') or '—'))
+    return 0 if health.get('status') == 'ok' else 1
+
+
+def cmd_list(args):
+    if args.kind == 'runs':
+        query = '?limit=%d' % args.limit
+        if args.status:
+            query += '&status=' + args.status
+        if args.batch:
+            query += '&batch=' + args.batch
+        if args.q:
+            query += '&q=' + args.q
+        data = api(args, '/api/runs' + query)
+        items = data.get('items') or []
+        emit(args, data, lambda: '\n'.join(
+            ['runs total=%s active=%s（显示 %d 条）' % (data.get('total'), data.get('activeTotal'), len(items))]
+            + [run_line(r) for r in items]))
+        return 0
+    data = api(args, '/api/' + args.kind)
+    items = data if isinstance(data, list) else []
+    emit(args, data, lambda: '\n'.join(
+        ['%s: %d 条' % (args.kind, len(items))] + [entity_line(args.kind, i) for i in items]))
+    return 0
+
+
+def cmd_get(args):
+    path = '/api/runs/%s' % args.id if args.kind == 'run' else '/api/%s/%s' % (args.kind, args.id)
+    data = api(args, path)
+    if args.kind == 'run':
+        human = lambda: '\n'.join([run_line(data)] + [
+            '  %s %s %s' % (r.get('status'), r.get('name'), r.get('error') or '')
+            for r in (data.get('results') or []) if r.get('status') != 'passed'][:10])
+    else:
+        human = lambda: json.dumps(data, ensure_ascii=False, indent=2)
+    emit(args, data, human)
+    return 0
+
+
+def cmd_run(args):
+    if args.suite:
+        # ensure_tags=False：纯只读选择，不给用例补标签（避免写操作）
+        case_ids, scenario_ids = radar_suite.select_cases(args.base_url, args.suite,
+                                                          with_scenarios=args.with_scenarios,
+                                                          ensure_tags=False)
+        if args.case:
+            case_ids = list(dict.fromkeys(case_ids + args.case))
+    else:
+        case_ids, scenario_ids = list(args.case or []), list(args.scenario or [])
+    if not case_ids and not scenario_ids:
+        die('需要 --case/--scenario 或 --suite（用例展开后不能为空）', 2)
+    try:
+        env_id = radar_suite.choose_environment(args.base_url, case_ids, scenario_ids, args.env)
+    except radar_suite.RadarError as exc:
+        die(str(exc), 1)
+    batch = args.batch or radar_suite.make_batch('cli')
+    name = args.name or 'radarctl · %s' % batch
+    try:
+        run = radar_suite.create_run(args.base_url, name=name, environment_id=env_id,
+                                     case_ids=case_ids, scenario_ids=scenario_ids,
+                                     batch_no=batch, parallel=args.parallel,
+                                     retries=args.retries, fail_fast=args.fail_fast)
+    except radar_suite.RadarError as exc:
+        die(str(exc), 1)
+    run_id = run['id']
+    if args.no_wait:
+        emit(args, run, lambda: 'queued run=%s batch=%s env=%s（--no-wait，用 get run 查询进度）'
+             % (run_id, batch, env_id))
+        return 0
+    try:
+        final = radar_suite.wait_run(args.base_url, run_id, timeout=args.wait_timeout)
+    except radar_suite.RadarError as exc:
+        die(str(exc), 2)
+    failures = [r for r in (final.get('results') or []) if r.get('status') not in ('passed', 'skipped')]
+    def human():
+        lines = [radar_suite.summarize(final)]
+        for r in failures[:10]:
+            lines.append('  [%s] %s %s' % (r.get('status'), r.get('name'), r.get('error') or ''))
+            for a in (r.get('assertions') or []):
+                if not a.get('passed'):
+                    lines.append('    断言失败: %s expected=%s actual=%s'
+                                 % (a.get('name'), a.get('expected'), a.get('actual')))
+        return '\n'.join(lines)
+    emit(args, final, human)
+    return 0 if final.get('status') == 'passed' else 1
+
+
+def cmd_report(args):
+    import urllib.request
+    import urllib.error
+    url = '%s/api/runs/%s/report?format=%s' % (args.base_url, args.id, args.format)
+    try:
+        with urllib.request.urlopen(url, timeout=args.timeout) as resp:
+            body = resp.read()
+    except urllib.error.HTTPError as exc:
+        die('HTTP %s: %s' % (exc.code, exc.read().decode('utf-8', 'replace')[:400]),
+            1 if exc.code < 500 else 2)
+    except (urllib.error.URLError, OSError) as exc:
+        die('连接失败 %s: %s' % (url, exc), 2)
+    if args.out:
+        Path(args.out).write_bytes(body)
+        print('report 已写入 %s（%d 字节，format=%s）' % (args.out, len(body), args.format))
+        return 0
+    if args.format == 'json':
+        data = json.loads(body)
+        emit(args, data, lambda: radar_suite.summarize(data))
+    else:
+        sys.stdout.write(body.decode('utf-8', 'replace'))
+    return 0
+
+
+def cmd_retry(args):
+    run = api(args, '/api/runs/%s/retry' % args.id, 'POST', {})
+    if args.no_wait:
+        emit(args, run, lambda: 'retry queued run=%s' % run.get('id'))
+        return 0
+    final = radar_suite.wait_run(args.base_url, run['id'], timeout=args.wait_timeout)
+    emit(args, final, lambda: radar_suite.summarize(final))
+    return 0 if final.get('status') == 'passed' else 1
+
+
+def cmd_cancel(args):
+    run = api(args, '/api/runs/%s/cancel' % args.id, 'POST', {})
+    emit(args, run, lambda: 'cancel 已请求 run=%s status=%s' % (run.get('id'), run.get('status')))
+    return 0
+
+
+def cmd_quick(args):
+    headers = {}
+    for item in args.header or []:
+        if ':' not in item:
+            die('--header 需要 K:V 形式：%s' % item, 2)
+        k, v = item.split(':', 1)
+        headers[k.strip()] = v.strip()
+    body = None
+    if args.body:
+        raw = Path(args.body[1:]).read_text() if args.body.startswith('@') else args.body
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            die('--body 不是合法 JSON（或 @file 不存在）', 2)
+    payload = {'environmentId': args.env, 'url': args.url, 'method': args.method,
+               'headers': headers, 'timeout': args.request_timeout}
+    if body is not None:
+        payload['body'] = body
+    data = api(args, '/api/quick-requests', 'POST', payload)
+    http_status = (data.get('response') or {}).get('status') or data.get('httpStatus')
+    def human():
+        lines = ['quick %s %s -> HTTP %s（%sms，executionStatus=%s）' % (
+            args.method, args.url, http_status, data.get('durationMs'), data.get('executionStatus'))]
+        resp_body = (data.get('response') or {}).get('body')
+        if resp_body is not None:
+            text = resp_body if isinstance(resp_body, str) else json.dumps(resp_body, ensure_ascii=False)
+            lines.append('响应: %s' % text[:600])
+        if data.get('error'):
+            lines.append('error: %s' % data['error'])
+        return '\n'.join(lines)
+    emit(args, data, human)
+    ok = data.get('executionStatus') in ('passed', 'ok', 'success') or (
+        isinstance(http_status, int) and 200 <= http_status < 300 and not data.get('error'))
+    return 0 if ok else 1
+
+
+def cmd_coverage(args):
+    query = '?days=%d' % args.days
+    if args.env:
+        query += '&environmentId=' + args.env
+    data = api(args, '/api/coverage' + query)
+    caps = data.get('capabilities') or {}
+    def human():
+        lines = ['coverage 近 %d 天 runs=%s，能力 %d 项' % (data.get('days'), data.get('runCount'), len(caps))]
+        for mid, c in list(caps.items())[:20]:
+            lines.append('  %s runs=%s passed=%s failed=%s last=%s' % (
+                mid, c.get('runs'), c.get('passed'), c.get('failed'), c.get('lastStatus')))
+        return '\n'.join(lines)
+    emit(args, data, human)
+    return 0
+
+
+def cmd_create(args):
+    payload = json.loads(Path(args.file).read_text())
+    data = api(args, '/api/' + args.kind, 'POST', payload)
+    emit(args, data, lambda: 'created %s id=%s' % (args.kind, data.get('id')))
+    return 0
+
+
+def cmd_update(args):
+    payload = json.loads(Path(args.file).read_text())
+    data = api(args, '/api/%s/%s' % (args.kind, args.id), 'PUT', payload)
+    emit(args, data, lambda: 'updated %s id=%s（全量 PUT）' % (args.kind, data.get('id')))
+    return 0
+
+
+# ---------------------------------------------------------------- 入口
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog='radarctl', description='RegressRadar 自动化测试平台 CLI（默认 %s）' % DEFAULT_BASE,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog='退出码：0 成功；1 业务失败/4xx；2 用法/连接/5xx。--json 输出 API 原始 JSON。')
+    parser.add_argument('--base-url', default=DEFAULT_BASE, help='服务地址（env RADAR_BASE_URL）')
+    parser.add_argument('--json', action='store_true', help='机器可读 JSON 输出')
+    parser.add_argument('--timeout', type=float, default=30, help='单请求超时秒数（默认 30）')
+    sub = parser.add_subparsers(dest='command', required=True)
+
+    sub.add_parser('status', help='健康与版本（/api/health + /api/version）')
+
+    p = sub.add_parser('list', help='列表：runs/cases/environments/scenarios/systems/domains/modules/changes')
+    p.add_argument('kind', choices=LIST_KINDS)
+    p.add_argument('--limit', type=int, default=20, help='runs 条数（1-100，默认 20）')
+    p.add_argument('--status', help='runs 状态过滤')
+    p.add_argument('--batch', help='runs 批次精确过滤')
+    p.add_argument('--q', help='runs 名称模糊过滤')
+
+    p = sub.add_parser('get', help='详情：run <id> 或 <kind> <id>')
+    p.add_argument('kind', choices=GET_KINDS)
+    p.add_argument('id')
+
+    p = sub.add_parser('run', help='创建并等待运行（--case/--scenario 或 --suite smoke|full）')
+    p.add_argument('--case', action='append', help='用例 id（可重复）')
+    p.add_argument('--scenario', action='append', help='场景 id（可重复）')
+    p.add_argument('--suite', choices=('smoke', 'full'), help='按套件选择（只读选择，不补标签）')
+    p.add_argument('--with-scenarios', action='store_true', help='full 套件同时执行场景')
+    p.add_argument('--env', help='环境 id（缺省自动按用例系统匹配）')
+    p.add_argument('--batch', help='逻辑批次（缺省 E2E-cli-<时间>）')
+    p.add_argument('--name', help='运行名称')
+    p.add_argument('--parallel', type=int, default=1, choices=range(1, 9), metavar='1-8')
+    p.add_argument('--retries', type=int, default=0, choices=range(0, 3), metavar='0-2')
+    p.add_argument('--fail-fast', action='store_true')
+    p.add_argument('--no-wait', action='store_true', help='只创建不等待')
+    p.add_argument('--wait-timeout', type=float, default=300, help='等待终态超时秒数（默认 300）')
+
+    p = sub.add_parser('report', help='运行报告（json|md|html）')
+    p.add_argument('id')
+    p.add_argument('--format', choices=('json', 'md', 'html'), default='json')
+    p.add_argument('--out', help='写入文件（html 建议必用）')
+
+    p = sub.add_parser('retry', help='重跑失败项（仅终态 run）')
+    p.add_argument('id')
+    p.add_argument('--no-wait', action='store_true')
+    p.add_argument('--wait-timeout', type=float, default=300)
+
+    p = sub.add_parser('cancel', help='取消运行')
+    p.add_argument('id')
+
+    p = sub.add_parser('quick', help='即席单请求（不创建 run、不落库）')
+    p.add_argument('--env', required=True, help='环境 id')
+    p.add_argument('--url', required=True, help='目标 URL')
+    p.add_argument('--method', default='GET')
+    p.add_argument('--header', action='append', help='K:V（可重复）')
+    p.add_argument('--body', help='JSON 字符串或 @file')
+    p.add_argument('--request-timeout', type=int, default=30, choices=range(1, 61), metavar='1-60')
+
+    p = sub.add_parser('coverage', help='能力覆盖统计')
+    p.add_argument('--days', type=int, default=7, choices=range(1, 91), metavar='1-90')
+    p.add_argument('--env', help='环境 id 过滤')
+
+    p = sub.add_parser('create', help='创建实体（JSON 文件载荷，extra=forbid 严格校验）')
+    p.add_argument('kind', choices=ENTITY_KINDS)
+    p.add_argument('--file', required=True, help='JSON 载荷文件')
+
+    p = sub.add_parser('update', help='全量更新实体（PUT，慎用；secrets 掩码原样回传=保留）')
+    p.add_argument('kind', choices=ENTITY_KINDS)
+    p.add_argument('id')
+    p.add_argument('--file', required=True, help='JSON 载荷文件')
+    return parser
+
+
+def main():
+    args = build_parser().parse_args()
+    args.base_url = args.base_url.rstrip('/')
+    handlers = {'status': cmd_status, 'list': cmd_list, 'get': cmd_get, 'run': cmd_run,
+                'report': cmd_report, 'retry': cmd_retry, 'cancel': cmd_cancel,
+                'quick': cmd_quick, 'coverage': cmd_coverage, 'create': cmd_create, 'update': cmd_update}
+    try:
+        return handlers[args.command](args)
+    except radar_suite.RadarError as exc:
+        die(str(exc), 1 if 'HTTP 4' in str(exc) else 2)
+    except KeyboardInterrupt:
+        die('中断', 2)
+    except (OSError, ValueError) as exc:
+        die('%s: %s' % (type(exc).__name__, exc), 2)
+
+
+if __name__ == '__main__':
+    sys.exit(main())
