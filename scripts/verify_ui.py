@@ -281,7 +281,7 @@ class Acceptance:
         check(run["caseIds"] == [] and run["scenarioIds"] == [self.shop["scenarioId"]], "Wrong execution selection")
         check(run["changeId"] == change["id"] and run["analysis"]["provider"] == "rules", "Change analysis not persisted in run")
         check(run["environmentId"] == self.environment["id"], "Wrong selected environment")
-        check(run["stats"] == {"total": 1, "passed": 1, "failed": 0, "blocked": 0},
+        check(run["stats"] == {"total": 1, "passed": 1, "failed": 0, "blocked": 0, "skipped": 0},
               f"Scenario summary incorrect: {self.safe(run['stats'])}")
         steps = run["results"][0]["steps"]
         check(len(steps) == 4, f"Expected four real results: {len(steps)}")
