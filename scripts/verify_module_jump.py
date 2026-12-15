@@ -40,14 +40,22 @@ def main():
             page.screenshot(path=str(ART / name), animations='disabled')
             report['screenshots'].append(str(ART / name))
 
+        def system_row(name):
+            # 系统目录已从卡片网格改为紧凑表格：按行定位，行内动作带系统名限定。
+            return page.locator('.panel', has_text='系统目录').first.locator('tbody tr').filter(
+                has=page.get_by_role('button', name=name, exact=True)).first
+
+        def jump_to_capabilities(system):
+            system_row(system['name']).get_by_role(
+                'button', name=f'查看能力 {system["name"]}', exact=True).click()
+            page.wait_for_timeout(700)
+
         page.goto(args.url + '/systems', wait_until='networkidle')
         domain_panel = page.locator('.panel', has_text='域目录').first
         expect(domain_panel.get_by_role('heading', name='域目录')).to_be_visible()
         domain_rows = domain_panel.locator('tbody tr')
         report['probes']['domain_directory_rows_match_api'] = domain_rows.count() == len(domains)
-        card = page.locator('.grid.three .panel', has_text=with_modules['name']).first
-        card.get_by_role('button', name='查看能力').click()
-        page.wait_for_timeout(700)
+        jump_to_capabilities(with_modules)
         directory = page.locator('#capability-directory')
         box = directory.bounding_box()
         viewport = page.evaluate('({y: scrollY, h: innerHeight})')
@@ -64,8 +72,7 @@ def main():
         shot('module-jump-01-directory.png')
 
         if without_modules:
-            page.locator('.grid.three .panel', has_text=without_modules['name']).first.get_by_role('button', name='查看能力').click()
-            page.wait_for_timeout(700)
+            jump_to_capabilities(without_modules)
             expect(directory.get_by_role('heading', name='该范围还没有能力')).to_be_visible()
             cta = directory.get_by_role('button', name=f'为「{without_modules["name"]}」新建能力')
             expect(cta).to_be_visible()
@@ -138,8 +145,7 @@ def main():
 
         page.set_viewport_size({'width': 390, 'height': 844})
         page.goto(args.url + '/systems', wait_until='networkidle')
-        page.locator('.grid.three .panel', has_text=with_modules['name']).first.get_by_role('button', name='查看能力').click()
-        page.wait_for_timeout(700)
+        jump_to_capabilities(with_modules)
         report['probes']['mobile_systems_overflow'] = page.evaluate('document.documentElement.scrollWidth > innerWidth')
         shot('module-jump-04-mobile.png')
 

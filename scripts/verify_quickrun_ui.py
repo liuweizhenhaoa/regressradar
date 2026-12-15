@@ -87,12 +87,13 @@ def main():
         passed('向导记住上次执行配置：环境自动预填，可直接创建')
 
         page.goto(args.url + '/scenarios', wait_until='networkidle')
-        page.locator('.panel', has_text=scene['name']).get_by_role('button', name='快速执行', exact=True).click()
+        # 场景列表已改为紧凑单行 + 右栏详情：行内快速执行按场景名限定。
+        page.get_by_role('button', name='快速执行 ' + scene['name'], exact=True).click()
         expect(page.get_by_role('dialog')).to_be_visible()
         expect(page.get_by_role('dialog').locator('.quick-scope')).to_contain_text(scene['name'])
         page.keyboard.press('Escape')
         expect(page.get_by_role('dialog')).not_to_be_visible()
-        passed('场景卡片快速执行入口与 Escape 取消')
+        passed('场景行快速执行入口与 Escape 取消')
 
         page.set_viewport_size({'width': 390, 'height': 844})
         page.goto(args.url + '/cases', wait_until='networkidle')

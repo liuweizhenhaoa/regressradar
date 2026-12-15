@@ -192,7 +192,9 @@ def main():
                 # U5 环境：脱敏值解释（卡片 + 编辑器）
                 goto('/environments')
                 expect(page.get_by_text('真实值已隐藏', exact=False).first).to_be_visible()
-                page.get_by_role('button', name='编辑环境').first.click()
+                # 环境列表改为紧凑单行 + 右栏详情：脱敏说明在列表层，编辑器入口需先点行。
+                page.get_by_role('button', name='新手环境', exact=True).click()
+                page.get_by_role('button', name='编辑环境', exact=True).click()
                 dialog = page.get_by_role('dialog')
                 expect(dialog.get_by_text('[REDACTED] 是后端识别出的敏感值', exact=False)).to_be_visible()
                 expect(dialog.get_by_text('原样保留 [REDACTED] 即保留原值', exact=False)).to_be_visible()

@@ -172,7 +172,9 @@ class Acceptance:
         self.no_secret(self.environment)
         self.no_secret(page.inner_text("body"))
         check(self.environment["secretKeys"] == ["acceptanceSecret"], "Secret key metadata missing")
-        page.get_by_role("button", name="编辑环境").click()
+        # 环境列表已改为紧凑单行 + 右栏详情：先点行选中，再从右栏进入编辑器。
+        page.get_by_role("button", name=self.environment["name"], exact=True).click()
+        page.get_by_role("button", name="编辑环境", exact=True).click()
         check(dialog.get_by_label("新增 / 替换密钥").input_value() == "{}", "Secret echoed in edit form")
         self.save()
         check(self.read("/environments")[0]["secretKeys"] == ["acceptanceSecret"], "Unchanged edit erased secret")
@@ -279,7 +281,8 @@ class Acceptance:
         check(run["caseIds"] == [] and run["scenarioIds"] == [self.shop["scenarioId"]], "Wrong execution selection")
         check(run["changeId"] == change["id"] and run["analysis"]["provider"] == "rules", "Change analysis not persisted in run")
         check(run["environmentId"] == self.environment["id"], "Wrong selected environment")
-        check(run["stats"] == {"total": 1, "passed": 1, "failed": 0, "blocked": 0}, "Scenario summary incorrect")
+        check(run["stats"] == {"total": 1, "passed": 1, "failed": 0, "blocked": 0},
+              f"Scenario summary incorrect: {self.safe(run['stats'])}")
         steps = run["results"][0]["steps"]
         check(len(steps) == 4, f"Expected four real results: {len(steps)}")
         expected_names = [c["title"] for c in self.shop["cases"]]

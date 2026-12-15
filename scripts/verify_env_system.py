@@ -3,6 +3,7 @@
 import argparse
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 
@@ -63,6 +64,13 @@ def main():
                 def goto(path):
                     page.goto(args.url + path, wait_until='networkidle')
 
+                def set_editor_title(dialog, label, value):
+                    """编辑器标题即入口：点查看态按钮进入输入，填写后 Enter 提交。"""
+                    dialog.get_by_role('button', name=re.compile('^' + re.escape(label) + '：')).click()
+                    field = dialog.get_by_label(label, exact=True)
+                    field.fill(value)
+                    field.press('Enter')
+
                 goto('/environments')
                 heads = page.locator('section > .inline > strong').all_text_contents()
                 report['probes']['groups_shared_first_then_systems'] = heads[0] == '共享环境' and set(heads[1:]) == {'甲系统', '乙系统'}
@@ -85,7 +93,7 @@ def main():
                 page.get_by_role('button', name='新建环境', exact=True).click()
                 dialog = page.get_by_role('dialog')
                 expect(dialog.get_by_label('所属系统')).to_be_visible()
-                dialog.get_by_label('环境名称').fill('乙新增')
+                set_editor_title(dialog, '环境名称', '乙新增')
                 dialog.get_by_label('所属系统').select_option(label='乙系统')
                 dialog.get_by_role('button', name='保存', exact=True).click()
                 expect(page.get_by_role('dialog')).not_to_be_visible()

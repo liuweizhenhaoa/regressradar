@@ -117,7 +117,11 @@ def main():
         else:
             page.get_by_role('button', name='新建环境').click()
             dialog = page.get_by_role('dialog')
-            dialog.get_by_label('环境名称').fill('Dogfood · 商城演示环境')
+            # 编辑器标题即入口：点查看态按钮进入输入，填写后 Enter 提交。
+            dialog.get_by_role('button', name=re.compile('^环境名称：')).click()
+            title_field = dialog.get_by_label('环境名称', exact=True)
+            title_field.fill('Dogfood · 商城演示环境')
+            title_field.press('Enter')
             dialog.get_by_label('基础 URL').fill('http://127.0.0.1:8766')
             dialog.get_by_role('button', name='保存', exact=True).click()
             expect(page.get_by_role('dialog')).not_to_be_visible()
@@ -133,7 +137,9 @@ def main():
         page.goto(args.url + '/scenarios', wait_until='networkidle')
         scenario_name = client.get('/api/scenarios/' + scenario_id).json()['name']
         page.get_by_label('搜索场景').fill(scenario_name)
-        page.locator(f'.panel a.cell-title[href="/scenarios/{scenario_id}"]').click()
+        # 场景库已改为紧凑单行 + 右栏详情：先点行选中，再从右栏进入完整详情页。
+        page.get_by_role('button', name=scenario_name, exact=True).click()
+        page.locator('aside.md-side').get_by_role('link', name=re.compile('完整详情')).click()
         page.wait_for_url(re.compile(r'/scenarios/' + scenario_id))
         expect(page.get_by_role('button', name='返回场景库', exact=True)).to_be_visible()
         expect(page.get_by_role('button', name='快速执行', exact=True)).to_be_visible()
