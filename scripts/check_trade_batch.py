@@ -1,4 +1,4 @@
-"""闭环 R3：TradeAgent→Check 自动校验器（契约 closedloop-v1.2 §7.7）。
+"""闭环 R3：TradeAgent→Check 自动校验器（契约 closedloop-v1.3 §7.7）。
 
 交易执行后自动把批次送入 Check 校验，全部经 Check 现有公开 API（不改引擎/规则/数据集）：
   1. 批次对账：case 3 dry-run，params.batch_no 收窄 SQL + params.min_rows 显式覆盖
@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 from urllib import error, parse, request
 
-CONTRACT = 'closedloop-v1.2'
+CONTRACT = 'closedloop-v1.3'
 AMOUNT = 179.8
 TOLERANCE = 0.01
 
@@ -211,7 +211,7 @@ def verify_batch(check_url, batch, expectations=None, min_rows=None, case_id=3, 
 
 
 def main():
-    parser = argparse.ArgumentParser(description='闭环 R3 批次自动校验（契约 closedloop-v1.2 §7.7）')
+    parser = argparse.ArgumentParser(description='闭环 R3 批次自动校验（契约 closedloop-v1.3 §7.7）')
     parser.add_argument('--batch', required=True, help='逻辑批次（与 X-Trade-Batch 同值）')
     parser.add_argument('--expect-file', default=None, help='场景报告 scenarios-<batch>.json（推导逐单预期）')
     parser.add_argument('--check-url', default='http://127.0.0.1:8000')

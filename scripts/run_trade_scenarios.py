@@ -1,10 +1,11 @@
-"""闭环 R2/R3：Mock→TradeAgent 四类场景一键造数+驱动+自动校验入口（契约 closedloop-v1.2 §7.6/§7.7/§8）。
+"""闭环 R2/R3/R4：Mock→TradeAgent 四类场景一键造数+驱动+自动校验+反馈入口（契约 closedloop-v1.3 §7.6/§7.7/§5/§8）。
 
 一条命令完成：环境预检 → mock 规则幂等确保（只增不改，绝不 PUT/删除已有规则）→
 按场景经真实 TradeAgent API 造数并驱动业务步骤（全部带同一 X-Trade-Batch）→
 逐步断言业务 code 与关键字段 → 回填 mock 命中证据（mockRuleId/mockTraceId + 日志）→
 自动 Check 校验（R3：批次对账 case 3 + 孤儿探针 case 4 + 逐单场景预期比对，--skip-check 可关）→
-落 JSON 报告（anchors + check 即交给 R4 回流/R5 汇总的契约产物）。
+失败时自动反馈提案（R4：feedback/todo/mock-scenarios 三件，只提案不应用，--skip-feedback 可关）→
+落 JSON 报告（anchors + check + feedback 即交给 R4 回流/R5 汇总的契约产物）。
 
 场景（契约 §8，业务域=电商交易）：
   S1 正常成交：quote→create→pay→callback/pay→payment/query→ship→callback/logistics→confirm→orders 查询
@@ -22,7 +23,7 @@ payment/close 对 SUCCESS 支付单只记录网关结果不回写状态；trade/
 
 用法：.venv/bin/python scripts/run_trade_scenarios.py --scenario all \
         [--batch E2E-local-…] [--trade-url http://127.0.0.1:18080] [--mock-url http://127.0.0.1:8081] \
-        [--check-url http://127.0.0.1:8000] [--skip-check] \
+        [--check-url http://127.0.0.1:8000] [--skip-check] [--skip-feedback] \
         [--report-dir DIR] [--skip-seed] [--timeout 600] [--s4-key pay-balance]
 前置：trade18080 测试克隆与 mock 克隆（经宿主 8081 转发器）健康；回调密钥默认
       container-callback-secret（克隆容器配置，可经 TRADE_CALLBACK_SECRET 覆盖）。
@@ -45,8 +46,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts'))
 from radar_suite import make_batch  # noqa: E402  逻辑批次同式 E2E-{env}-{yyyyMMdd}-{seq}
 import check_trade_batch  # noqa: E402  R3 自动校验（契约 §7.7）
+import feedback_loop  # noqa: E402  R4 反馈翻译层（契约 §5，失败时只提案不应用）
 
-CONTRACT = 'closedloop-v1.2'
+CONTRACT = 'closedloop-v1.3'
 SELLER = 's-pilot-1'
 UNIT_PRICE = 89.9
 QUANTITY = 2
@@ -519,6 +521,7 @@ def main():
     parser.add_argument('--mock-env', default='dev')
     parser.add_argument('--check-url', default='http://127.0.0.1:8000')
     parser.add_argument('--skip-check', action='store_true', help='跳过 R3 自动 Check 校验（批次对账+孤儿+逐单预期）')
+    parser.add_argument('--skip-feedback', action='store_true', help='跳过 R4 失败自动反馈提案（feedback/todo/mock-scenarios）')
     parser.add_argument('--report-dir', default=str(ROOT / 'artifacts'))
     parser.add_argument('--skip-seed', action='store_true', help='跳过 mock 规则确保')
     parser.add_argument('--timeout', type=int, default=600, help='总超时秒数')
@@ -529,7 +532,7 @@ def main():
     deadline = time.monotonic() + args.timeout
     report = {'contract': CONTRACT, 'batch': batch, 'generatedAt': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
               'tradeUrl': args.trade_url, 'mockUrl': args.mock_url, 'scenarioArg': args.scenario,
-              'rules': None, 'scenarios': [], 'batchEvidence': None, 'check': None,
+              'rules': None, 'scenarios': [], 'batchEvidence': None, 'check': None, 'feedback': None,
               'summary': {'total': 0, 'passed': 0, 'failed': 0, 'errors': 0}}
     try:
         preflight(args.trade_url, args.mock_url)
@@ -581,6 +584,16 @@ def main():
                     print('    [absent UNEXPECTED] %s order=%s' % (row['scenarioKey'], row['orderNo']))
             if check.get('error'):
                 print('    [check error] %s' % check['error'])
+        if not args.skip_feedback:
+            # R4 自动反馈（契约 §7.6 第 5.5 步 / §5.4）：失败/差异时生成提案，永不自动应用。
+            feedback = feedback_loop.generate_for_report(report.get('check'), report, args.mock_url,
+                                                         args.mock_project, args.mock_env, args.report_dir)
+            report['feedback'] = feedback
+            if feedback and feedback.get('error'):
+                print('[feedback] 生成失败（不影响场景退出码）: %s' % feedback['error'])
+            elif feedback:
+                print('[feedback] items=%d rule_create=%d -> %s'
+                      % (feedback['items'], feedback['ruleCreateProposals'], feedback['file']))
     except Exception as exc:
         report['summary']['errors'] += 1
         report['fatal'] = '%s: %s' % (type(exc).__name__, exc)
