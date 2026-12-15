@@ -6,6 +6,7 @@ import {
   automationLabel,
   capabilityOf,
   errorMessage,
+  formatDate,
   moveItem,
   parseArray,
   parseStringMap,
@@ -337,6 +338,12 @@ export function ScenariosPage() {
       (!priority || s.priority === priority) &&
       `${s.name} ${s.description}`.toLowerCase().includes(query.trim().toLowerCase()),
   );
+  // 列表「最近验证」列与右栏概要用同一口径：取步骤用例里最新的一次执行。
+  const latestRunOf = (s: Scenario) =>
+    s.steps
+      .map((step) => lastRuns?.[step.caseId])
+      .filter((r): r is LastRunItem => !!r)
+      .sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())[0];
   return (
     <>
       <PageHeader
@@ -383,75 +390,110 @@ export function ScenariosPage() {
       <div className="md-columns">
         <div className="md-main">
           {list.length ? (
-            <div className="grid">
-              {list.map((s) => (
-                <div
-                  key={s.id}
-                  className={`pick-card ${s.id === selectedId ? 'selected' : ''}`}
-                  onClick={(e) => {
-                    if ((e.target as HTMLElement).closest('a,button,input,summary,details,label')) return;
-                    select(s.id === selectedId ? null : s.id);
-                  }}
-                >
-                  <Panel
-                    title={
-                      <button
-                        type="button"
-                        className="cell-title"
-                        aria-pressed={s.id === selectedId}
-                        onClick={() => select(s.id === selectedId ? null : s.id)}
-                      >
-                        {s.name}
-                      </button>
-                    }
-                    extra={<Badge value={s.priority} />}
-                  >
-                    <div className="stack">
-                      <p className="muted text-sm">{s.description || '未填写场景描述'}</p>
-                      <div className="inline">
-                        <GitBranch size={15} className="muted" />
-                        <span className="text-sm">{s.steps.length} 个有序步骤</span>
-                        <Badge>{data.systems.find((sys) => sys.id === s.systemId)?.name || '跨系统'}</Badge>
-                      </div>
-                      <div className="inline">
-                        {s.steps.slice(0, 4).map((step, i) => {
-                          const c = data.cases.find((x) => x.id === step.caseId);
-                          return (
-                            <span className="tag" key={i} title={c?.title}>
-                              {i + 1}. {c?.title || '用例已删除'}
-                            </span>
-                          );
-                        })}
-                        {s.steps.length > 4 && <span className="muted text-sm">+{s.steps.length - 4}</span>}
-                      </div>
-                      <div className="actions">
-                        <DeleteButton entity="scenarios" id={s.id} name={s.name} />
-                        <Button
-                          variant="small"
-                          busy={cloning === s.id}
-                          onClick={() => cloneScenario(s)}
-                          title="复制为新场景（名称加「副本」）"
+            <Panel
+              title={`场景库 · ${list.length}`}
+              extra={<span className="muted text-sm">全库 {data.scenarios.length} 个场景 · 点击行在右侧看组合链</span>}
+              padded={false}
+            >
+              <div className="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>场景</th>
+                      <th>优先级</th>
+                      <th>所属系统</th>
+                      <th>有序步骤</th>
+                      <th>最近验证</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {list.map((s) => {
+                      const latest = latestRunOf(s);
+                      return (
+                        <tr
+                          key={s.id}
+                          className={s.id === selectedId ? 'row-selected' : ''}
+                          onClick={(e) => {
+                            if ((e.target as HTMLElement).closest('a,button,input,summary,details,label')) return;
+                            select(s.id === selectedId ? null : s.id);
+                          }}
                         >
-                          <Copy size={13} />
-                          复制
-                        </Button>
-                        <Button variant="small" onClick={() => setEditing(s)}>
-                          编辑场景
-                        </Button>
-                        <Button variant="small" onClick={() => setQuick(s)} title="跳过向导，一步发起">
-                          <Zap size={13} />
-                          快速执行
-                        </Button>
-                        <Link className="btn small" to={`/regression?scenario=${s.id}`}>
-                          <Play size={13} />
-                          执行
-                        </Link>
-                      </div>
-                    </div>
-                  </Panel>
-                </div>
-              ))}
-            </div>
+                          <td>
+                            <button
+                              type="button"
+                              className="cell-title"
+                              aria-pressed={s.id === selectedId}
+                              onClick={() => select(s.id === selectedId ? null : s.id)}
+                            >
+                              {s.name}
+                            </button>
+                          </td>
+                          <td>
+                            <Badge value={s.priority} />
+                          </td>
+                          <td>{data.systems.find((sys) => sys.id === s.systemId)?.name || '跨系统'}</td>
+                          <td className="text-sm">{s.steps.length} 步</td>
+                          <td>
+                            {lastRuns === null ? (
+                              <span className="muted text-sm">加载中…</span>
+                            ) : lastRunError ? (
+                              <span className="muted text-sm">暂不可用</span>
+                            ) : latest ? (
+                              <Link className="inline text-sm" to={`/runs?sel=${latest.runId}`} title={latest.runName}>
+                                <Badge value={latest.status} />
+                                <span className="muted text-sm" title={formatDate(latest.at)}>
+                                  {relativeTime(latest.at)}
+                                </span>
+                              </Link>
+                            ) : (
+                              <span className="muted text-sm">未执行</span>
+                            )}
+                          </td>
+                          <td>
+                            <div className="table-actions">
+                              <Button
+                                variant="primary small"
+                                onClick={() => setQuick(s)}
+                                aria-label={`快速执行 ${s.name}`}
+                                title="快速执行（一步发起）"
+                              >
+                                <Zap size={13} />
+                                执行
+                              </Button>
+                              <details className="details">
+                                <summary>更多操作</summary>
+                                <div className="details-content stack">
+                                  <Link className="btn ghost small" to={`/regression?scenario=${s.id}`}>
+                                    <Play size={13} />
+                                    执行向导 →
+                                  </Link>
+                                  <Button variant="ghost small" onClick={() => setEditing(s)} aria-label={`编辑场景 ${s.name}`}>
+                                    <Pencil size={13} />
+                                    编辑场景
+                                  </Button>
+                                  <Button
+                                    variant="ghost small"
+                                    busy={cloning === s.id}
+                                    onClick={() => cloneScenario(s)}
+                                    aria-label={`复制场景 ${s.name}`}
+                                    title="复制为新场景（名称加「副本」）"
+                                  >
+                                    <Copy size={13} />
+                                    复制
+                                  </Button>
+                                  <DeleteButton entity="scenarios" id={s.id} name={s.name} />
+                                </div>
+                              </details>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </Panel>
           ) : (
             <Panel padded={false}>
               <Empty
@@ -492,7 +534,7 @@ export function ScenariosPage() {
               </Panel>
               <Panel title="选中一条看详情" className="grow">
                 <div className="stack">
-                  <p className="muted text-sm">点击场景卡片：右侧给出能力组合链、步骤最近执行与执行 / 编辑动作，不再跳整页。</p>
+                  <p className="muted text-sm">点击场景行：右侧给出场景描述、能力组合链、步骤最近执行与执行 / 编辑动作，不再跳整页。</p>
                   <p className="muted text-sm">窄屏（≤1100）时详情改为侧滑抽屉。</p>
                   <Button variant="small" onClick={() => setEditing('new')} disabled={!data.cases.length}>
                     <Plus size={13} />
@@ -585,24 +627,27 @@ function ScenarioSide({
         </div>
       </Panel>
       <Panel title="场景概要">
-        <RailFacts
-          items={[
-            ['所属系统', data.systems.find((s) => s.id === item.systemId)?.name || '跨系统'],
-            ['优先级', <Badge value={item.priority} />],
-            ['有序步骤', `${item.steps.length} 步`],
-            ['提取变量', `${extractCount} 个`],
-            [
-              '最近验证',
-              latestRun ? (
-                <Link to={`/runs?sel=${latestRun.runId}`}>
-                  <Badge value={latestRun.status} /> {relativeTime(latestRun.at)}
-                </Link>
-              ) : (
-                <span className="muted">尚无执行记录</span>
-              ),
-            ],
-          ]}
-        />
+        <div className="stack">
+          <p className="muted text-sm wrap">{item.description || '未填写场景描述'}</p>
+          <RailFacts
+            items={[
+              ['所属系统', data.systems.find((s) => s.id === item.systemId)?.name || '跨系统'],
+              ['优先级', <Badge value={item.priority} />],
+              ['有序步骤', `${item.steps.length} 步`],
+              ['提取变量', `${extractCount} 个`],
+              [
+                '最近验证',
+                latestRun ? (
+                  <Link to={`/runs?sel=${latestRun.runId}`}>
+                    <Badge value={latestRun.status} /> {relativeTime(latestRun.at)}
+                  </Link>
+                ) : (
+                  <span className="muted">尚无执行记录</span>
+                ),
+              ],
+            ]}
+          />
+        </div>
       </Panel>
       <Panel
         title={

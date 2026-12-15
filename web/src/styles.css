@@ -3129,7 +3129,9 @@ tbody tr.row-selected,
 tbody tr.row-selected:hover {
   background: var(--cy-bg);
 }
-tbody tr.row-selected td:first-child {
+/* 选中态优先于优先级色条：场景/用例行的 P0-P2 徽章不应盖掉「当前选中」反馈。 */
+tbody tr.row-selected td:first-child,
+tbody tr.row-selected:has(.badge) td:first-child {
   box-shadow: inset 3px 0 0 var(--cy);
 }
 button.cell-title {

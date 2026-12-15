@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { editSnapshot, jsonEditorValue } from './editingSafety';
 import { Copy, Globe2, KeyRound, Pencil, Plus, ArrowLeftRight } from 'lucide-react';
 import { api } from './api';
@@ -11,6 +12,7 @@ import {
   Button,
   Code,
   DeleteButton,
+  DetailSide,
   EditableTitle,
   Empty,
   FormFooter,
@@ -18,12 +20,14 @@ import {
   MultiSelect,
   PageHeader,
   Panel,
+  RailFacts,
   SelectField,
   TextArea,
   TextField,
+  useSelection,
   useUnsavedChanges,
 } from './ui';
-import type { ChangeLogEntry, Environment } from './types';
+import type { ChangeLogEntry, Environment, TestCase } from './types';
 function EnvironmentPurpose({ name }: { name: string }) {
   return /生产|prod/i.test(name) ? (
     <Alert type="warning">
@@ -367,6 +371,132 @@ function BulkBaseUrlEditor({ onClose }: { onClose: () => void }) {
     </Modal>
   );
 }
+/** 同归属 HTTP / 浏览器用例的静态引用检查：列表只给结论，右栏给完整名单。 */
+function envReferenceCheck(env: Environment, cases: TestCase[]) {
+  const scoped = cases.filter((c) => (!env.systemId || c.systemId === env.systemId) && ['http', 'browser'].includes(c.automation));
+  const required = [
+    ...new Set(
+      scoped.flatMap((c) =>
+        referencedVariables({ request: c.request, assertions: c.assertions, browserSteps: c.browserSteps }).filter(
+          (name) => !isDynamicVariable(name) && !c.extract.some((x) => x.name === name),
+        ),
+      ),
+    ),
+  ];
+  const missing = required.filter((name) => !(env.secretKeys || []).includes(name) && !env.variables[name]?.trim());
+  return { scoped, required, missing };
+}
+/** 右栏详情：原卡片里的全部字段与动作都搬到这里，列表只留名称 / 归属 / 变量密钥数 / 引用结论。 */
+function EnvironmentSide({
+  env,
+  check,
+  onEdit,
+  onClone,
+  cloning,
+}: {
+  env: Environment;
+  check: ReturnType<typeof envReferenceCheck>;
+  onEdit: () => void;
+  onClone: () => void;
+  cloning: boolean;
+}) {
+  const { systems } = useData();
+  const ownerName = env.systemId ? systems.find((s) => s.id === env.systemId)?.name || env.systemId : '共享（所有系统可用）';
+  const latest = env.changeLog?.length ? env.changeLog[env.changeLog.length - 1] : undefined;
+  const redacted = Object.values(env.variables).some((v) => v === '[REDACTED]');
+  return (
+    <>
+      <EnvironmentPurpose name={env.name} />
+      <Panel title="常用动作">
+        <div className="stack">
+          <Button variant="primary" onClick={onEdit}>
+            <Pencil size={14} />
+            编辑环境
+          </Button>
+          <div className="inline">
+            <Button variant="ghost small" busy={cloning} onClick={onClone} title="复制为新环境（名称加「副本」，不复制密钥）">
+              <Copy size={13} />
+              复制
+            </Button>
+            <DeleteButton entity="environments" id={env.id} name={env.name} />
+          </div>
+          <Link className="btn ghost small" to={env.systemId ? `/cases?system=${env.systemId}` : '/cases'}>
+            查看{env.systemId ? '归属系统' : '全部'}用例 <span aria-hidden="true">→</span>
+          </Link>
+        </div>
+      </Panel>
+      <Panel title="环境概要">
+        <div className="stack">
+          <RailFacts
+            items={[
+              ['归属', ownerName],
+              ['普通变量', `${Object.keys(env.variables).length} 个`],
+              ['已保存密钥', `${env.secretKeys?.length || 0} 项`],
+              ['静态引用用例', `${check.scoped.length} 个`],
+              ['最近变更', latest ? `${latest.actor} · ${formatDate(latest.at)}` : '暂无记录'],
+            ]}
+          />
+          <div className="inline">
+            <Badge value={check.missing.length ? 'blocked' : undefined}>
+              {check.missing.length
+                ? `待补充变量 / 密钥：${check.missing.length} 项`
+                : check.required.length
+                  ? '引用名已配置 · 值未校验'
+                  : '暂无用例引用待核对'}
+            </Badge>
+            <Badge>{env.baseUrl ? '已配置基础地址 · 连通性未验证' : '缺少基础地址'}</Badge>
+          </div>
+        </div>
+      </Panel>
+      <Panel title="Base URL">
+        <p className="mono text-sm wrap">{env.baseUrl || '未配置基础地址；相对 URL 无法确定目标'}</p>
+      </Panel>
+      <Panel title="引用检查">
+        <div className="stack">
+          {check.missing.length > 0 && (
+            <Alert type="warning">
+              环境未配置的引用名：{check.missing.join('、')}。也可能由场景上游提取或步骤变量提供，请按实际执行链路核对。
+            </Alert>
+          )}
+          <p className="text-sm wrap">
+            用例引用名：{check.required.length ? check.required.join('、') : '暂无（该归属下没有用例引用变量）'}
+          </p>
+          <p className="muted text-sm">
+            按同归属 HTTP / 浏览器用例的静态引用检查，不代表执行一定可用；不校验密钥值、有效期及 Postman 脚本。
+          </p>
+        </div>
+      </Panel>
+      <Panel title="环境变量">
+        <div className="stack">
+          <Code value={env.variables} />
+          {redacted && (
+            <p className="text-sm muted">[REDACTED] 表示敏感变量的真实值已隐藏，执行时仍使用原值；编辑环境时原样保留即可。</p>
+          )}
+        </div>
+      </Panel>
+      <Panel title="已保存密钥">
+        <div className="stack">
+          <div className="inline">
+            <KeyRound size={14} className="muted" />
+            {env.secretKeys?.length ? (
+              env.secretKeys.map((k) => (
+                <span className="tag" key={k}>
+                  {k} · 已配置
+                </span>
+              ))
+            ) : (
+              <span className="text-sm muted">无</span>
+            )}
+          </div>
+          <p className="muted text-sm">密钥只保存在服务端，页面不回显真实值；编辑时填写新值才会替换。</p>
+        </div>
+      </Panel>
+      <Panel title="变更记录" className="grow">
+        <EnvironmentChangeLog entries={env.changeLog} />
+      </Panel>
+    </>
+  );
+}
 export function EnvironmentsPage() {
   const { environments, systems, cases } = useData();
   const { mutate, notify } = useStore();
@@ -395,99 +525,80 @@ export function EnvironmentsPage() {
       }
     })();
   }
-  const [owner, setOwner] = useState('');
+  const [params, setParams] = useSearchParams();
+  const owner = params.get('system') || '';
+  const setOwner = (value: string) =>
+    setParams(
+      (previous) => {
+        const next = new URLSearchParams(previous);
+        if (value) next.set('system', value);
+        else next.delete('system');
+        return next;
+      },
+      { replace: true },
+    );
+  const [selectedId, select] = useSelection();
   const filtered = environments.filter((e) => (owner === '__shared' ? !e.systemId : owner ? e.systemId === owner : true));
+  const focus = filtered.find((e) => e.id === selectedId);
   const groups = [{ id: '__shared', name: '共享环境' }, ...systems.map((s) => ({ id: s.id, name: s.name }))]
     .map((g) => ({ ...g, envs: filtered.filter((e) => (g.id === '__shared' ? !e.systemId : e.systemId === g.id)) }))
     .filter((g) => g.envs.length);
-  const card = (env: Environment) => {
-    const scoped = cases.filter((c) => (!env.systemId || c.systemId === env.systemId) && ['http', 'browser'].includes(c.automation));
-    const required = [
-      ...new Set(
-        scoped.flatMap((c) =>
-          referencedVariables({ request: c.request, assertions: c.assertions, browserSteps: c.browserSteps }).filter(
-            (name) => !isDynamicVariable(name) && !c.extract.some((x) => x.name === name),
-          ),
-        ),
-      ),
-    ];
-    const missing = required.filter((name) => !(env.secretKeys || []).includes(name) && !env.variables[name]?.trim());
+  const checks = useMemo(() => new Map(environments.map((e) => [e.id, envReferenceCheck(e, cases)])), [environments, cases]);
+  const checkOf = (env: Environment) => checks.get(env.id) || envReferenceCheck(env, cases);
+  const hasRedacted = environments.some((e) => Object.values(e.variables).some((v) => v === '[REDACTED]'));
+  const row = (env: Environment) => {
+    const check = checkOf(env);
     return (
-      <Panel
+      <tr
         key={env.id}
-        title={
-          <span className="inline">
-            <Globe2 size={16} />
-            {env.name}
-          </span>
-        }
-        extra={
-          <span className="inline">
-            <Badge>{env.systemId ? systems.find((s) => s.id === env.systemId)?.name || env.systemId : '共享'}</Badge>
-            <Badge>{Object.keys(env.variables).length} 个变量</Badge>
-          </span>
-        }
+        className={env.id === selectedId ? 'row-selected' : ''}
+        onClick={(e) => {
+          if ((e.target as HTMLElement).closest('a,button,input,summary,details,label')) return;
+          select(env.id === selectedId ? null : env.id);
+        }}
       >
-        <div className="stack">
-          <EnvironmentPurpose name={env.name} />
-          <div>
-            <h3>Base URL</h3>
-            <p className="mono text-sm wrap">{env.baseUrl || '未配置基础地址；相对 URL 无法确定目标'}</p>
+        <td>
+          <button
+            type="button"
+            className="cell-title"
+            aria-pressed={env.id === selectedId}
+            onClick={() => select(env.id === selectedId ? null : env.id)}
+          >
+            {env.name}
+          </button>
+          <div className="cell-sub mono wrap">{env.baseUrl || '未配置基础地址'}</div>
+        </td>
+        <td>
+          <Badge>{env.systemId ? systems.find((s) => s.id === env.systemId)?.name || env.systemId : '共享'}</Badge>
+        </td>
+        <td className="text-sm">
+          {Object.keys(env.variables).length} / {env.secretKeys?.length || 0}
+        </td>
+        <td>
+          <Badge value={check.missing.length ? 'blocked' : undefined}>
+            {check.missing.length ? `待补充 ${check.missing.length} 项` : check.required.length ? '引用名已配置' : '暂无引用'}
+          </Badge>
+        </td>
+        <td>
+          <div className="table-actions">
+            <details className="details">
+              <summary>更多操作</summary>
+              <div className="details-content stack">
+                <Button
+                  variant="ghost small"
+                  busy={cloning === env.id}
+                  onClick={() => cloneEnvironment(env)}
+                  title="复制为新环境（名称加「副本」，不复制密钥）"
+                >
+                  <Copy size={13} />
+                  复制
+                </Button>
+                <DeleteButton entity="environments" id={env.id} name={env.name} />
+              </div>
+            </details>
           </div>
-          <div className="inline">
-            <Badge value={missing.length ? 'blocked' : undefined}>
-              {missing.length
-                ? `待补充变量 / 密钥：${missing.length} 项`
-                : required.length
-                  ? '引用名已配置 · 值未校验'
-                  : '暂无用例引用待核对'}
-            </Badge>
-            <Badge>{env.baseUrl ? '已配置基础地址 · 连通性未验证' : '缺少基础地址'}</Badge>
-          </div>
-          {missing.length > 0 && (
-            <Alert type="warning">
-              环境未配置的引用名：{missing.join('、')}。也可能由场景上游提取或步骤变量提供，请按实际执行链路核对。
-            </Alert>
-          )}
-          <p className="muted text-sm">
-            按同归属 HTTP / 浏览器用例的静态引用检查，不代表执行一定可用；不校验密钥值、有效期及 Postman 脚本。
-          </p>
-          <Code value={env.variables} />
-          {Object.values(env.variables).some((v) => v === '[REDACTED]') && (
-            <p className="text-sm muted">[REDACTED] 表示敏感变量的真实值已隐藏，执行时仍使用原值；编辑环境时原样保留即可。</p>
-          )}
-          <div className="inline">
-            <KeyRound size={14} className="muted" />
-            <span className="text-sm muted">已保存密钥</span>
-            {env.secretKeys?.length ? (
-              env.secretKeys.map((k) => (
-                <span className="tag" key={k}>
-                  {k} · 已配置
-                </span>
-              ))
-            ) : (
-              <span className="text-sm muted">无</span>
-            )}
-          </div>
-          <EnvironmentChangeLog entries={env.changeLog} />
-          <div className="actions">
-            <Button variant="small" onClick={() => setEditing(env)}>
-              <Pencil size={13} />
-              编辑环境
-            </Button>
-            <Button
-              variant="small"
-              busy={cloning === env.id}
-              onClick={() => cloneEnvironment(env)}
-              title="复制为新环境（名称加「副本」，不复制密钥）"
-            >
-              <Copy size={13} />
-              复制
-            </Button>
-            <DeleteButton entity="environments" id={env.id} name={env.name} />
-          </div>
-        </div>
-      </Panel>
+        </td>
+      </tr>
     );
   };
   return (
@@ -522,48 +633,109 @@ export function EnvironmentsPage() {
           </Alert>
         </div>
       )}
-      {environments.length ? (
-        <div className="stack">
-          <div className="toolbar">
-            <SelectField
-              label="筛选所属系统"
-              value={owner}
-              onChange={setOwner}
-              options={[{ id: '__shared', name: '共享环境' }, ...systems]}
-              placeholder="全部归属"
-            />
-          </div>
-          {groups.length ? (
-            groups.map((g) => (
-              <section key={g.id} className="stack">
-                <div className="inline">
-                  <Globe2 size={15} className="muted" />
-                  <strong>{g.name}</strong>
-                  <Badge>{g.envs.length} 个环境</Badge>
-                  {g.id === '__shared' && <span className="text-sm muted">所有系统可用</span>}
-                </div>
-                <div className="grid">{g.envs.map(card)}</div>
-              </section>
-            ))
+      <div className="md-columns">
+        <div className="md-main">
+          {environments.length ? (
+            <>
+              <div className="toolbar">
+                <SelectField
+                  label="筛选所属系统"
+                  value={owner}
+                  onChange={setOwner}
+                  options={[{ id: '__shared', name: '共享环境' }, ...systems]}
+                  placeholder="全部归属"
+                />
+                <span className="muted text-sm">筛选内 {filtered.length} 个环境 · 点击行在右侧看完整配置</span>
+              </div>
+              {hasRedacted && (
+                <p className="muted text-sm">
+                  [REDACTED] 表示敏感变量的真实值已隐藏，执行时仍使用原值；编辑环境时原样保留即可。
+                </p>
+              )}
+              {groups.length ? (
+                groups.map((g) => (
+                  <section key={g.id} className="stack">
+                    <div className="inline">
+                      <Globe2 size={15} className="muted" />
+                      <strong>{g.name}</strong>
+                      <Badge>{g.envs.length} 个环境</Badge>
+                      {g.id === '__shared' && <span className="text-sm muted">所有系统可用</span>}
+                    </div>
+                    <Panel padded={false}>
+                      <div className="table-scroll">
+                        <table>
+                          <thead>
+                            <tr>
+                              <th>环境 / 基础地址</th>
+                              <th>归属</th>
+                              <th>变量 / 密钥</th>
+                              <th>引用检查</th>
+                              <th>操作</th>
+                            </tr>
+                          </thead>
+                          <tbody>{g.envs.map(row)}</tbody>
+                        </table>
+                      </div>
+                    </Panel>
+                  </section>
+                ))
+              ) : (
+                <Panel padded={false}>
+                  <Empty
+                    title="该归属下还没有环境"
+                    description="调整筛选条件，或新建环境时选择所属系统。"
+                    action={<Button onClick={() => setEditing('new')}>新建环境</Button>}
+                  />
+                </Panel>
+              )}
+            </>
           ) : (
             <Panel padded={false}>
               <Empty
-                title="该归属下还没有环境"
-                description="调整筛选条件，或新建环境时选择所属系统。"
-                action={<Button onClick={() => setEditing('new')}>新建环境</Button>}
+                title="还没有执行环境"
+                description="创建一个环境，配置 API 地址与变量，然后发起真实回归。"
+                action={<Button onClick={() => setEditing('new')}>创建执行环境</Button>}
               />
             </Panel>
           )}
         </div>
-      ) : (
-        <Panel padded={false}>
-          <Empty
-            title="还没有执行环境"
-            description="创建一个环境，配置 API 地址与变量，然后发起真实回归。"
-            action={<Button onClick={() => setEditing('new')}>创建执行环境</Button>}
-          />
-        </Panel>
-      )}
+        <DetailSide
+          open={!!focus}
+          onClose={() => select(null)}
+          title={focus?.name || ''}
+          idle={
+            <>
+              <Panel title="环境概览">
+                <RailFacts
+                  items={[
+                    ['环境总数', environments.length],
+                    ['共享环境', environments.filter((e) => !e.systemId).length],
+                    ['已配置地址', environments.filter((e) => e.baseUrl).length],
+                    ['待补充引用', environments.filter((e) => checkOf(e).missing.length).length],
+                  ]}
+                />
+              </Panel>
+              <Panel title="选中一条看详情" className="grow">
+                <div className="stack">
+                  <p className="muted text-sm">点击环境行：右侧给出 Base URL、变量、密钥名、引用检查与变更记录，不再展开在卡片里。</p>
+                  <p className="muted text-sm">窄屏（≤1100）时详情改为侧滑抽屉。</p>
+                  <p className="muted text-sm">新建环境用右上角的主按钮；复制与删除在每行的「更多操作」里。</p>
+                </div>
+              </Panel>
+            </>
+          }
+        >
+          {focus && (
+            <EnvironmentSide
+              env={focus}
+              check={checkOf(focus)}
+              onEdit={() => setEditing(focus)}
+              onClone={() => cloneEnvironment(focus)}
+              cloning={cloning === focus.id}
+            />
+          )}
+        </DetailSide>
+      </div>
       {editing && <EnvironmentEditor item={editing === 'new' ? undefined : editing} onClose={() => setEditing(null)} />}
       {bulk && <BulkBaseUrlEditor onClose={() => setBulk(false)} />}
     </>

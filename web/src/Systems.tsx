@@ -259,7 +259,10 @@ export function SystemsPage() {
   const [domainEdit, setDomainEdit] = useState<Domain | 'new' | null>(null);
   const [capabilityEdit, setCapabilityEdit] = useState<Module | 'new' | null>(null);
   const [capSel, selectCap] = useSelection();
+  // 一个 ?sel= 同时服务系统 / 域 / 能力三张表：id 全局唯一，右栏按命中类型切换详情。
   const capFocus = capSel ? data.modules.find((m) => m.id === capSel) : undefined;
+  const domainFocus = !capFocus && capSel ? data.domains.find((d) => d.id === capSel) : undefined;
+  const systemFocus = !capFocus && !domainFocus && capSel ? data.systems.find((s) => s.id === capSel) : undefined;
   const update = (values: Record<string, string>) => {
     const next = new URLSearchParams(params);
     for (const [key, value] of Object.entries(values)) {
@@ -280,6 +283,11 @@ export function SystemsPage() {
   );
   const systemName = (id: string) => data.systems.find((s) => s.id === id)?.name || '未知系统';
   const domainOptions = domains.map((d) => ({ id: d.id, name: `${systemName(d.systemId)} / ${d.name}` }));
+  const sideTitle = capFocus
+    ? `${systemName(capFocus.systemId)} / ${capFocus.name}`
+    : domainFocus
+      ? `${systemName(domainFocus.systemId)} / ${domainFocus.name}`
+      : systemFocus?.name || '';
   const jumpToCapabilities = (systemId: string, domainId = '') => {
     update({ system: systemId, domain: domainId });
     document.getElementById('capability-directory')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -351,157 +359,200 @@ export function SystemsPage() {
             </Button>
           )}
         </div>
-        {systems.length ? (
-          <div className="grid three">
-            {systems.map((s) => (
-              <Panel
-                key={s.id}
-                title={
-                  <span className="inline">
-                    <Boxes size={16} />
-                    {s.name}
-                  </span>
-                }
-                extra={
-                  <span className="inline">
-                    {s.archived && <Badge>已归档</Badge>}
-                    <Badge>{s.code}</Badge>
-                  </span>
-                }
-              >
-                <div className="stack">
-                  <p className="muted text-sm wrap">{s.description || '尚未添加系统描述'}</p>
-                  <div className="inline text-sm">
-                    <span className="muted">负责人</span>
-                    <span>{s.owner || '未设置'}</span>
-                    <Badge>{data.domains.filter((d) => d.systemId === s.id).length} 个域</Badge>
-                    <Badge>{data.modules.filter((m) => m.systemId === s.id).length} 个能力</Badge>
-                    <Badge>{data.cases.filter((c) => c.systemId === s.id).length} 个分支用例</Badge>
-                  </div>
-                  <p className="text-sm muted">
-                    依赖：{s.dependencies.map((id) => data.systems.find((x) => x.id === id)?.name || id).join('、') || '无'}
-                  </p>
-                  <div className="actions">
-                    <Button variant="small" onClick={() => jumpToCapabilities(s.id)}>
-                      查看能力
-                    </Button>
-                    <Button variant="ghost small" onClick={() => setSystemEdit(s)} aria-label={`编辑系统 ${s.name}`}>
-                      <Pencil size={13} />
-                      编辑
-                    </Button>
-                    <Button
-                      variant="ghost small"
-                      disabled={action.busy}
-                      onClick={() => toggleArchive(s)}
-                      aria-label={`${s.archived ? '恢复' : '归档'}系统 ${s.name}`}
-                    >
-                      {s.archived ? '恢复' : '归档'}
-                    </Button>
-                    <DeleteButton entity="systems" id={s.id} name={s.name} />
-                  </div>
-                </div>
-              </Panel>
-            ))}
-          </div>
-        ) : (
-          <Panel padded={false}>
-            <Empty
-              title={query ? '没有匹配的系统' : archivedSystems ? '当前没有在用系统' : '从第一个系统开始'}
-              description={
-                query
-                  ? '创建系统后，可按域 → 能力建立资产结构，再导入用例并开展回归测试。'
-                  : archivedSystems
-                    ? '演示/历史系统已归档并从默认列表移出；归档保留用例与运行记录，可随时恢复。'
-                    : '创建系统后，可按域 → 能力建立资产结构，再导入用例并开展回归测试。'
+        <div className="md-columns">
+          <div className="md-main">
+            <Panel
+              title={
+                <span className="inline">
+                  <Boxes size={15} />
+                  系统目录
+                </span>
               }
-              action={
-                !query &&
-                (archivedSystems && !showArchived ? (
-                  <Button onClick={() => update({ archived: '1' })}>显示已归档（{archivedSystems}）</Button>
-                ) : (
-                  <Button onClick={() => setSystemEdit('new')}>新建系统</Button>
-                ))
-              }
-            />
-          </Panel>
-        )}
-        <Panel
-          title={
-            <span className="inline">
-              <Layers size={15} />
-              域目录
-            </span>
-          }
-          extra={<span className="muted text-sm">{domains.length} 个域</span>}
-          padded={false}
-        >
-          {domains.length ? (
-            <div className="table-scroll">
-              <table>
-                <thead>
-                  <tr>
-                    <th>域</th>
-                    <th>所属系统</th>
-                    <th>能力 / 分支用例</th>
-                    <th>操作</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {domains.map((d) => {
-                    const caps = data.modules.filter((m) => m.domainId === d.id);
-                    return (
-                      <tr key={d.id}>
-                        <td className="cell-title">
-                          {d.name}
-                          <div className="cell-sub">{d.description || '未填写域描述'}</div>
-                        </td>
-                        <td>{data.systems.find((s) => s.id === d.systemId)?.name || '未知系统'}</td>
-                        <td>
-                          {caps.length} / {data.cases.filter((c) => caps.some((m) => m.id === c.moduleId)).length}
-                        </td>
-                        <td>
-                          <div className="table-actions">
-                            <Button variant="ghost small" onClick={() => jumpToCapabilities(d.systemId, d.id)}>
-                              查看能力
-                            </Button>
-                            <Button
-                              variant="ghost small"
-                              onClick={() => setDomainEdit(d)}
-                              aria-label={`编辑域 ${systemName(d.systemId)} / ${d.name}`}
-                            >
-                              <Pencil size={13} />
-                              编辑
-                            </Button>
-                            <DeleteButton entity="domains" id={d.id} name={`${systemName(d.systemId)} / ${d.name}`} />
-                          </div>
-                        </td>
+              extra={<span className="muted text-sm">{systems.length} 个系统 · 点击行在右侧看详情</span>}
+              padded={false}
+            >
+              {systems.length ? (
+                <div className="table-scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>系统 / 标识</th>
+                        <th>负责人</th>
+                        <th>域 · 能力 · 用例</th>
+                        <th>状态</th>
+                        <th>操作</th>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <Empty
-              title={query || selected ? '当前范围没有域' : '还没有域'}
-              description={
-                query || selected
-                  ? '调整系统搜索或筛选，可查看其他系统下的域。'
-                  : '域是系统内的业务边界；每个系统已自带一个默认域，可重命名或继续拆分。'
+                    </thead>
+                    <tbody>
+                      {systems.map((s) => (
+                        <tr
+                          key={s.id}
+                          className={s.id === capSel ? 'row-selected' : ''}
+                          onClick={(e) => {
+                            if ((e.target as HTMLElement).closest('a,button,input,summary,details,label')) return;
+                            selectCap(s.id === capSel ? null : s.id);
+                          }}
+                        >
+                          <td>
+                            <button
+                              type="button"
+                              className="cell-title"
+                              aria-pressed={s.id === capSel}
+                              onClick={() => selectCap(s.id === capSel ? null : s.id)}
+                            >
+                              {s.name}
+                            </button>
+                            <div className="cell-sub mono">{s.code}</div>
+                          </td>
+                          <td className="text-sm">{s.owner || '未设置'}</td>
+                          <td className="text-sm">
+                            {data.domains.filter((d) => d.systemId === s.id).length} /{' '}
+                            {data.modules.filter((m) => m.systemId === s.id).length} /{' '}
+                            {data.cases.filter((c) => c.systemId === s.id).length}
+                          </td>
+                          <td>{s.archived ? <Badge>已归档</Badge> : <span className="muted text-sm">在用</span>}</td>
+                          <td>
+                            <div className="table-actions">
+                              <Button
+                                variant="ghost small"
+                                onClick={() => jumpToCapabilities(s.id)}
+                                aria-label={`查看能力 ${s.name}`}
+                              >
+                                查看能力
+                              </Button>
+                              <Button variant="ghost small" onClick={() => setSystemEdit(s)} aria-label={`编辑系统 ${s.name}`}>
+                                <Pencil size={13} />
+                                编辑
+                              </Button>
+                              <Button
+                                variant="ghost small"
+                                disabled={action.busy}
+                                onClick={() => toggleArchive(s)}
+                                aria-label={`${s.archived ? '恢复' : '归档'}系统 ${s.name}`}
+                              >
+                                {s.archived ? '恢复' : '归档'}
+                              </Button>
+                              <DeleteButton entity="systems" id={s.id} name={s.name} />
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <Empty
+                  title={query ? '没有匹配的系统' : archivedSystems ? '当前没有在用系统' : '从第一个系统开始'}
+                  description={
+                    query
+                      ? '创建系统后，可按域 → 能力建立资产结构，再导入用例并开展回归测试。'
+                      : archivedSystems
+                        ? '演示/历史系统已归档并从默认列表移出；归档保留用例与运行记录，可随时恢复。'
+                        : '创建系统后，可按域 → 能力建立资产结构，再导入用例并开展回归测试。'
+                  }
+                  action={
+                    !query &&
+                    (archivedSystems && !showArchived ? (
+                      <Button onClick={() => update({ archived: '1' })}>显示已归档（{archivedSystems}）</Button>
+                    ) : (
+                      <Button onClick={() => setSystemEdit('new')}>新建系统</Button>
+                    ))
+                  }
+                />
+              )}
+            </Panel>
+            <Panel
+              title={
+                <span className="inline">
+                  <Layers size={15} />
+                  域目录
+                </span>
               }
-              action={
-                query || selected ? (
-                  <Button onClick={() => update({ q: '', system: '', domain: '' })}>清除筛选</Button>
-                ) : activeSystems.length ? (
-                  <Button onClick={() => setDomainEdit('new')}>新建域</Button>
-                ) : undefined
-              }
-            />
-          )}
-        </Panel>
-        <div id="capability-directory">
-          <div className="md-columns">
-            <div className="md-main">
+              extra={<span className="muted text-sm">{domains.length} 个域 · 点击行在右侧看详情</span>}
+              padded={false}
+            >
+              {domains.length ? (
+                <div className="table-scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>域</th>
+                        <th>所属系统</th>
+                        <th>能力 / 分支用例</th>
+                        <th>操作</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {domains.map((d) => {
+                        const caps = data.modules.filter((m) => m.domainId === d.id);
+                        return (
+                          <tr
+                            key={d.id}
+                            className={d.id === capSel ? 'row-selected' : ''}
+                            onClick={(e) => {
+                              if ((e.target as HTMLElement).closest('a,button,input,summary,details,label')) return;
+                              selectCap(d.id === capSel ? null : d.id);
+                            }}
+                          >
+                            <td>
+                              <button
+                                type="button"
+                                className="cell-title"
+                                aria-pressed={d.id === capSel}
+                                onClick={() => selectCap(d.id === capSel ? null : d.id)}
+                              >
+                                {d.name}
+                              </button>
+                            </td>
+                            <td>{data.systems.find((s) => s.id === d.systemId)?.name || '未知系统'}</td>
+                            <td>
+                              {caps.length} / {data.cases.filter((c) => caps.some((m) => m.id === c.moduleId)).length}
+                            </td>
+                            <td>
+                              <div className="table-actions">
+                                <Button
+                                  variant="ghost small"
+                                  onClick={() => jumpToCapabilities(d.systemId, d.id)}
+                                  aria-label={`查看能力 ${systemName(d.systemId)} / ${d.name}`}
+                                >
+                                  查看能力
+                                </Button>
+                                <Button
+                                  variant="ghost small"
+                                  onClick={() => setDomainEdit(d)}
+                                  aria-label={`编辑域 ${systemName(d.systemId)} / ${d.name}`}
+                                >
+                                  <Pencil size={13} />
+                                  编辑
+                                </Button>
+                                <DeleteButton entity="domains" id={d.id} name={`${systemName(d.systemId)} / ${d.name}`} />
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <Empty
+                  title={query || selected ? '当前范围没有域' : '还没有域'}
+                  description={
+                    query || selected
+                      ? '调整系统搜索或筛选，可查看其他系统下的域。'
+                      : '域是系统内的业务边界；每个系统已自带一个默认域，可重命名或继续拆分。'
+                  }
+                  action={
+                    query || selected ? (
+                      <Button onClick={() => update({ q: '', system: '', domain: '' })}>清除筛选</Button>
+                    ) : activeSystems.length ? (
+                      <Button onClick={() => setDomainEdit('new')}>新建域</Button>
+                    ) : undefined
+                  }
+                />
+              )}
+            </Panel>
+            <div id="capability-directory">
               <Panel
                 title={
                   <span className="inline">
@@ -617,34 +668,54 @@ export function SystemsPage() {
                 )}
               </Panel>
             </div>
-            <DetailSide
-              open={!!capFocus}
-              onClose={() => selectCap(null)}
-              title={capFocus ? `${systemName(capFocus.systemId)} / ${capFocus.name}` : ''}
-              idle={
-                <>
-                  <Panel title="资产概览">
-                    <RailFacts
-                      items={[
-                        ['系统', data.systems.length],
-                        ['域', data.domains.length],
-                        ['能力', data.modules.length],
-                        ['分支用例', data.cases.length],
-                      ]}
-                    />
-                  </Panel>
-                  <Panel title="选中一条看详情" className="grow">
-                    <div className="stack">
-                      <p className="muted text-sm">点击能力行：右侧给出概要、分支用例与编辑 / 用例库动作，不再跳整页。</p>
-                      <p className="muted text-sm">窄屏（≤1100）时详情改为侧滑抽屉。</p>
-                    </div>
-                  </Panel>
-                </>
-              }
-            >
-              {capFocus && <CapabilitySide item={capFocus} onEdit={() => setCapabilityEdit(capFocus)} />}
-            </DetailSide>
           </div>
+          <DetailSide
+            open={!!(capFocus || domainFocus || systemFocus)}
+            onClose={() => selectCap(null)}
+            title={sideTitle}
+            idle={
+              <>
+                <Panel title="资产概览">
+                  <RailFacts
+                    items={[
+                      ['系统', data.systems.length],
+                      ['域', data.domains.length],
+                      ['能力', data.modules.length],
+                      ['分支用例', data.cases.length],
+                    ]}
+                  />
+                </Panel>
+                <Panel title="选中一条看详情" className="grow">
+                  <div className="stack">
+                    <p className="muted text-sm">
+                      点击系统 / 域 / 能力任意一行：右侧给出该条完整概要、下级资产与编辑动作，不再跳整页。
+                    </p>
+                    <p className="muted text-sm">右栏标题旁的关闭按钮取消选中，回到这份概览；窄屏（≤1100）时详情改为侧滑抽屉。</p>
+                  </div>
+                </Panel>
+              </>
+            }
+          >
+            {capFocus && <CapabilitySide item={capFocus} onEdit={() => setCapabilityEdit(capFocus)} />}
+            {domainFocus && (
+              <DomainSide
+                item={domainFocus}
+                onEdit={() => setDomainEdit(domainFocus)}
+                onJump={() => jumpToCapabilities(domainFocus.systemId, domainFocus.id)}
+                onSelect={(id) => selectCap(id)}
+              />
+            )}
+            {systemFocus && (
+              <SystemSide
+                item={systemFocus}
+                onEdit={() => setSystemEdit(systemFocus)}
+                onJump={() => jumpToCapabilities(systemFocus.id)}
+                onToggleArchive={() => toggleArchive(systemFocus)}
+                archiveBusy={action.busy}
+                onSelect={(id) => selectCap(id)}
+              />
+            )}
+          </DetailSide>
         </div>
       </div>
       {systemEdit && <SystemEditor item={systemEdit === 'new' ? undefined : systemEdit} onClose={() => setSystemEdit(null)} />}{' '}
@@ -728,6 +799,148 @@ export function CapabilitySide({ item, onEdit }: { item: Module; onEdit?: () => 
           </div>
         ) : (
           <p className="muted text-sm">未映射代码路径；规则分析无法通过文件匹配关联变更。</p>
+        )}
+      </Panel>
+    </>
+  );
+}
+/** 系统右栏：原卡片里的描述 / 负责人 / 依赖 / 资产计数全部保留，并给出下级域入口。 */
+export function SystemSide({
+  item,
+  onEdit,
+  onJump,
+  onToggleArchive,
+  archiveBusy,
+  onSelect,
+}: {
+  item: System;
+  onEdit: () => void;
+  onJump: () => void;
+  onToggleArchive: () => void;
+  archiveBusy: boolean;
+  onSelect: (id: string) => void;
+}) {
+  const data = useData();
+  const domains = data.domains.filter((d) => d.systemId === item.id);
+  const capabilities = data.modules.filter((m) => m.systemId === item.id);
+  const branchCases = data.cases.filter((c) => c.systemId === item.id);
+  return (
+    <>
+      <Panel title="常用动作">
+        <div className="stack">
+          <Button variant="primary" onClick={onJump}>
+            <Component size={14} />
+            在能力目录中筛选
+          </Button>
+          <div className="inline">
+            <Button onClick={onEdit}>
+              <Pencil size={14} />
+              编辑系统
+            </Button>
+            <Button variant="ghost small" disabled={archiveBusy} onClick={onToggleArchive}>
+              {item.archived ? '恢复' : '归档'}
+            </Button>
+          </div>
+          <DeleteButton entity="systems" id={item.id} name={item.name} />
+        </div>
+      </Panel>
+      <Panel title="系统概要">
+        <div className="stack">
+          <p className="muted text-sm wrap">{item.description || '尚未添加系统描述'}</p>
+          <RailFacts
+            items={[
+              ['系统标识', <span className="mono">{item.code}</span>],
+              ['负责人', item.owner || '未设置'],
+              ['状态', item.archived ? <Badge>已归档</Badge> : <Badge>在用</Badge>],
+              ['域 / 能力', `${domains.length} / ${capabilities.length}`],
+              ['分支用例', `${branchCases.length} 个`],
+            ]}
+          />
+        </div>
+      </Panel>
+      <Panel title="系统依赖">
+        {item.dependencies.length ? (
+          <div className="stack">
+            {item.dependencies.map((id) => (
+              <Link key={id} className="text-sm" to={`/systems?sel=${id}`}>
+                {data.systems.find((s) => s.id === id)?.name || id} →
+              </Link>
+            ))}
+          </div>
+        ) : (
+          <p className="muted text-sm">无依赖系统。</p>
+        )}
+      </Panel>
+      <Panel title={`域 · ${domains.length}`} className="grow">
+        {domains.length ? (
+          <div className="stack">
+            {domains.map((d) => (
+              <button key={d.id} type="button" className="cell-title" onClick={() => onSelect(d.id)}>
+                {d.name} · {data.modules.filter((m) => m.domainId === d.id).length} 个能力
+              </button>
+            ))}
+          </div>
+        ) : (
+          <p className="muted text-sm">该系统还没有域；新建域后可继续登记能力与代码路径。</p>
+        )}
+      </Panel>
+    </>
+  );
+}
+/** 域右栏：描述与资产计数从行内移到这里，能力列表可直接切到能力详情。 */
+export function DomainSide({
+  item,
+  onEdit,
+  onJump,
+  onSelect,
+}: {
+  item: Domain;
+  onEdit: () => void;
+  onJump: () => void;
+  onSelect: (id: string) => void;
+}) {
+  const data = useData();
+  const system = data.systems.find((s) => s.id === item.systemId);
+  const caps = data.modules.filter((m) => m.domainId === item.id);
+  const branchCases = data.cases.filter((c) => caps.some((m) => m.id === c.moduleId));
+  return (
+    <>
+      <Panel title="常用动作">
+        <div className="stack">
+          <Button variant="primary" onClick={onJump}>
+            <Component size={14} />
+            在能力目录中筛选
+          </Button>
+          <Button onClick={onEdit}>
+            <Pencil size={14} />
+            编辑域
+          </Button>
+          <DeleteButton entity="domains" id={item.id} name={`${system?.name || '未知系统'} / ${item.name}`} />
+        </div>
+      </Panel>
+      <Panel title="域概要">
+        <div className="stack">
+          <p className="muted text-sm wrap">{item.description || '未填写域描述'}</p>
+          <RailFacts
+            items={[
+              ['所属系统', system ? <Link to={`/systems?sel=${system.id}`}>{system.name}</Link> : '未知系统'],
+              ['能力', `${caps.length} 个`],
+              ['分支用例', `${branchCases.length} 个`],
+            ]}
+          />
+        </div>
+      </Panel>
+      <Panel title={`能力 · ${caps.length}`} className="grow">
+        {caps.length ? (
+          <div className="stack">
+            {caps.map((m) => (
+              <button key={m.id} type="button" className="cell-title" onClick={() => onSelect(m.id)}>
+                {m.name} →
+              </button>
+            ))}
+          </div>
+        ) : (
+          <p className="muted text-sm">该域还没有能力；登记代码路径后规则分析才能关联变更。</p>
         )}
       </Panel>
     </>
