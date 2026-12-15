@@ -1,9 +1,10 @@
-"""闭环 R2：Mock→TradeAgent 四类场景一键造数+驱动入口（契约 closedloop-v1.1 §7.6/§8）。
+"""闭环 R2/R3：Mock→TradeAgent 四类场景一键造数+驱动+自动校验入口（契约 closedloop-v1.2 §7.6/§7.7/§8）。
 
 一条命令完成：环境预检 → mock 规则幂等确保（只增不改，绝不 PUT/删除已有规则）→
 按场景经真实 TradeAgent API 造数并驱动业务步骤（全部带同一 X-Trade-Batch）→
 逐步断言业务 code 与关键字段 → 回填 mock 命中证据（mockRuleId/mockTraceId + 日志）→
-落 JSON 报告（anchors 即交给 Check/autotest 的契约产物，R3/R5 消费）。
+自动 Check 校验（R3：批次对账 case 3 + 孤儿探针 case 4 + 逐单场景预期比对，--skip-check 可关）→
+落 JSON 报告（anchors + check 即交给 R4 回流/R5 汇总的契约产物）。
 
 场景（契约 §8，业务域=电商交易）：
   S1 正常成交：quote→create→pay→callback/pay→payment/query→ship→callback/logistics→confirm→orders 查询
@@ -21,6 +22,7 @@ payment/close 对 SUCCESS 支付单只记录网关结果不回写状态；trade/
 
 用法：.venv/bin/python scripts/run_trade_scenarios.py --scenario all \
         [--batch E2E-local-…] [--trade-url http://127.0.0.1:18080] [--mock-url http://127.0.0.1:8081] \
+        [--check-url http://127.0.0.1:8000] [--skip-check] \
         [--report-dir DIR] [--skip-seed] [--timeout 600] [--s4-key pay-balance]
 前置：trade18080 测试克隆与 mock 克隆（经宿主 8081 转发器）健康；回调密钥默认
       container-callback-secret（克隆容器配置，可经 TRADE_CALLBACK_SECRET 覆盖）。
@@ -42,8 +44,9 @@ from urllib import error, request
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts'))
 from radar_suite import make_batch  # noqa: E402  逻辑批次同式 E2E-{env}-{yyyyMMdd}-{seq}
+import check_trade_batch  # noqa: E402  R3 自动校验（契约 §7.7）
 
-CONTRACT = 'closedloop-v1.1'
+CONTRACT = 'closedloop-v1.2'
 SELLER = 's-pilot-1'
 UNIT_PRICE = 89.9
 QUANTITY = 2
@@ -514,6 +517,8 @@ def main():
     parser.add_argument('--mock-url', default='http://127.0.0.1:8081')
     parser.add_argument('--mock-project', default='trade')
     parser.add_argument('--mock-env', default='dev')
+    parser.add_argument('--check-url', default='http://127.0.0.1:8000')
+    parser.add_argument('--skip-check', action='store_true', help='跳过 R3 自动 Check 校验（批次对账+孤儿+逐单预期）')
     parser.add_argument('--report-dir', default=str(ROOT / 'artifacts'))
     parser.add_argument('--skip-seed', action='store_true', help='跳过 mock 规则确保')
     parser.add_argument('--timeout', type=int, default=600, help='总超时秒数')
@@ -524,7 +529,7 @@ def main():
     deadline = time.monotonic() + args.timeout
     report = {'contract': CONTRACT, 'batch': batch, 'generatedAt': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
               'tradeUrl': args.trade_url, 'mockUrl': args.mock_url, 'scenarioArg': args.scenario,
-              'rules': None, 'scenarios': [], 'batchEvidence': None,
+              'rules': None, 'scenarios': [], 'batchEvidence': None, 'check': None,
               'summary': {'total': 0, 'passed': 0, 'failed': 0, 'errors': 0}}
     try:
         preflight(args.trade_url, args.mock_url)
@@ -556,6 +561,26 @@ def main():
         report['batchEvidence'] = batch_evidence(args.mock_url, pid, batch)
         print('[batch-evidence] mock logs=%d rules=%s'
               % (report['batchEvidence']['logCount'], report['batchEvidence']['ruleIdHistogram']))
+        if not args.skip_check:
+            # R3 自动校验（契约 §7.6 第 5 步 / §7.7）：场景完成后同批触发 Check。
+            expectations = check_trade_batch.derive_expectations(report)
+            check = check_trade_batch.verify_batch(args.check_url, batch, expectations=expectations)
+            check['expectations']['source'] = 'scenarios-%s.json' % batch
+            report['check'] = check
+            recon = check.get('recon') or {}
+            print('[check] recon run=%s status=%s rows=%s/%s diff=%s | orphan=%s | verdict=%s'
+                  % (recon.get('runId'), recon.get('status'), recon.get('leftRows'),
+                     recon.get('rightRows'), recon.get('diffCount'),
+                     (check.get('orphan') or {}).get('status'), check['summary']['verdict']))
+            for row in check['expectations']['rows']:
+                if not row['ok']:
+                    print('    [expect MISMATCH] %s order=%s expected=%s left=%s right=%s'
+                          % (row['scenarioKey'], row['orderNo'], row['expected'], row['left'], row['right']))
+            for row in check['expectations']['absent']:
+                if not row['ok']:
+                    print('    [absent UNEXPECTED] %s order=%s' % (row['scenarioKey'], row['orderNo']))
+            if check.get('error'):
+                print('    [check error] %s' % check['error'])
     except Exception as exc:
         report['summary']['errors'] += 1
         report['fatal'] = '%s: %s' % (type(exc).__name__, exc)
@@ -568,11 +593,19 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
     out_file = out_dir / ('scenarios-%s.json' % batch)
     out_file.write_text(json.dumps(report, ensure_ascii=False, indent=2))
+    check = report.get('check')
+    if check is not None:
+        check_file = out_dir / ('check-%s.json' % batch)
+        check_file.write_text(json.dumps(check, ensure_ascii=False, indent=2))
+        print('[check-report] %s' % check_file)
     print('[report] %s' % out_file)
     print('[summary] %s' % json.dumps(report['summary']))
+    check_verdict = (check or {}).get('summary', {}).get('verdict')
+    if check_verdict == 'error':
+        return 2
     if report['summary']['errors'] or report.get('fatal'):
         return 2
-    return 1 if report['summary']['failed'] else 0
+    return 1 if report['summary']['failed'] or check_verdict == 'fail' else 0
 
 
 if __name__ == '__main__':

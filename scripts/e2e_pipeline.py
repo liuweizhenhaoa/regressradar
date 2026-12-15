@@ -26,6 +26,7 @@ if str(HERE) not in sys.path:
 
 import radar_suite  # noqa: E402
 import provision_tradeagent_data as provision  # noqa: E402
+import check_trade_batch  # noqa: E402  R3 批次自动校验（契约 closedloop-v1.2 §7.7）
 from provision_tradeagent_data import Trade  # noqa: E402
 
 REQUIRED_MOCK_PATHS = {'/pay', '/refund', '/query', '/close'}
@@ -131,13 +132,25 @@ def check_chain(opener, args, batch: str) -> dict:
     token = (auth or {}).get('csrf_token')
     if auth and auth.get('auth_enabled') and not auth.get('username'):
         raise PipelineFailure('check', 'check 平台启用了登录，但当前请求未认证；请先在浏览器登录或注入会话。')
-    headers = {'X-CSRF-Token': token or '', 'X-Check-Environment': batch, 'Idempotency-Key': batch + '-CHECK'}
+    # 全量对账只传 X-Check-Environment（环境标记）。**不得携带 X-Check-Batch**：
+    # 当前构建 _bind_requested_batch 会把该头注入两侧 SQL 参数收窄数据（R3 run 83 实测：
+    # 全量 run 被收窄到 1 行，min_rows=123 护栏必 fail）。批次标记+收窄由下方独立批次对账 run 承担。
+    headers = {'X-CSRF-Token': token or '', 'X-Check-Environment': batch,
+               'Idempotency-Key': batch + '-CHECK'}
     status, run = http_json(opener, 'POST', f'{args.check_url}/api/cases/{args.check_case}/dry-run',
                             payload={}, headers=headers, timeout=120)
     if (run or {}).get('status') != 'pass':
         raise PipelineFailure('check', '对账未通过', http_status=status, run=run)
-    return {key: run.get(key) for key in
+    full = {key: run.get(key) for key in
             ('id', 'status', 'conclusion', 'batch_no', 'left_rows', 'right_rows', 'diff_count', 'duration_ms')}
+    # R3：批次对账（case 3 + params.batch_no + min_rows=1，e2e 主链路批次恰 1 个已付主订单）
+    # + 批次孤儿探针（case 4）。复用 check_trade_batch（契约 §7.7），失败即停。
+    batch_check = check_trade_batch.verify_batch(args.check_url, batch, min_rows=1,
+                                                 case_id=args.check_case,
+                                                 scenario_key='closedloop-e2e-batch')
+    if batch_check['summary']['verdict'] != 'pass':
+        raise PipelineFailure('check', '批次对账/孤儿探针未通过', batch_check=batch_check)
+    return {'full': full, 'batch': batch_check}
 
 
 def provision_anchors(args, batch: str) -> dict:
@@ -211,8 +224,13 @@ def main() -> int:
             step = 'check'
             print(f'[4/6] check case {args.check_case} dry-run')
             context['check'] = check_chain(opener, args, batch)
-            print(f"     check_run={context['check']['id']} status={context['check']['status']} "
-                  f"diff={context['check']['diff_count']} batch={context['check'].get('batch_no')}")
+            full = context['check']['full']
+            brecon = context['check']['batch']['recon']
+            print(f"     check_run={full['id']} status={full['status']} "
+                  f"diff={full['diff_count']} batch={full.get('batch_no')}")
+            print(f"     batch_recon_run={brecon['runId']} status={brecon['status']} "
+                  f"rows={brecon['leftRows']}/{brecon['rightRows']} diff={brecon['diffCount']} "
+                  f"orphan={context['check']['batch']['orphan']['status']}")
         else:
             print('[4/6] check skipped')
         if not args.skip_radar:
