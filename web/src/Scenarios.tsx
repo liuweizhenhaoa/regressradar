@@ -453,7 +453,7 @@ export function ScenariosPage() {
                           <td>
                             <div className="table-actions">
                               <Button
-                                variant="primary small"
+                                variant="accent small"
                                 onClick={() => setQuick(s)}
                                 aria-label={`快速执行 ${s.name}`}
                                 title="快速执行（一步发起）"

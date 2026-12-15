@@ -617,6 +617,19 @@ pre {
   min-height: 28px;
   border-radius: 6px;
 }
+/* 行内高频动作：描边着色保持一眼可点，但不与每屏唯一主按钮抢视觉重量。 */
+.btn.accent {
+  color: var(--cy-text);
+  background: var(--cy-bg);
+  border-color: var(--cy-bd);
+  font-weight: 600;
+}
+.btn.accent:hover {
+  color: var(--cy-text);
+  background: var(--cy-bg);
+  border-color: var(--cy);
+  box-shadow: 0 0 0 1px var(--cy-bd);
+}
 
 .cross-platform-links {
   display: inline-flex;
@@ -1153,6 +1166,31 @@ tbody tr:has(.badge.P2) td:first-child {
 .check-card-title {
   font-size: 12.5px;
   font-weight: 600;
+}
+/* 导入空闲态：四种资产类型一次点击直达对应表单，不用先猜下拉框。 */
+.import-picks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+}
+.import-pick {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 12px 14px;
+  border: 1px solid var(--ln1);
+  border-radius: 10px;
+  background: var(--bg1);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 0.13s,
+    background 0.13s;
+}
+.import-pick:hover {
+  border-color: var(--cy-bd);
+  background: var(--cy-bg);
 }
 .divider {
   height: 1px;

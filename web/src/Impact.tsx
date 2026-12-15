@@ -5,8 +5,8 @@ import { Badge, Empty, PageHeader, Panel, SelectField } from './ui';
 export function ImpactPage() {
   const data = useData();
   const [params, setParams] = useSearchParams();
-  const requestedModule = params.get('module');
-  const moduleId = requestedModule ?? data.modules[0]?.id ?? '';
+  // 默认不自动聚焦第一个能力：未选择时给空闲态，选择结果写进 URL，刷新/回退可恢复。
+  const moduleId = params.get('module') || '';
   const modules = data.modules.filter((m) => moduleId === 'all' || m.id === moduleId);
   const moduleOptions = data.modules.map((m) => ({
     id: m.id,
@@ -19,9 +19,15 @@ export function ImpactPage() {
         title="影响关系"
         description="查看系统、域、能力、分支用例之间的真实关联：改了某个能力，哪些分支用例和组合场景会受影响，一目了然。"
         actions={
-          <Link className="btn" to="/systems">
-            维护系统 · 域 · 能力
-          </Link>
+          <>
+            <Link className="btn ghost" to="/systems">
+              维护系统 · 域 · 能力
+            </Link>
+            <Link className="btn primary" to="/regression">
+              <Play size={14} />
+              发起回归
+            </Link>
+          </>
         }
       />
       <div className="stack">
@@ -31,8 +37,9 @@ export function ImpactPage() {
             value={moduleId === 'all' || modules.length ? moduleId : ''}
             onChange={(v) => {
               const next = new URLSearchParams(params);
-              next.set('module', v || data.modules[0]?.id || 'all');
-              setParams(next, { replace: true });
+              if (v) next.set('module', v);
+              else next.delete('module');
+              setParams(next);
             }}
             options={[...moduleOptions, { id: 'all', name: '查看全部能力' }]}
             placeholder="选择聚焦能力"
@@ -46,6 +53,18 @@ export function ImpactPage() {
               action={
                 <Link className="btn" to="/systems">
                   建立映射
+                </Link>
+              }
+            />
+          </Panel>
+        ) : !moduleId ? (
+          <Panel padded={false}>
+            <Empty
+              title="选择要聚焦的能力"
+              description={`共 ${data.modules.length} 个能力。选一个能力看它的直接用例、业务链路与上下游依赖，或一次查看全部能力。`}
+              action={
+                <Link className="btn" to="/impact?module=all">
+                  查看全部能力
                 </Link>
               }
             />
@@ -131,7 +150,7 @@ export function ImpactPage() {
                   </dl>
                   {cases.length > 0 && (
                     <div>
-                      <Link className="btn small" to={`/regression?cases=${cases.map((c) => c.id).join(',')}`}>
+                      <Link className="btn accent small" to={`/regression?cases=${cases.map((c) => c.id).join(',')}`}>
                         <Play size={13} />
                         带这些用例发起回归
                       </Link>

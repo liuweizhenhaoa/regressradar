@@ -138,7 +138,12 @@ export function CasesPage() {
               <Upload size={14} />
               导入测试资产
             </Link>
-            <Button variant="primary" onClick={() => setEditing('new')} disabled={!data.systems.length}>
+            {/* 勾选后批量执行成为本屏唯一主按钮，新建退为次级，避免两个主按钮抢焦点。 */}
+            <Button
+              variant={selectedCases.length ? '' : 'primary'}
+              onClick={() => setEditing('new')}
+              disabled={!data.systems.length}
+            >
               <Plus size={14} />
               新建用例
             </Button>
@@ -392,7 +397,7 @@ export function CasesPage() {
                         <td>
                           <div className="table-actions">
                             <Button
-                              variant="primary small"
+                              variant="accent small"
                               onClick={() => setQuick(c)}
                               aria-label={`快速执行 ${c.title}`}
                               title="快速执行（一步发起）"
@@ -810,12 +815,18 @@ export function CaseDetail() {
         }
       />
       {isSkeletonCase(item) && (
-        <Alert type="warning">
-          此用例标记为「断言待校验」骨架用例，默认不计入验收通过率，不作为验收依据。
-          <Button variant="small" onClick={() => setEdit(true)}>
-            校准断言
-          </Button>
-          <span className="text-sm">校准并在编辑器中移除「断言待校验」标签后，该用例才会纳入验收统计。</span>
+        <Alert
+          type="warning"
+          action={
+            <Button variant="small" onClick={() => setEdit(true)}>
+              校准断言
+            </Button>
+          }
+        >
+          <strong>骨架用例 · 不计入验收</strong>
+          <p className="text-sm">
+            此用例带「断言待校验」标签，默认不计入验收通过率，也不作为验收依据。在编辑器里补齐断言并移除该标签后，才会纳入验收统计。
+          </p>
         </Alert>
       )}
       <div className="detail-columns">

@@ -219,7 +219,21 @@ export function App() {
         event.preventDefault();
         searchRef.current?.focus();
       }
-      if (event.key === 'Escape') setOpen(false);
+      if (event.key === 'Escape') {
+        setOpen(false);
+        // 行内「更多操作」等表格内折叠：Esc 一次收起，不必逐个点回去。
+        // 对话框、搜索建议、右栏详情各自有更近的处理者时不抢 Esc。
+        const inSearch = (event.target as HTMLElement | null)?.closest?.('.topbar-search');
+        if (!inSearch && !document.querySelector('dialog[open], .search-pop')) {
+          const folds = document.querySelectorAll<HTMLDetailsElement>('tbody details[open]');
+          if (folds.length) {
+            event.preventDefault();
+            folds.forEach((fold) => {
+              fold.open = false;
+            });
+          }
+        }
+      }
     };
     window.addEventListener('keydown', fn);
     return () => window.removeEventListener('keydown', fn);

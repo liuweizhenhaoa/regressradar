@@ -828,14 +828,19 @@ export function DetailSide({
   const close = useRef(onClose);
   close.current = onClose;
   useEffect(() => {
-    if (!open || !narrow) return;
+    if (!open) return;
     const previous = document.activeElement as HTMLElement | null;
-    closeRef.current?.focus();
     const overflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    if (narrow) {
+      closeRef.current?.focus();
+      document.body.style.overflow = 'hidden';
+    }
     const key = (event: KeyboardEvent) => {
-      // 编辑器对话框打开时 Esc 归对话框处理，不连带关掉抽屉。
-      if (event.key === 'Escape' && !document.querySelector('dialog[open]')) close.current();
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      // 对话框、搜索建议、行内折叠离用户更近时，Esc 先归它们处理。
+      if (document.querySelector('dialog[open], .search-pop, tbody details[open]')) return;
+      if ((event.target as HTMLElement | null)?.closest?.('.topbar-search')) return;
+      close.current();
     };
     window.addEventListener('keydown', key);
     return () => {

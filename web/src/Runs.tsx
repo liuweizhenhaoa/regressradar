@@ -876,10 +876,13 @@ interface ResultTarget {
 }
 const resultElementId = (resultId: string, stepId?: string | null) =>
   `result-${encodeURIComponent(JSON.stringify([resultId, stepId || null]))}`;
-function revealResult(resultId: string, stepId?: string | null) {
-  const element = document.getElementById(resultElementId(resultId, stepId));
+function revealElement(elementId: string) {
+  const element = document.getElementById(elementId);
   element?.querySelector('summary')?.focus({ preventScroll: true });
   element?.scrollIntoView({ block: 'start', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+}
+function revealResult(resultId: string, stepId?: string | null) {
+  revealElement(resultElementId(resultId, stepId));
 }
 function firstFailure(results: Result[]): { result: Result; resultId: string; stepId?: string } | undefined {
   for (const result of results) {
@@ -911,15 +914,8 @@ function ResultView({
   const assertions = result.assertions || [];
   const passedCount = assertions.filter((a) => a.passed).length;
   const hint = resultHint(result);
-  const firstBadStep = stepIds[steps.findIndex((s) => badStatus(s.status))];
-  const expandedFailure = useRef(false);
+  // 默认全部收起：失败步骤只在用户点击（或从「首个失败」定位）时展开，列表保持可扫。
   const [openStep, setOpenStep] = useState<string | null>(null);
-  useEffect(() => {
-    if (firstBadStep && !expandedFailure.current) {
-      expandedFailure.current = true;
-      setOpenStep(firstBadStep);
-    }
-  }, [firstBadStep]);
   const toggleStep = (id: string, isOpen: boolean) => setOpenStep((prev) => (isOpen ? id : prev === id ? null : prev));
   useEffect(() => {
     if (target?.resultId === rid && target.stepId && stepIds.includes(target.stepId)) setOpenStep(target.stepId);
@@ -1054,31 +1050,35 @@ export function RunDetail() {
   const [retryConfirm, setRetryConfirm] = useState(false);
   const [resultTarget, setResultTarget] = useState<ResultTarget | null>(null);
   const [openCap, setOpenCap] = useState<string | null>(null);
-  const autoExpanded = useRef({ runId: '', result: false, capability: false });
+  const [logOpen, setLogOpen] = useState(false);
+  // 默认不展开任何折叠区；换任务时把上一任务展开的项收起，避免串台。
+  const openedRunId = useRef('');
   const firstBadResult = run?.results.find((r) => badStatus(r.status))?.id;
   const firstBadCapability = run?.capabilitySummary?.find((g) => badStatus(g.status));
   const firstBadCapId = firstBadCapability ? firstBadCapability.moduleId || '__unassigned__' : null;
   useEffect(() => {
     const runId = run?.id || '';
-    if (autoExpanded.current.runId !== runId) {
-      autoExpanded.current = { runId, result: false, capability: false };
+    if (openedRunId.current !== runId) {
+      openedRunId.current = runId;
       setOpenResult(null);
       setOpenCap(null);
+      setLogOpen(false);
     }
-    if (firstBadResult && !autoExpanded.current.result) {
-      autoExpanded.current.result = true;
-      setOpenResult(firstBadResult);
-    }
-    if (firstBadCapId && !autoExpanded.current.capability) {
-      autoExpanded.current.capability = true;
-      setOpenCap(firstBadCapId);
-    }
-  }, [run?.id, firstBadResult, firstBadCapId]);
+  }, [run?.id]);
   const jumpToResult = (resultId?: string, stepId?: string | null) => {
     if (!resultId) return;
     setFilter('');
     setOpenResult(resultId);
     setResultTarget((prev) => ({ resultId, stepId, sequence: (prev?.sequence ?? 0) + 1 }));
+  };
+  const jumpToCapability = () => {
+    if (!firstBadCapId) return;
+    setOpenCap(firstBadCapId);
+    requestAnimationFrame(() => revealElement(`capability-${firstBadCapId}`));
+  };
+  const showLogs = () => {
+    setLogOpen(true);
+    requestAnimationFrame(() => revealElement('run-log'));
   };
   useEffect(() => {
     if (!resultTarget) return;
@@ -1251,6 +1251,20 @@ export function RunDetail() {
             </div>
           </Panel>
         )}
+        {run.status === 'error' && !failure && (
+          <Alert
+            action={
+              <Button variant="small" onClick={showLogs}>
+                查看运行日志
+              </Button>
+            }
+          >
+            <strong>执行器报错，未返回用例结果</strong>
+            <p className="text-sm">
+              原因写在运行日志里（{run.logs.length} 条）：先确认是环境地址、鉴权还是请求配置问题，修正后选择「按最新配置重跑」。
+            </p>
+          </Alert>
+        )}
         {!!run.configurationChanges?.length && (
           <Alert type="warning">
             <strong>配置变更提示</strong>
@@ -1347,7 +1361,16 @@ export function RunDetail() {
         {run.capabilitySummary && run.capabilitySummary.length > 0 && (
           <Panel
             title={`能力汇总 · ${run.capabilitySummary.length}`}
-            extra={<span className="muted text-sm">计数单位：叶子用例 / 步骤 · 点击成员定位具体结果</span>}
+            extra={
+              <span className="inline text-sm">
+                <span className="muted">计数单位：叶子用例 / 步骤 · 点击成员定位具体结果</span>
+                {firstBadCapId && (
+                  <Button variant="small" onClick={jumpToCapability}>
+                    定位首个失败能力
+                  </Button>
+                )}
+              </span>
+            }
           >
             <div className="stack">
               {run.capabilitySummary.map((group) => {
@@ -1355,6 +1378,7 @@ export function RunDetail() {
                 return (
                   <details
                     key={key}
+                    id={`capability-${key}`}
                     className="details capability-row"
                     open={openCap === key}
                     onToggle={(e) => {
@@ -1407,7 +1431,18 @@ export function RunDetail() {
         )}
         <Panel
           title={`执行结果 · ${run.results.length}`}
-          extra={run.results.some((r) => badStatus(r.status)) ? <span className="muted text-sm">失败项已自动展开</span> : undefined}
+          extra={
+            firstBadResult ? (
+              <span className="inline text-sm">
+                <span className="muted">默认收起 · 点击某项看断言与响应</span>
+                <Button variant="small" onClick={() => jumpToResult(failure?.resultId || firstBadResult, failure?.stepId)}>
+                  定位首个失败
+                </Button>
+              </span>
+            ) : (
+              <span className="muted text-sm">点击某项看断言与响应</span>
+            )
+          }
         >
           <div className="stack">
             <div className="chips" role="group" aria-label="结果筛选">
@@ -1445,12 +1480,24 @@ export function RunDetail() {
               <Empty
                 title={filter ? '没有此状态的结果' : active ? '等待执行器返回结果' : '执行器未返回用例结果'}
                 description={active ? '页面会自动同步，无需手动刷新。' : '请检查运行日志，了解是否在执行前发生错误。'}
+                action={
+                  !filter && !active ? (
+                    <Button variant="small" onClick={showLogs}>
+                      查看运行日志
+                    </Button>
+                  ) : undefined
+                }
               />
             )}
           </div>
         </Panel>
         <div className="detail-columns">
-          <details className="details" open={run.status === 'error'}>
+          <details
+            id="run-log"
+            className="details"
+            open={logOpen}
+            onToggle={(e) => setLogOpen(e.currentTarget.open)}
+          >
             <summary>
               运行日志
               <span className="details-count">{run.logs.length} 条</span>
@@ -1487,6 +1534,13 @@ export function RunDetail() {
                       定位失败详情
                     </Button>
                     {failure.result.caseId && <Link to={`/cases/${failure.result.caseId}`}>检查并修改源用例 →</Link>}
+                  </>
+                ) : run.status === 'error' ? (
+                  <>
+                    <p className="muted">执行器报错，先看日志定位原因：</p>
+                    <Button variant="small" onClick={showLogs}>
+                      查看运行日志
+                    </Button>
                   </>
                 ) : (
                   <p className="muted">{active ? '执行进行中，结束后这里会给出后续动作。' : '本次没有失败项，可以继续扩大验证范围。'}</p>

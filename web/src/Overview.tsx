@@ -94,8 +94,7 @@ export function OverviewPage() {
               </Button>
             }
           >
-            <strong>已从 8765 迁移：</strong>8765 本地入口已停用，唯一入口是{' '}
-            <span className="mono">http://127.0.0.1:8767</span>（Compose + PostgreSQL）。旧 8765 数据不会自动同步；
+            <strong>已从 8765 迁移：</strong>旧 8765 入口已停用，其本地数据不会自动同步到当前工作区。
             {data.version ? ` 当前版本 v${data.version.version}（${data.version.release}）。` : ''}
           </Alert>
         )}

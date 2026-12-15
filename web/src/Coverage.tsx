@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Boxes, Component, Layers } from 'lucide-react';
+import { Boxes, Component, Layers, Play } from 'lucide-react';
 import { api } from './api';
 import { coverageRollup, errorMessage, formatDate } from './domain';
 import type { CoverageStat } from './domain';
@@ -73,9 +73,15 @@ export function CoveragePage() {
         title="能力覆盖看板"
         description="先找没有可执行用例、尚未执行或最近未通过的能力；有执行记录不等于验证通过。"
         actions={
-          <Link className="btn" to="/systems">
-            管理资产
-          </Link>
+          <>
+            <Link className="btn ghost" to="/systems">
+              管理资产
+            </Link>
+            <Link className="btn primary" to="/regression">
+              <Play size={14} />
+              发起回归
+            </Link>
+          </>
         }
       />
       <div className="stack">
@@ -115,15 +121,17 @@ export function CoveragePage() {
           />
         </div>
         <p className="text-sm muted">
-          {environment ? `${environment.name} · ${environment.baseUrl}` : '全部环境混合统计，建议先选择目标环境。'}{' '}
-          资产覆盖按当前可执行用例统计；执行覆盖按窗口内有结果的能力统计（含阻塞）；最近通过只看窗口内最后一次结果。
+          {environment ? `${environment.name} · ${environment.baseUrl}。` : '全部环境混合统计，建议先选择目标环境。'}
+          {coverage && ` 当前环境与时间窗口内共有 ${coverage.runCount} 个完成任务，不含取消与进行中。`}
         </p>
-        {coverage && (
-          <p className="text-sm muted">
-            当前环境与时间窗口内共有 {coverage.runCount}{' '}
-            个完成任务，不含取消与进行中。系统与域筛选作用于下方能力；同一任务涉及多个能力时，分别累计能力执行次数。
-          </p>
-        )}
+        {/* 统计口径是低频参考：默认收起，把首屏留给缺口本身。 */}
+        <details className="details">
+          <summary>统计口径</summary>
+          <div className="details-content stack text-sm muted">
+            <p>资产覆盖按当前可执行用例统计；执行覆盖按窗口内有结果的能力统计（含阻塞）；最近通过只看窗口内最后一次结果。</p>
+            <p>系统与域筛选作用于下方能力；同一任务涉及多个能力时，分别累计能力执行次数。</p>
+          </div>
+        </details>
         {error && (
           <Alert
             action={

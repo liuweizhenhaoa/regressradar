@@ -303,7 +303,26 @@ export function ImportPostmanPage() {
             placeholder="选择要导入的资产类型"
           />
         </div>
-        {!importType && <p className="muted">选择 Postman、OpenAPI/Swagger、JSON 或 CSV 后，将显示对应的导入表单。</p>}
+        {!importType && (
+          <Panel title="选择要导入的资产类型">
+            <div className="stack">
+              <p className="muted text-sm">选一种类型后，下方原位展开对应表单；也可以直接用上面的下拉框切换。</p>
+              <div className="import-picks">
+                {[
+                  { id: 'postman', name: 'Postman Collection', text: '保留原始请求与脚本，导入后生成回归场景。' },
+                  { id: 'openapi', name: 'OpenAPI / Swagger 文档', text: '按接口生成「断言待校验」用例骨架。' },
+                  { id: 'json', name: 'JSON 用例数组', text: '导入已写好的用例，标题必填。' },
+                  { id: 'csv', name: 'CSV 用例表格', text: '表格批量导入，可先下载模板。' },
+                ].map((option) => (
+                  <button key={option.id} type="button" className="import-pick" onClick={() => setImportType(option.id)}>
+                    <span className="check-card-title">{option.name}</span>
+                    <span className="text-sm muted">{option.text}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </Panel>
+        )}
         {importType === 'postman' && importError && (
           <div ref={errorRef} tabIndex={-1} aria-label="导入错误">
             <Alert>{importError}</Alert>
