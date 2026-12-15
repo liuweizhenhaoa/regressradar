@@ -1003,6 +1003,13 @@ tbody tr:has(.badge.P2) td:first-child {
   gap: 5px;
   justify-content: flex-end;
 }
+/* 行内「更多操作」折叠不被挤压：摘要保持单行，行高才不会因两行文字变胖。 */
+.table-actions > .details {
+  flex-shrink: 0;
+}
+.table-actions summary {
+  white-space: nowrap;
+}
 .field {
   display: flex;
   flex-direction: column;
@@ -2150,12 +2157,6 @@ tbody tr:has(.badge.P2) td:first-child {
 }
 .cases-table.expanded {
   min-width: 960px;
-}
-.cases-table .table-actions > .details {
-  flex-shrink: 0;
-}
-.cases-table .table-actions summary {
-  white-space: nowrap;
 }
 .cases-table th:nth-child(1) {
   width: 4%;

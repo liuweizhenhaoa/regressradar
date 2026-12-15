@@ -53,8 +53,11 @@ def main():
         page.goto(args.url + '/systems', wait_until='networkidle')
         domain_panel = page.locator('.panel', has_text='域目录').first
         expect(domain_panel.get_by_role('heading', name='域目录')).to_be_visible()
+        # /api/systems 默认不返回已归档系统，页面的系统/域/能力目录也只展示在用系统，
+        # 因此域目录的行数要和「在用系统下的域」对齐，而不是和全量 /api/domains 对齐。
+        visible_domains = [d for d in domains if any(s['id'] == d['systemId'] for s in systems)]
         domain_rows = domain_panel.locator('tbody tr')
-        report['probes']['domain_directory_rows_match_api'] = domain_rows.count() == len(domains)
+        report['probes']['domain_directory_rows_match_api'] = domain_rows.count() == len(visible_domains)
         jump_to_capabilities(with_modules)
         directory = page.locator('#capability-directory')
         box = directory.bounding_box()
@@ -66,8 +69,10 @@ def main():
         expect(rows.first).to_be_visible()
         system_modules = [m for m in modules if m['systemId'] == with_modules['id']]
         domain_names = {d['id']: d['name'] for d in domains}
+        # 能力目录的「所属域」列自基线起就带系统前缀（系统 / 域），按实际渲染比对。
         report['probes']['capability_rows_all_of_system'] = rows.count() == len(system_modules) and all(
-            rows.nth(i).locator('td').nth(1).inner_text() == domain_names.get(system_modules[i].get('domainId'), '未归域')
+            rows.nth(i).locator('td').nth(1).inner_text()
+            == f'{with_modules["name"]} / ' + domain_names.get(system_modules[i].get('domainId'), '未归域')
             for i in range(rows.count()))
         shot('module-jump-01-directory.png')
 
