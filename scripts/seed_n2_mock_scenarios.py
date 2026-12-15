@@ -8,10 +8,13 @@ pay-duplicate / pay-balance）。脚本每次执行都会：
 3. 按实测契约更新 4 条用例（去掉 pending，写入 fresh orderNo 与可审计断言）；
 4. 创建/更新独立场景集「N2 · 支付异常场景集」，不混入 76 条常规回归。
 
-实测契约（2026-12-12）：HTTP 200、业务 code=0、data.status=FAILED、
-data.components[0].status=FAILED、payUrl=null；errorCode 只落在支付单 attributes
-（INTERRUPTED / GATEWAY_5XX / DUPLICATE_PAYMENT / INSUFFICIENT_BALANCE），
-接口不返回，因此断言看 FAILED 语义，errorCode 由本脚本落证据。
+实测契约（2026-12-15 R2 复核，当前克隆 jar=12-13 构建）：HTTP 200、**业务 code=50200**
+（PAYMENT_GATEWAY_ERROR 专用失败信封）、data.status=FAILED、data.components[0].status=FAILED、
+payUrl=null、**data.errorCode 直接返回**（INTERRUPTED / GATEWAY_5XX / DUPLICATE_PAYMENT /
+INSUFFICIENT_BALANCE），message 形如「支付网关异常: <errorMessage>；errorCode=<errorCode>」。
+历史注：12-12 旧 jar 曾返回 code=0+FAILED（errorCode 只落 attributes），12-13 构建已改为
+50200 信封（TradeController.pay → Result.fail，契约 closedloop-v1.1 §4.1/§3.4）；
+本脚本断言已按当前契约对齐，pay-timeout 无 mockTraceId（网关 5s 超时合成 INTERRUPTED）。
 
 用法：.venv/bin/python scripts/seed_n2_mock_scenarios.py \
         [--base-url http://127.0.0.1:8767] [--trade-url http://127.0.0.1:18080]
@@ -30,28 +33,32 @@ SCENARIO_SET = 'N2 · 支付异常场景集（X-Mock-Scenario）'
 SCENARIOS = [
     {
         'scenario': 'pay-timeout',
+        'errorCode': 'INTERRUPTED',
         'title': 'N2 · 订单支付 · 支付网关超时（X-Mock-Scenario: pay-timeout）',
-        'expected': '入站 X-Mock-Scenario 命中 pay-timeout：网关延迟触发 5 秒超时，接口仍返回 code=0，'
-                    '支付单与组件状态为 FAILED、payUrl 为空；DB errorCode=INTERRUPTED，订单不进入 PAID。',
+        'expected': '入站 X-Mock-Scenario 命中 pay-timeout：网关延迟 8s 触发 5 秒超时，外层 code=50200，'
+                    '支付单与组件状态为 FAILED、payUrl 为空、data.errorCode=INTERRUPTED，订单不进入 PAID。',
         'duration': [4500, 15000],
     },
     {
         'scenario': 'pay-5xx',
+        'errorCode': 'GATEWAY_5XX',
         'title': 'N2 · 订单支付 · 支付网关 5xx（X-Mock-Scenario: pay-5xx）',
-        'expected': '入站 X-Mock-Scenario 命中 pay-5xx：网关返回 503，接口仍返回 code=0，'
-                    '支付单与组件状态为 FAILED、payUrl 为空；DB errorCode=GATEWAY_5XX，订单保持未支付。',
+        'expected': '入站 X-Mock-Scenario 命中 pay-5xx：网关返回 503，外层 code=50200，'
+                    '支付单与组件状态为 FAILED、payUrl 为空、data.errorCode=GATEWAY_5XX，订单保持未支付。',
     },
     {
         'scenario': 'pay-duplicate',
+        'errorCode': 'DUPLICATE_PAYMENT',
         'title': 'N2 · 订单支付 · 重复支付幂等（X-Mock-Scenario: pay-duplicate）',
-        'expected': '入站 X-Mock-Scenario 命中 pay-duplicate：网关返回 success=false，接口仍返回 code=0，'
-                    '支付单与组件状态为 FAILED、payUrl 为空；DB errorCode=DUPLICATE_PAYMENT，不生成成功支付记录。',
+        'expected': '入站 X-Mock-Scenario 命中 pay-duplicate：网关返回 success=false，外层 code=50200，'
+                    '支付单与组件状态为 FAILED、payUrl 为空、data.errorCode=DUPLICATE_PAYMENT，不生成成功支付记录。',
     },
     {
         'scenario': 'pay-balance',
+        'errorCode': 'INSUFFICIENT_BALANCE',
         'title': 'N2 · 订单支付 · 余额不足（X-Mock-Scenario: pay-balance）',
-        'expected': '入站 X-Mock-Scenario 命中 pay-balance：网关返回 success=false，接口仍返回 code=0，'
-                    '支付单与组件状态为 FAILED、payUrl 为空；DB errorCode=INSUFFICIENT_BALANCE，订单保持未支付。',
+        'expected': '入站 X-Mock-Scenario 命中 pay-balance：网关返回 success=false，外层 code=50200，'
+                    '支付单与组件状态为 FAILED、payUrl 为空、data.errorCode=INSUFFICIENT_BALANCE，订单保持未支付。',
     },
 ]
 ITEM = {'skuId': 'SKU-A100', 'skuName': '纯棉白T恤-L', 'productId': 'SPU-A001',
@@ -117,9 +124,10 @@ def pay(base, order, scenario):
 def assertions_for(spec):
     assertions = [
         {'type': 'status', 'expected': 200},
-        {'type': 'json', 'path': 'code', 'expected': 0},
+        {'type': 'json', 'path': 'code', 'expected': 50200},
         {'type': 'json', 'path': 'data.status', 'expected': 'FAILED'},
         {'type': 'json', 'path': 'data.payUrl', 'expected': None},
+        {'type': 'json', 'path': 'data.errorCode', 'expected': spec['errorCode']},
         {'type': 'json', 'path': 'data.components[0].status', 'expected': 'FAILED'},
         {'type': 'json', 'path': 'data.components[0].payUrl', 'expected': None},
     ]
@@ -154,10 +162,12 @@ def main():
                        'paymentOrderNo': data.get('paymentOrderNo'), 'httpStatus': status,
                        'elapsedMs': elapsed, 'code': body.get('code'),
                        'paymentStatus': data.get('status'), 'payUrl': data.get('payUrl'),
+                       'errorCode': data.get('errorCode'), 'message': body.get('message'),
                        'componentStatus': ((data.get('components') or [{}])[0]).get('status')}
         measurements.append(measurement)
-        assert status == 200 and body.get('code') == 0, measurement
+        assert status == 200 and body.get('code') == 50200, measurement
         assert data.get('status') == 'FAILED' and data.get('payUrl') is None, measurement
+        assert data.get('errorCode') == spec['errorCode'], measurement
         if spec.get('duration'):
             low, high = spec['duration']
             assert low <= elapsed <= high, measurement
