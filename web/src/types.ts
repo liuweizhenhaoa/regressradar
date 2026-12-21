@@ -203,6 +203,18 @@ export interface RunDiff {
   comparedCases: number;
   note?: string | null;
 }
+// 用例稳定性：最近 N 次已完成执行的通过率与通过/失败翻转；flips>=2 记为 flaky。
+export interface CaseStability {
+  executions: number;
+  passed: number;
+  failed: number;
+  passRate: number;
+  flips: number;
+  flaky: boolean;
+  recent: string[];
+  lastStatus: string;
+  lastRunId: string;
+}
 export interface AcceptanceStats extends RunStats {
   excluded: number;
   skeletonTotal: number;

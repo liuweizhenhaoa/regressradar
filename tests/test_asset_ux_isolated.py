@@ -102,6 +102,8 @@ class AssetUX(unittest.TestCase):
         self.hold_imports = False
         self.pending_imports = []
         self.import_result = dict(collectionId='collection', count=1, cases=[], warnings=[], scenarioId='sc1')
+        self.stability_items = {'c1': dict(executions=4, passed=3, failed=1, passRate=0.75, flips=1, flaky=False,
+                                           recent=['failed', 'passed', 'passed', 'passed'], lastStatus='failed', lastRunId='r1')}
         self.unexpected = []
         self.context = self.browser.new_context(viewport=dict(width=1440, height=1000))
         self.context.route('**/*', self.route)
@@ -135,6 +137,8 @@ class AssetUX(unittest.TestCase):
                 status, body = 503, {'detail': '夹具暂不可用'}
             else:
                 body = {'items': {'c1': dict(runId='r1', runName='夹具执行', status=self.last_status, at='2026-01-01T00:00:00Z')}}
+        elif path == '/api/cases/stability':
+            body = {'limit': 10, 'runsConsidered': 4, 'items': self.stability_items}
         elif path in ('/api/import/cases', '/api/import/postman') and request.method == 'POST':
             self.imports.append((path, request.post_data_json))
             body = {'count': 1} if path.endswith('/cases') else self.import_result
@@ -198,6 +202,20 @@ class AssetUX(unittest.TestCase):
         self.page.get_by_role('button', name='刷新工作区数据', exact=True).click()
         expect(self.main.locator('tbody tr').first.get_by_text('通过', exact=True)).to_be_attached()
         self.assertGreater(self.last_requests, before)
+
+    def test_case_stability_flaky_tag_and_side_panel(self):
+        self.stability_items['c1'] = dict(executions=4, passed=2, failed=2, passRate=0.5, flips=3, flaky=True,
+                                          recent=['passed', 'failed', 'passed', 'failed'], lastStatus='passed', lastRunId='r1')
+        self.go('/cases')
+        rows = self.main.locator('tbody tr')
+        expect(rows.first.get_by_text('不稳定 · 失败先复跑', exact=True)).to_be_visible()
+        # 未标记 flaky 的用例行不出现该标签。
+        expect(rows.nth(2).get_by_text('不稳定 · 失败先复跑', exact=True)).to_have_count(0)
+        rows.first.get_by_role('button', name='订单查询成功', exact=True).click()
+        side = self.main.locator('.md-side')
+        expect(side.get_by_text('执行稳定性', exact=True)).to_be_visible()
+        expect(side.get_by_text('疑似不稳定（flaky）用例', exact=False)).to_be_visible()
+        expect(side.get_by_text('最新 → 更早', exact=True)).to_be_visible()
 
     def test_cases_progressive_columns_and_actions(self):
         self.go('/cases')

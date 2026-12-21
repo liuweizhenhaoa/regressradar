@@ -14,6 +14,7 @@ import {
   isDynamicVariable,
   referencedVariables,
   relativeTime,
+  stabilitySummary,
   toggleId,
   variableSources,
 } from './domain';
@@ -37,7 +38,7 @@ import {
   useBackToList,
   useSelection,
 } from './ui';
-import type { TestCase } from './types';
+import type { CaseStability, TestCase } from './types';
 type LastRun = { runId: string; runName: string; status: string; at: string };
 const SKELETON_MARKERS = new Set(['断言待校验', '骨架用例', 'skeleton', 'assertions-pending']);
 const isSkeletonCase = (item: TestCase) => item.tags.some((tag) => SKELETON_MARKERS.has(tag.trim().toLowerCase()) || SKELETON_MARKERS.has(tag.trim()));
@@ -82,6 +83,8 @@ export function CasesPage() {
   const [lastRunError, setLastRunError] = useState('');
   const [lastRunLoading, setLastRunLoading] = useState(true);
   const [lastRunRetry, setLastRunRetry] = useState(0);
+  const [stability, setStability] = useState<Record<string, CaseStability>>({});
+  const [stabilityError, setStabilityError] = useState('');
   const [showSecondary, setShowSecondary] = useState(false);
   const runRevision = data.runs.map((r) => `${r.id}:${r.status}:${r.finishedAt || ''}`).join('|');
   useEffect(() => {
@@ -97,6 +100,14 @@ export function CasesPage() {
       })
       .finally(() => {
         if (!controller.signal.aborted) setLastRunLoading(false);
+      });
+    setStabilityError('');
+    api<{ items: Record<string, CaseStability> }>('/cases/stability', { signal: controller.signal })
+      .then((r) => {
+        if (!controller.signal.aborted) setStability(r.items);
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted) setStabilityError(e instanceof Error ? e.message : '无法获取稳定性统计');
       });
     return () => controller.abort();
   }, [data.runCounts.total, data.runCounts.active, runRevision, lastRunRetry]);
@@ -354,6 +365,11 @@ export function CasesPage() {
                                 骨架用例 · 不作为验收依据
                               </span>
                             )}
+                            {stability[c.id]?.flaky && (
+                              <span className="tag" title={stabilitySummary(stability[c.id])}>
+                                不稳定 · 失败先复跑
+                              </span>
+                            )}
                             {c.tags.map((t) => (
                               <span className="tag" key={t}>
                                 {t}
@@ -513,6 +529,8 @@ export function CasesPage() {
               lastRun={lastRun[focus.id]}
               lastRunLoading={lastRunLoading}
               lastRunError={lastRunError}
+              stability={stability[focus.id]}
+              stabilityError={stabilityError}
               onRetryLastRun={() => setLastRunRetry((n) => n + 1)}
               onEdit={() => setEditing(focus)}
               onQuick={() => setQuick(focus)}
@@ -585,6 +603,8 @@ function CaseSide({
   lastRun,
   lastRunLoading,
   lastRunError,
+  stability,
+  stabilityError,
   onRetryLastRun,
   onEdit,
   onQuick,
@@ -595,6 +615,8 @@ function CaseSide({
   lastRun?: LastRun;
   lastRunLoading: boolean;
   lastRunError: string;
+  stability?: CaseStability;
+  stabilityError: string;
   onRetryLastRun: () => void;
   onEdit: () => void;
   onQuick: () => void;
@@ -670,7 +692,7 @@ function CaseSide({
         title="最近执行"
         className="grow"
         extra={
-          lastRunError ? (
+          lastRunError || stabilityError ? (
             <Button variant="small" onClick={onRetryLastRun}>
               重试
             </Button>
@@ -704,6 +726,25 @@ function CaseSide({
               立即快速执行
             </Button>
           </div>
+        )}
+      </Panel>
+      <Panel title="执行稳定性">
+        {lastRunLoading ? (
+          <p className="muted text-sm">正在统计最近执行…</p>
+        ) : stabilityError ? (
+          <Alert>稳定性加载失败：{stabilityError}</Alert>
+        ) : stability ? (
+          <div className="stack">
+            <p className="text-sm">{stabilitySummary(stability)}</p>
+            <div className="inline">
+              {stability.recent.map((status, index) => (
+                <Badge key={index} value={status} />
+              ))}
+              <span className="muted text-sm">最新 → 更早</span>
+            </div>
+          </div>
+        ) : (
+          <p className="muted text-sm">暂无已完成的执行记录，执行后这里会给出通过率与稳定性。</p>
         )}
       </Panel>
       <Panel title={`关联场景 · ${scenarios.length}`}>

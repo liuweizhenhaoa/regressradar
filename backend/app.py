@@ -1128,6 +1128,52 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
                                           'status': entry.get('status'), 'at': run.get('finishedAt')}
         return {'items': items}
 
+    @application.get('/api/cases/stability')
+    async def case_stability(request: Request, limit: int = 10):
+        """按最近 N 次已完成执行聚合用例稳定性：通过率、通过/失败翻转与 flaky 标记。
+
+        只统计 passed/failed/error/blocked 的用例级结果（场景步骤按用例展开，
+        同一 run 内重复出现按最后一条计）；skipped/cancelled 不参与。
+        flips 为按时间排序后通过与非通过之间的切换次数；flips>=2 记为 flaky
+        （失败后又能通过，说明失败未必是业务回归）。只读统计，不改任何数据。
+        """
+        store = request.app.state.store
+        window = max(2, min(50, limit))
+        cases = {c['id'] for c in store.list('cases')}
+        history = {}
+        considered = 0
+        for run in store.iter_runs(statuses=('passed', 'failed', 'error')):
+            try:
+                when = datetime.fromisoformat(run.get('finishedAt'))
+            except (TypeError, ValueError):
+                continue
+            considered += 1
+            per_run = {}
+            for result in run.get('results') or []:
+                entries = result.get('steps') if 'steps' in result else [result]
+                for entry in entries or []:
+                    case_id = entry.get('caseId')
+                    status = entry.get('status')
+                    if case_id in cases and status in ('passed', 'failed', 'error', 'blocked'):
+                        per_run[case_id] = status
+            for case_id, status in per_run.items():
+                history.setdefault(case_id, []).append((when, status, run['id']))
+            if considered >= window:
+                break
+        items = {}
+        for case_id, records in history.items():
+            records.sort(key=lambda item: item[0])
+            statuses = [status for _, status, _ in records]
+            total = len(statuses)
+            passed = statuses.count('passed')
+            flips = sum(1 for before, after in zip(statuses, statuses[1:])
+                        if (before == 'passed') != (after == 'passed'))
+            items[case_id] = {'executions': total, 'passed': passed, 'failed': total - passed,
+                              'passRate': round(passed / total, 4), 'flips': flips, 'flaky': flips >= 2,
+                              'recent': statuses[-10:][::-1], 'lastStatus': statuses[-1],
+                              'lastRunId': records[-1][2]}
+        return {'limit': window, 'runsConsidered': considered, 'items': items}
+
     @application.get('/api/cases/{identifier}/assertion-suggestions')
     async def case_assertion_suggestions(identifier: str, request: Request):
         """按该用例最近一次带响应的执行生成断言建议（状态码 + 信封业务码）。

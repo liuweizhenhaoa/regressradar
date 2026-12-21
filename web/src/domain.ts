@@ -1,5 +1,5 @@
 import type { CrossPlatformContext } from './crossPlatform.ts';
-import type { AssertionSuggestionPayload, RunDiff, RunInput, StringMap } from './types.ts';
+import type { AssertionSuggestionPayload, CaseStability, RunDiff, RunInput, StringMap } from './types.ts';
 export const pretty = (value: unknown) => JSON.stringify(value, null, 2);
 export const splitList = (value: string) => [
   ...new Set(
@@ -428,6 +428,13 @@ export function runDiffSummary(diff: RunDiff): string {
   if (diff.added.length) parts.push(`新增用例 ${diff.added.length}`);
   if (diff.removed.length) parts.push(`移除用例 ${diff.removed.length}`);
   return `对比「${diff.base.name}」（${diff.comparedCases} 条共同用例）：${parts.join('，')}。`;
+}
+// 稳定性摘要：通过率与翻转次数说清「这条用例可不可信」；flaky 时提示先复跑再判定回归。
+export function stabilitySummary(item: CaseStability): string {
+  const rate = Math.round(item.passRate * 100);
+  const base = `最近 ${item.executions} 次执行：通过 ${item.passed} 次（${rate}%），通过/失败切换 ${item.flips} 次`;
+  if (item.flaky) return `${base}。结果反复横跳，疑似不稳定（flaky）用例：失败先复跑确认，再判定是否业务回归。`;
+  return `${base}。`;
 }
 const AUTOMATION_LABELS: Record<string, string> = { http: 'HTTP', browser: '浏览器', postman: 'Postman', manual: '手动' };
 export function automationLabel(value: string): string {

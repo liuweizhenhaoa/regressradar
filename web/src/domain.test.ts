@@ -41,6 +41,7 @@ import {
   assertionLabel,
   assertionSuggestionNotice,
   runDiffSummary,
+  stabilitySummary,
   displayResultError,
   isDiff,
   diffLineKind,
@@ -49,7 +50,7 @@ import {
   parseRows,
   parseMapRows,
 } from './domain.ts';
-import type { RunDiff, RunDiffEntry } from './types.ts';
+import type { CaseStability, RunDiff, RunDiffEntry } from './types.ts';
 
 const diffEntry = (caseId: string, baseStatus: string | null, targetStatus: string | null): RunDiffEntry => ({
   caseId,
@@ -95,6 +96,38 @@ describe('run diff summary', () => {
   it('falls back to the note when there is no baseline', () => {
     assert.equal(runDiffSummary(diffFixture({ base: null, note: '没有更早的已完成任务可对比。' })), '没有更早的已完成任务可对比。');
     assert.equal(runDiffSummary(diffFixture({ base: null, note: null })), '没有更早的已完成任务可对比。');
+  });
+});
+
+const stabilityFixture = (over: Partial<CaseStability> = {}): CaseStability => ({
+  executions: 4,
+  passed: 3,
+  failed: 1,
+  passRate: 0.75,
+  flips: 1,
+  flaky: false,
+  recent: ['failed', 'passed', 'passed', 'passed'],
+  lastStatus: 'failed',
+  lastRunId: 'r4',
+  ...over,
+});
+
+describe('case stability summary', () => {
+  it('reports pass rate and flips for a stable case', () => {
+    assert.equal(
+      stabilitySummary(stabilityFixture()),
+      '最近 4 次执行：通过 3 次（75%），通过/失败切换 1 次。',
+    );
+  });
+  it('flags flaky cases with rerun guidance', () => {
+    const text = stabilitySummary(stabilityFixture({ flips: 2, flaky: true }));
+    assert.ok(text.includes('通过/失败切换 2 次'));
+    assert.ok(text.includes('疑似不稳定（flaky）用例'));
+    assert.ok(text.includes('失败先复跑确认'));
+  });
+  it('rounds the pass rate to whole percent', () => {
+    const text = stabilitySummary(stabilityFixture({ executions: 3, passed: 2, failed: 1, passRate: 0.6667 }));
+    assert.ok(text.includes('通过 2 次（67%）'));
   });
 });
 
