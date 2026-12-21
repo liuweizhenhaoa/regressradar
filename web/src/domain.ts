@@ -405,12 +405,16 @@ export function durationLabel(start?: string, end?: string): string {
 export function resultHint(result: {
   status: string;
   error?: string;
+  contractHint?: string;
   assertions?: { name: string; passed: boolean; error?: string }[];
 }): string {
+  // 环境契约漂移（如追踪开关切换）优先于原始断言差异：先说明「不是业务回归」，再给恢复路径。
   const failed = result.assertions?.find((a) => !a.passed);
-  const hint = failed
-    ? `${assertionLabel(failed.name)}：${displayResultError(failed.error || '未通过')}`
-    : displayResultError(result.error || '');
+  const hint = result.contractHint
+    ? result.contractHint
+    : failed
+      ? `${assertionLabel(failed.name)}：${displayResultError(failed.error || '未通过')}`
+      : displayResultError(result.error || '');
   return hint.length > 80 ? `${hint.slice(0, 80)}…` : hint;
 }
 const AUTOMATION_LABELS: Record<string, string> = { http: 'HTTP', browser: '浏览器', postman: 'Postman', manual: '手动' };

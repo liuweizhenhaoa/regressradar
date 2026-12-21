@@ -955,6 +955,7 @@ function ResultView({
       </summary>
       <div className="details-content result-body stack">
         {result.error && <Alert>{displayResultError(result.error)}</Alert>}
+        {result.contractHint && <Alert type="warning">{result.contractHint}</Alert>}
         {result.skipReason && <p className="text-sm muted wrap">{result.skipReason}</p>}
         <div className="inline text-sm result-source">
           {result.caseId ? (
@@ -1147,7 +1148,8 @@ export function RunDetail() {
   const failure = firstFailure(run.results);
   const failureReason = failure
     ? displayResultError(
-        failure.result.error ||
+        failure.result.contractHint ||
+          failure.result.error ||
           failure.result.assertions?.find((a) => !a.passed)?.error ||
           '执行器未返回具体原因，请查看断言、响应与日志。',
       )

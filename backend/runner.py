@@ -166,6 +166,56 @@ def _json_path(data, path):
     return data
 
 
+def _contract_drift_hint(result):
+    """识别「链路追踪开关」双契约漂移：失败是环境契约切换而非业务回归时给出中文诊断。
+
+    方向一：实际响应是降级签名（HTTP 503 + code 50301），但断言仍按业务契约期望；
+    方向二：断言仍按降级契约期望 503/50301，实际响应已切回业务契约（200/404）。
+    只在用例已失败时提示，不改变断言语义与执行结果。
+    """
+    response = result.get('response') or {}
+    status = response.get('status')
+    failed = [entry for entry in result.get('assertions') or [] if not entry.get('passed')]
+    if not failed:
+        return None
+    code = None
+    body = response.get('body')
+    if isinstance(body, str):
+        try:
+            data = json.loads(body)
+            if isinstance(data, dict):
+                code = data.get('code')
+        except (TypeError, ValueError):
+            pass
+
+    def expected_of(entry):
+        # 模板解析后的期望可能是字符串（如 '{{wantStatus}}' → '503'），统一按文本比较。
+        return str(entry.get('expected'))
+
+    def is_code_entry(entry):
+        name = entry.get('name') or ''
+        return name.startswith('json: ') and name.split(': ', 1)[1] in ('code', '$.code')
+
+    degraded_expected = [entry for entry in failed
+                         if (entry.get('name') == 'status' and expected_of(entry) == '503')
+                         or (is_code_entry(entry) and expected_of(entry) == '50301')]
+    if degraded_expected and status in (200, 404):
+        return ('断言仍期望「链路追踪未启用」的降级契约（503/50301），实际响应为 HTTP {}：'
+                '追踪似乎已开启，这是环境契约切换而非业务回归。可在用例编辑器用「按最近执行建议断言」'
+                '一键按当前响应生成业务断言（带 run 来源），人工核对后保存。'.format(status))
+    if status == 503 and str(code) == '50301':
+        mismatch = [entry for entry in failed
+                    if (entry.get('name') == 'status' and expected_of(entry) != '503')
+                    or (is_code_entry(entry) and expected_of(entry) != '50301')
+                    or entry.get('name') == '默认断言：HTTP 状态码为 2xx']
+        if mismatch:
+            return ('目标服务返回「链路追踪未启用」的降级契约（HTTP 503 / code 50301）：'
+                    'TradeAgent 容器未开启 TRADE_AGENT_TRACING_ENABLED=true（开启需重建容器，'
+                    'docker restart 不会重读环境变量）。此失败是环境契约问题而非业务回归：'
+                    '请按降级契约把断言改为 503/50301，或开启追踪后重新执行。')
+    return None
+
+
 def _assert_response(result, assertions, scope, default=True):
     response = result.get('response')
     if not response:
@@ -220,6 +270,9 @@ def _assert_response(result, assertions, scope, default=True):
         result['assertions'].append(entry)
     if any(not entry['passed'] for entry in result['assertions']):
         result['status'] = 'failed'
+        hint = _contract_drift_hint(result)
+        if hint:
+            result['contractHint'] = hint
 
 
 def _extract(result, extracts):

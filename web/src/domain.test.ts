@@ -320,6 +320,25 @@ describe('scan-friendly run presentation', () => {
     assert.equal(resultHint({ status: 'passed', assertions: [{ name: '状态码', passed: true }] }), '');
     assert.equal(resultHint({ status: 'blocked', assertions: [] }), '');
   });
+  it('prefers the environment contract drift hint over raw assertion diffs', () => {
+    const hint = '断言仍期望「链路追踪未启用」的降级契约（503/50301），实际响应为 HTTP 200：追踪似乎已开启，这是环境契约切换而非业务回归。';
+    assert.equal(
+      resultHint({
+        status: 'failed',
+        contractHint: hint,
+        assertions: [{ name: 'status', passed: false, error: '期望 503，实际 200' }],
+      }),
+      hint,
+    );
+    // 超长提示按既有 80 字截断契约收敛，完整内容由详情区 Alert 展示。
+    const long = '环'.repeat(120);
+    assert.equal(resultHint({ status: 'failed', contractHint: long, assertions: [] }), `${'环'.repeat(80)}…`);
+    // 无契约提示时保持原有首个失败断言口径。
+    assert.equal(
+      resultHint({ status: 'failed', assertions: [{ name: 'status', passed: false, error: '期望 200，实际 500' }] }),
+      '状态码：期望 200，实际 500',
+    );
+  });
 });
 
 describe('lead coverage and trend', () => {

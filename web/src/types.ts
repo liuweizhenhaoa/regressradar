@@ -144,6 +144,7 @@ export interface Result {
   assertions: ResultAssertion[];
   error?: string;
   skipReason?: string;
+  contractHint?: string;
   logs: string[];
   request?: { method: string; url: string; headers: Record<string, string>; body: string };
   response?: { status: number; headers?: Record<string, string>; body: unknown };
