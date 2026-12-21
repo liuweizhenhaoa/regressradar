@@ -40,6 +40,7 @@ import {
   automationLabel,
   assertionLabel,
   assertionSuggestionNotice,
+  runDiffSummary,
   displayResultError,
   isDiff,
   diffLineKind,
@@ -48,6 +49,54 @@ import {
   parseRows,
   parseMapRows,
 } from './domain.ts';
+import type { RunDiff, RunDiffEntry } from './types.ts';
+
+const diffEntry = (caseId: string, baseStatus: string | null, targetStatus: string | null): RunDiffEntry => ({
+  caseId,
+  name: `用例 ${caseId}`,
+  baseStatus,
+  targetStatus,
+});
+const diffFixture = (over: Partial<RunDiff> = {}): RunDiff => ({
+  target: { id: 't', name: '本次执行', status: 'failed', finishedAt: null },
+  base: { id: 'b', name: '基线任务', status: 'failed', finishedAt: null },
+  newlyFailed: [],
+  newlyPassed: [],
+  stillFailed: [],
+  added: [],
+  removed: [],
+  comparedCases: 3,
+  note: null,
+  ...over,
+});
+
+describe('run diff summary', () => {
+  it('names the baseline and counts transitions', () => {
+    assert.equal(
+      runDiffSummary(
+        diffFixture({
+          newlyFailed: [diffEntry('a', 'passed', 'failed')],
+          newlyPassed: [diffEntry('b', 'failed', 'passed'), diffEntry('c', 'error', 'passed')],
+          stillFailed: [diffEntry('d', 'failed', 'failed')],
+        }),
+      ),
+      '对比「基线任务」（3 条共同用例）：新增失败 1，恢复通过 2，持续失败 1。',
+    );
+  });
+  it('mentions scope changes only when non-zero', () => {
+    const text = runDiffSummary(diffFixture({ added: [diffEntry('e', null, 'passed')] }));
+    assert.ok(text.includes('新增用例 1'));
+    assert.ok(!text.includes('移除用例'));
+    const both = runDiffSummary(
+      diffFixture({ added: [diffEntry('e', null, 'passed')], removed: [diffEntry('f', 'passed', null)] }),
+    );
+    assert.ok(both.includes('新增用例 1') && both.includes('移除用例 1'));
+  });
+  it('falls back to the note when there is no baseline', () => {
+    assert.equal(runDiffSummary(diffFixture({ base: null, note: '没有更早的已完成任务可对比。' })), '没有更早的已完成任务可对比。');
+    assert.equal(runDiffSummary(diffFixture({ base: null, note: null })), '没有更早的已完成任务可对比。');
+  });
+});
 
 describe('JSON validation', () => {
   it('rejects malformed JSON with its field name', () => assert.throws(() => parseJson('{', '断言'), /断言/));

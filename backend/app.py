@@ -1189,6 +1189,93 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
         public['configurationChanges'] = _configuration_changes(store, raw)
         return public
 
+    @application.get('/api/runs/{identifier}/diff')
+    async def run_diff(identifier: str, request: Request, against: Optional[str] = None):
+        """回归差异：与最近一次更早的已完成执行（或 against 指定）按用例对比状态迁移。"""
+        store = request.app.state.store
+        target = _run(store, identifier)
+        finished = ('passed', 'failed', 'error')
+        if target.get('status') not in finished:
+            raise HTTPException(409, '当前任务尚未结束或已取消，请等执行结束后再对比。')
+
+        def stamp(run):
+            try:
+                return datetime.fromisoformat(run.get('createdAt') or '')
+            except (TypeError, ValueError):
+                return None
+
+        if against:
+            base = _run(store, against)
+            if base['id'] == target['id']:
+                raise HTTPException(400, '不能与自身对比，请选择另一次执行。')
+            if base.get('status') not in finished:
+                raise HTTPException(409, '对比基准任务尚未结束或已取消，请选择已完成的执行。')
+        else:
+            base = None
+            target_stamp = stamp(target)
+            if target_stamp is not None:
+                # iter_runs 按创建时间倒序：首个早于当前任务的已完成执行即最近基线。
+                for candidate in store.iter_runs(statuses=finished):
+                    if candidate['id'] == target['id']:
+                        continue
+                    candidate_stamp = stamp(candidate)
+                    if candidate_stamp is not None and candidate_stamp < target_stamp:
+                        base = candidate
+                        break
+
+        def entries(run):
+            # 先脱敏再取错误文本，避免密钥值进入差异条目。
+            public = _public(store, run)
+            found = {}
+            for result in public.get('results') or []:
+                steps = result.get('steps') if 'steps' in result else [result]
+                for entry in steps or []:
+                    # 跳过/取消不参与迁移分类；同一用例多次出现时以最后一次执行为准。
+                    if entry.get('caseId') and entry.get('status') in ('passed', 'failed', 'error', 'blocked'):
+                        found[entry['caseId']] = entry
+            return found
+
+        target_entries = entries(target)
+        base_entries = entries(base) if base else {}
+        bad = ('failed', 'error', 'blocked')
+
+        def describe(entry, base_status, target_status):
+            failure = next((a for a in entry.get('assertions') or [] if not a.get('passed')), None)
+            return {'caseId': entry.get('caseId'), 'name': entry.get('name') or entry.get('caseId'),
+                    'baseStatus': base_status, 'targetStatus': target_status,
+                    'error': entry.get('error') or ((failure.get('error') or failure.get('message')) if failure else None),
+                    'contractHint': entry.get('contractHint')}
+
+        newly_failed, newly_passed, still_failed, added, removed = [], [], [], [], []
+        for case_id, entry in target_entries.items():
+            previous = base_entries.get(case_id)
+            if previous is None:
+                if base is not None:
+                    added.append(describe(entry, None, entry['status']))
+                continue
+            if previous['status'] == 'passed' and entry['status'] in bad:
+                newly_failed.append(describe(entry, previous['status'], entry['status']))
+            elif previous['status'] in bad and entry['status'] == 'passed':
+                newly_passed.append(describe(entry, previous['status'], entry['status']))
+            elif previous['status'] in bad and entry['status'] in bad:
+                still_failed.append(describe(entry, previous['status'], entry['status']))
+        if base is not None:
+            for case_id, entry in base_entries.items():
+                if case_id not in target_entries:
+                    removed.append(describe(entry, entry['status'], None))
+
+        secrets = _known_secrets(store)
+
+        def meta(run):
+            return {'id': run['id'], 'name': _redacted_run_name(run, secrets), 'status': run.get('status'),
+                    'finishedAt': run.get('finishedAt')}
+
+        return {'target': meta(target), 'base': meta(base) if base else None,
+                'newlyFailed': newly_failed, 'newlyPassed': newly_passed, 'stillFailed': still_failed,
+                'added': added, 'removed': removed,
+                'comparedCases': len(set(target_entries) & set(base_entries)) if base else 0,
+                'note': None if base else '没有更早的已完成任务可对比。'}
+
     @application.post('/api/runs/{identifier}/cancel')
     async def cancel_run(identifier: str, request: Request):
         store = request.app.state.store

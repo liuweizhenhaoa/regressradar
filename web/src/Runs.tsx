@@ -19,6 +19,7 @@ import {
   relativeTime,
   resultHint,
   resultCounts,
+  runDiffSummary,
   readRunList,
   runListSearch,
   resolveRunPageDisplay,
@@ -46,7 +47,7 @@ import {
   useBackToList,
   useSelection,
 } from './ui';
-import type { Result, ResultAssertion, Run, RunPage, RunSummary } from './types';
+import type { Result, ResultAssertion, Run, RunDiff, RunPage, RunSummary } from './types';
 
 function assertionValue(value: unknown): string {
   if (typeof value === 'string') return value;
@@ -1052,6 +1053,9 @@ export function RunDetail() {
   const [resultTarget, setResultTarget] = useState<ResultTarget | null>(null);
   const [openCap, setOpenCap] = useState<string | null>(null);
   const [logOpen, setLogOpen] = useState(false);
+  const [diff, setDiff] = useState<RunDiff | null>(null);
+  const [diffError, setDiffError] = useState('');
+  const [diffBusy, setDiffBusy] = useState(false);
   // 默认不展开任何折叠区；换任务时把上一任务展开的项收起，避免串台。
   const openedRunId = useRef('');
   const firstBadResult = run?.results.find((r) => badStatus(r.status))?.id;
@@ -1081,6 +1085,19 @@ export function RunDetail() {
     setLogOpen(true);
     requestAnimationFrame(() => revealElement('run-log'));
   };
+  // 折叠区首次展开才拉取差异，避免给每个任务详情增加默认请求。
+  const loadDiff = async () => {
+    if (!run || diff || diffBusy) return;
+    setDiffBusy(true);
+    setDiffError('');
+    try {
+      setDiff(await api<RunDiff>(`/runs/${run.id}/diff`));
+    } catch (e) {
+      setDiffError(errorMessage(e));
+    } finally {
+      setDiffBusy(false);
+    }
+  };
   useEffect(() => {
     if (!resultTarget) return;
     const frame = requestAnimationFrame(() => revealResult(resultTarget.resultId, resultTarget.stepId));
@@ -1090,6 +1107,8 @@ export function RunDetail() {
     setRetryConfirm(false);
     setResultTarget(null);
     setFilter('');
+    setDiff(null);
+    setDiffError('');
   }, [id]);
   useEffect(() => {
     const controller = new AbortController();
@@ -1360,6 +1379,90 @@ export function RunDetail() {
             </span>
           </div>
         </Panel>
+        {!active && (
+          <details
+            className="details"
+            onToggle={(e) => {
+              if (e.currentTarget.open) void loadDiff();
+            }}
+          >
+            <summary>回归差异 · 与上一次执行对比</summary>
+            <div className="details-content stack">
+              {diffBusy && <Loading text="正在计算执行差异…" />}
+              {diffError && (
+                <Alert
+                  action={
+                    <Button variant="small" onClick={() => void loadDiff()}>
+                      重试
+                    </Button>
+                  }
+                >
+                  {diffError}
+                </Alert>
+              )}
+              {diff && !diff.base && <p className="text-sm muted">{diff.note || '没有更早的已完成任务可对比。'}</p>}
+              {diff && diff.base && (
+                <>
+                  <p className="text-sm">{runDiffSummary(diff)}</p>
+                  {diff.newlyFailed.length > 0 && (
+                    <div className="stack">
+                      <strong className="text-danger">新增失败 {diff.newlyFailed.length}</strong>
+                      {diff.newlyFailed.map((item) => (
+                        <div key={item.caseId} className="inline text-sm">
+                          <Badge value={item.targetStatus || 'failed'} />
+                          <Link to={`/cases/${item.caseId}`}>{item.name}</Link>
+                          <span className="muted">
+                            {item.baseStatus} → {item.targetStatus}
+                          </span>
+                          {item.contractHint && (
+                            <span className="result-hint" title={item.contractHint}>
+                              环境契约切换
+                            </span>
+                          )}
+                          {item.error && !item.contractHint && (
+                            <span className="muted wrap" title={item.error}>
+                              {displayResultError(item.error)}
+                            </span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {diff.newlyPassed.length > 0 && (
+                    <p className="text-sm">
+                      恢复通过：
+                      {diff.newlyPassed.map((item, i) => (
+                        <span key={item.caseId}>
+                          {i > 0 && '、'}
+                          <Link to={`/cases/${item.caseId}`}>{item.name}</Link>
+                        </span>
+                      ))}
+                    </p>
+                  )}
+                  {diff.stillFailed.length > 0 && (
+                    <p className="text-sm muted">
+                      持续失败 {diff.stillFailed.length} 条：
+                      {diff.stillFailed.map((item, i) => (
+                        <span key={item.caseId}>
+                          {i > 0 && '、'}
+                          <Link to={`/cases/${item.caseId}`}>{item.name}</Link>
+                        </span>
+                      ))}
+                    </p>
+                  )}
+                  {(diff.added.length > 0 || diff.removed.length > 0) && (
+                    <p className="text-sm muted">
+                      范围变化：新增 {diff.added.length} 条、移除 {diff.removed.length} 条（不计入迁移分类）。
+                    </p>
+                  )}
+                  {diff.newlyFailed.length === 0 && diff.stillFailed.length === 0 && (
+                    <p className="text-sm muted">相对基线没有新增或持续失败。</p>
+                  )}
+                </>
+              )}
+            </div>
+          </details>
+        )}
         {run.capabilitySummary && run.capabilitySummary.length > 0 && (
           <Panel
             title={`能力汇总 · ${run.capabilitySummary.length}`}

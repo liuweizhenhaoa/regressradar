@@ -1,5 +1,5 @@
 import type { CrossPlatformContext } from './crossPlatform.ts';
-import type { AssertionSuggestionPayload, RunInput, StringMap } from './types.ts';
+import type { AssertionSuggestionPayload, RunDiff, RunInput, StringMap } from './types.ts';
 export const pretty = (value: unknown) => JSON.stringify(value, null, 2);
 export const splitList = (value: string) => [
   ...new Set(
@@ -416,6 +416,18 @@ export function resultHint(result: {
       ? `${assertionLabel(failed.name)}：${displayResultError(failed.error || '未通过')}`
       : displayResultError(result.error || '');
   return hint.length > 80 ? `${hint.slice(0, 80)}…` : hint;
+}
+// 回归差异摘要：先说清「相对哪次基线」，再给新增失败/恢复/持续失败计数；范围变化只在非零时出现。
+export function runDiffSummary(diff: RunDiff): string {
+  if (!diff.base) return diff.note || '没有更早的已完成任务可对比。';
+  const parts = [
+    `新增失败 ${diff.newlyFailed.length}`,
+    `恢复通过 ${diff.newlyPassed.length}`,
+    `持续失败 ${diff.stillFailed.length}`,
+  ];
+  if (diff.added.length) parts.push(`新增用例 ${diff.added.length}`);
+  if (diff.removed.length) parts.push(`移除用例 ${diff.removed.length}`);
+  return `对比「${diff.base.name}」（${diff.comparedCases} 条共同用例）：${parts.join('，')}。`;
 }
 const AUTOMATION_LABELS: Record<string, string> = { http: 'HTTP', browser: '浏览器', postman: 'Postman', manual: '手动' };
 export function automationLabel(value: string): string {

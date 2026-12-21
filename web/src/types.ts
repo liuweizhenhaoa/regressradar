@@ -178,6 +178,31 @@ export interface RunStats {
   blocked: number;
   skipped?: number;
 }
+export interface RunDiffEntry {
+  caseId: string;
+  name: string;
+  baseStatus: string | null;
+  targetStatus: string | null;
+  error?: string | null;
+  contractHint?: string | null;
+}
+export interface RunDiffMeta {
+  id: string;
+  name: string;
+  status: string;
+  finishedAt?: string | null;
+}
+export interface RunDiff {
+  target: RunDiffMeta;
+  base: RunDiffMeta | null;
+  newlyFailed: RunDiffEntry[];
+  newlyPassed: RunDiffEntry[];
+  stillFailed: RunDiffEntry[];
+  added: RunDiffEntry[];
+  removed: RunDiffEntry[];
+  comparedCases: number;
+  note?: string | null;
+}
 export interface AcceptanceStats extends RunStats {
   excluded: number;
   skeletonTotal: number;
