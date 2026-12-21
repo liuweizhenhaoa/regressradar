@@ -236,9 +236,11 @@ class AssetUX(unittest.TestCase):
         self.main.get_by_role('button', name='清除筛选', exact=True).click()
         self.main.get_by_label('所属系统', exact=False).select_option('s1')
         self.main.get_by_label('优先级', exact=False).select_option('P0')
-        expect(self.main.locator('.panel-title button')).to_have_text(['订单回归'])
+        # master-detail 列表：场景名是表格行内的 cell-title 按钮，不再是面板标题按钮。
+        expect(self.main.locator('tbody .cell-title')).to_have_text(['订单回归'])
         self.assertEqual(parse_qs(urlparse(self.page.url).query), {'system': ['s1'], 'priority': ['P0']})
         self.main.get_by_role('button', name='订单回归', exact=True).click()
+        expect(self.main.locator('.md-side')).to_have_attribute('aria-label', '订单回归')
         self.main.get_by_role('link', name='完整详情', exact=True).click()
         self.main.get_by_role('button', name='返回上一页', exact=True).click()
         expect(self.main.get_by_label('所属系统', exact=False)).to_have_value('s1')
@@ -246,11 +248,13 @@ class AssetUX(unittest.TestCase):
 
     def test_scenario_step_names_and_nonempty_advanced_details(self):
         self.go('/scenarios')
-        card = self.main.locator('.panel').filter(has=self.page.get_by_role('button', name='订单回归', exact=True))
-        expect(card.get_by_text('1. 订单查询成功', exact=True)).to_be_visible()
-        expect(card.get_by_text('2. 订单不存在', exact=True)).to_be_visible()
+        # 列表行只给步骤数；步骤名在选中后的右栏「步骤最近执行」里逐条展示。
+        expect(self.main.locator('tbody tr').filter(has_text='订单回归')).to_contain_text('2 步')
         self.main.get_by_role('button', name='订单回归', exact=True).click()
-        self.main.get_by_role('link', name='完整详情', exact=True).click()
+        side = self.main.locator('.md-side')
+        expect(side.get_by_text('1. 订单查询成功', exact=True)).to_be_visible()
+        expect(side.get_by_text('2. 订单不存在', exact=True)).to_be_visible()
+        side.get_by_role('link', name='完整详情', exact=True).click()
         expect(self.main.locator('pre')).to_have_count(1)
         expect(self.main.locator('pre')).not_to_be_visible()
         self.main.locator('summary').filter(has_text='变量传递').click()
@@ -287,9 +291,13 @@ class AssetUX(unittest.TestCase):
         self.main.get_by_role('button', name='返回上一页', exact=True).click()
         expect(self.main.get_by_role('heading', name='系统 · 域 · 能力', exact=True)).to_be_visible()
 
-    def test_impact_default_valid_focus_and_explicit_all(self):
+    def test_impact_default_idle_focus_and_explicit_all(self):
         self.go('/impact')
-        expect(self.main.get_by_label('聚焦能力', exact=False)).to_have_value('m1')
+        # 默认不自动聚焦第一个能力：空闲态 + 空选择，选择结果写进 URL，刷新可恢复。
+        expect(self.main.get_by_label('聚焦能力', exact=False)).to_have_value('')
+        expect(self.main.get_by_role('heading', name='选择要聚焦的能力', exact=True)).to_be_visible()
+        expect(self.main.locator('.relationship')).to_have_count(0)
+        self.main.get_by_label('聚焦能力', exact=False).select_option('m1')
         expect(self.main.locator('.relationship')).to_have_count(1)
         self.main.get_by_label('聚焦能力', exact=False).select_option('all')
         expect(self.main.locator('.relationship')).to_have_count(2)
