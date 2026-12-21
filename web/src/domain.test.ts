@@ -39,6 +39,7 @@ import {
   canGoBack,
   automationLabel,
   assertionLabel,
+  assertionSuggestionNotice,
   displayResultError,
   isDiff,
   diffLineKind,
@@ -750,5 +751,48 @@ describe('结构化行编辑的宽松解析', () => {
     assert.equal(parseMapRows('{"nested":{"a":"b"}}'), null);
     assert.equal(parseMapRows('[]'), null);
     assert.equal(parseMapRows('{'), null);
+  });
+});
+
+describe('assertion suggestion notice', () => {
+  const payload = {
+    caseId: 'c1',
+    runId: 'run-9',
+    runName: '任务 run-9',
+    executedAt: '2026-12-20T12:00:00+00:00',
+    responseStatus: 200,
+    businessCode: 40000 as unknown,
+    suggestions: [
+      { type: 'status' as const, expected: 200, op: 'eq' as const, source: 'run:run-9' },
+      { type: 'json' as const, path: 'code', expected: 40000, op: 'eq' as const, source: 'run:run-9' },
+    ],
+    note: '',
+  };
+  it('names the source run, the observed values and the confirmation duty', () => {
+    const text = assertionSuggestionNotice(payload);
+    assert.match(text, /任务 run-9/);
+    assert.match(text, /2 条断言建议/);
+    assert.match(text, /状态码 200/);
+    assert.match(text, /业务码 40000/);
+    assert.match(text, /run:run-9/);
+    assert.match(text, /当前行为而非确认契约/);
+    assert.match(text, /断言待校验/);
+  });
+  it('keeps business code 0 and omits the code segment when absent', () => {
+    assert.match(assertionSuggestionNotice({ ...payload, businessCode: 0 }), /业务码 0/);
+    const plain = assertionSuggestionNotice({ ...payload, businessCode: null, suggestions: payload.suggestions.slice(0, 1) });
+    assert.doesNotMatch(plain, /业务码/);
+    assert.match(plain, /1 条断言建议/);
+  });
+  it('validateCase accepts suggested assertions carrying a source marker', () => {
+    const errors = validateCase({
+      title: '对账',
+      systemId: 's1',
+      type: 'API',
+      automation: 'http',
+      request: { method: 'GET', url: '/check', headers: {}, body: '', timeout: 30 },
+      assertions: payload.suggestions,
+    });
+    assert.deepEqual(errors, []);
   });
 });

@@ -1128,6 +1128,49 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
                                           'status': entry.get('status'), 'at': run.get('finishedAt')}
         return {'items': items}
 
+    @application.get('/api/cases/{identifier}/assertion-suggestions')
+    async def case_assertion_suggestions(identifier: str, request: Request):
+        """按该用例最近一次带响应的执行生成断言建议（状态码 + 信封业务码）。
+
+        建议取自实际响应，代表「当前行为」而非确认契约；每条带 source=run:<runId>
+        来源标记，应用后仍需人工核对，再按需移除「断言待校验」标签。
+        """
+        store = request.app.state.store
+        case = _required(store, 'cases', identifier, 404)
+        latest = None
+        for run in store.iter_runs(statuses=('passed', 'failed', 'error')):
+            try:
+                when = datetime.fromisoformat(run.get('finishedAt'))
+            except (TypeError, ValueError):
+                continue
+            for result in run.get('results') or []:
+                entries = result.get('steps') if 'steps' in result else [result]
+                for entry in entries or []:
+                    if entry.get('caseId') != case['id']:
+                        continue
+                    response = entry.get('response')
+                    if not isinstance(response, dict) or 'status' not in response:
+                        continue
+                    if latest is None or when > latest[0]:
+                        latest = (when, run, response)
+        if latest is None:
+            raise HTTPException(404, '该用例尚无带响应的执行记录，请先执行一次再获取断言建议。')
+        _, run, response = latest
+        source = 'run:{}'.format(run['id'])
+        suggestions = [{'type': 'status', 'expected': response['status'], 'op': 'eq', 'source': source}]
+        business_code = None
+        try:
+            data = json.loads(response.get('body') or '')
+        except (TypeError, ValueError):
+            data = None
+        if isinstance(data, dict) and 'code' in data:
+            business_code = data['code']
+            suggestions.append({'type': 'json', 'path': 'code', 'expected': business_code, 'op': 'eq', 'source': source})
+        return {'caseId': case['id'], 'runId': run['id'], 'runName': run.get('name', ''),
+                'executedAt': run.get('finishedAt'), 'responseStatus': response['status'],
+                'businessCode': business_code, 'suggestions': suggestions,
+                'note': '建议取自最近一次执行的实际响应，代表当前行为而非确认契约；请人工核对后保存，并按需移除「断言待校验」标签。'}
+
     @application.post('/api/runs')
     async def create_run(payload: RunInput, request: Request):
         store = request.app.state.store

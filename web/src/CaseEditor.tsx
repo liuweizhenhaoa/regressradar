@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { CASE_DRAFT_KEY, decodeCaseDraft, editSnapshot, encodeCaseDraft, jsonEditorValue, parseAssertionExpected } from './editingSafety';
 import { Plus, Trash2 } from 'lucide-react';
 import {
+  assertionSuggestionNotice,
   isDynamicVariable,
   isRecord,
   parseArray,
@@ -21,9 +22,10 @@ import {
   variableSuggestions,
 } from './domain';
 import { useAction, useData, useStore } from './store';
+import { api } from './api';
 import { BrowserStepRows, ExtractRows, StringMapRows } from './rowEditors';
 import { Alert, Button, EditableTitle, Field, FormFooter, Modal, SelectField, TextArea, TextField, options, useUnsavedChanges } from './ui';
-import type { Assertion, BrowserStep, Extract, TestCase } from './types';
+import type { Assertion, AssertionSuggestionPayload, BrowserStep, Extract, TestCase } from './types';
 const defaults: Omit<TestCase, 'id'> = {
   title: '',
   systemId: '',
@@ -209,6 +211,16 @@ export function CaseEditor({
     setAssertions(value);
     setInvalidAssertionInputs({});
   };
+  // 按最近一次执行的实际响应生成断言建议（带 run:<runId> 来源标记）；
+  // 只填入表单，不自动保存：契约确认仍由人工完成。
+  const [suggestionNotice, setSuggestionNotice] = useState('');
+  const applyAssertionSuggestions = () =>
+    void action.act(async () => {
+      if (!item?.id) return;
+      const payload = await api<AssertionSuggestionPayload>(`/cases/${item.id}/assertion-suggestions`);
+      replaceAssertions(pretty(payload.suggestions));
+      setSuggestionNotice(assertionSuggestionNotice(payload));
+    });
   const parsedTags = tags === form.tags.join(', ') ? form.tags : splitList(tags);
   const timeoutError = form.automation === 'http' ? timeoutSecondsError(form.request.timeout) : '';
   const updateTimeout = (value: number) => {
@@ -656,6 +668,19 @@ export function CaseEditor({
                       invalidInputs={invalidAssertionInputs}
                       onInvalidInputsChange={setInvalidAssertionInputs}
                     />
+                    {form.automation === 'http' && item?.id && (
+                      <div className="stack">
+                        <div>
+                          <Button variant="small" busy={action.busy} onClick={applyAssertionSuggestions}>
+                            按最近执行建议断言
+                          </Button>
+                        </div>
+                        <span className="field-hint">
+                          取该用例最近一次执行的实际响应，生成状态码 / 业务码断言（带来源标记）；建议代表当前行为，应用后请人工确认契约再保存。
+                        </span>
+                        {suggestionNotice && <Alert type="info">{suggestionNotice}</Alert>}
+                      </div>
+                    )}
                     <details className="details">
                       <summary>高级：断言 JSON</summary>
                       <div className="details-content">

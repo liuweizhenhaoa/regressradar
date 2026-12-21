@@ -1,5 +1,5 @@
 import type { CrossPlatformContext } from './crossPlatform.ts';
-import type { RunInput, StringMap } from './types.ts';
+import type { AssertionSuggestionPayload, RunInput, StringMap } from './types.ts';
 export const pretty = (value: unknown) => JSON.stringify(value, null, 2);
 export const splitList = (value: string) => [
   ...new Set(
@@ -423,6 +423,14 @@ export function assertionLabel(value: string): string {
   const split = value.indexOf(': ');
   if (split > 0 && ASSERTION_LABELS[value.slice(0, split)]) return `${ASSERTION_LABELS[value.slice(0, split)]}: ${value.slice(split + 2)}`;
   return value;
+}
+// 应用「按最近执行建议断言」后的提示：说明出处与确认义务，避免把当前行为误当确认契约。
+export function assertionSuggestionNotice(payload: AssertionSuggestionPayload): string {
+  const code =
+    payload.businessCode === null || payload.businessCode === undefined
+      ? ''
+      : `，业务码 ${JSON.stringify(payload.businessCode)}`;
+  return `已按最近执行「${payload.runName || payload.runId}」（${payload.executedAt}）的实际响应填入 ${payload.suggestions.length} 条断言建议：状态码 ${payload.responseStatus}${code}，均带来源标记 run:${payload.runId}。建议代表当前行为而非确认契约，请人工核对后保存，并按需移除「断言待校验」标签。`;
 }
 export function displayResultError(text: string): string {
   if (text === 'Manual, UNIT, or unconfigured automation cannot execute')

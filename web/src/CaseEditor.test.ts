@@ -34,7 +34,14 @@ const validItem = (assertions: Assertion[]): TestCase => ({
   browserSteps: [],
 });
 
-function editor({ item, draft = null }: { item?: TestCase; draft?: string | null } = {}) {
+function editor(
+  {
+    item,
+    draft = null,
+    suggestions = null,
+    suggestionError = '',
+  }: { item?: TestCase; draft?: string | null; suggestions?: unknown; suggestionError?: string } = {},
+) {
   const hookStates = new Map<string, unknown[]>();
   let active: unknown[] = [];
   let cursor = 0;
@@ -59,6 +66,7 @@ function editor({ item, draft = null }: { item?: TestCase; draft?: string | null
   let released = 0;
   let error = '';
   let pending: Promise<void> = Promise.resolve();
+  const apiCalls: string[] = [];
   const ui = Object.fromEntries(
     ['Alert', 'Button', 'EditableTitle', 'Field', 'FormFooter', 'Modal', 'SelectField', 'TextArea', 'TextField'].map((name) => [
       name,
@@ -112,6 +120,13 @@ function editor({ item, draft = null }: { item?: TestCase; draft?: string | null
           return pending;
         },
       }),
+    },
+    './api': {
+      api: async (path: string) => {
+        apiCalls.push(path);
+        if (suggestionError) throw new Error(suggestionError);
+        return suggestions;
+      },
     },
   };
   const exports: Props = {};
@@ -193,10 +208,12 @@ function editor({ item, draft = null }: { item?: TestCase; draft?: string | null
     writes,
     prompts,
     saved,
+    apiCalls,
     elements,
     button,
     field,
     input,
+    settle: () => pending,
     accept: (value: boolean) => {
       accepted = value;
     },
@@ -491,4 +508,64 @@ test('changing timeout clears a stale timeout error from the top alert', async (
   timeoutInput().props.onChange({ target: { value: '60' } });
   assert.equal(view.error, '');
   assert.equal(view.elements().find((element) => element.type === 'Field' && element.props.label === '超时（秒）')?.props.error, '');
+});
+
+const suggestionPayload = {
+  caseId: 'case1',
+  runId: 'run-9',
+  runName: '任务 run-9',
+  executedAt: '2026-12-20T12:00:00+00:00',
+  responseStatus: 200,
+  businessCode: 40000,
+  suggestions: [
+    { type: 'status', expected: 200, op: 'eq', source: 'run:run-9' },
+    { type: 'json', path: 'code', expected: 40000, op: 'eq', source: 'run:run-9' },
+  ],
+  note: '建议取自最近一次执行的实际响应，代表当前行为而非确认契约；请人工核对后保存，并按需移除「断言待校验」标签。',
+};
+
+test('suggest assertions from last run fills rows with source markers and saves them', async () => {
+  const view = editor({ item: validItem([]), suggestions: suggestionPayload });
+  view.button('按最近执行建议断言').onClick();
+  await view.settle();
+  assert.deepEqual(view.apiCalls, ['/cases/case1/assertion-suggestions']);
+  assert.equal(view.error, '');
+  assert.equal(view.field('断言 · JSON 数组').value, domain.pretty(suggestionPayload.suggestions));
+  assert.equal(view.input('断言 2 路径').value, 'code');
+  const notice = view.elements().find((e) => e.type === 'Alert' && e.props.type === 'info' && String(e.props.children).includes('run-9'));
+  assert.ok(notice, 'expected suggestion notice');
+  assert.match(String(notice.props.children), /断言待校验/);
+  assert.match(String(notice.props.children), /当前行为/);
+  assert.equal(view.dirty, true);
+  await view.submit();
+  assert.deepEqual(view.saved[0].assertions, suggestionPayload.suggestions);
+});
+
+test('editing a suggested row keeps its source marker', async () => {
+  const view = editor({ item: validItem([]), suggestions: suggestionPayload });
+  view.button('按最近执行建议断言').onClick();
+  await view.settle();
+  view.input('断言 2 期望值').onChange({ target: { value: '0' } });
+  const rows = JSON.parse(view.field('断言 · JSON 数组').value);
+  assert.equal(rows[1].expected, 0);
+  assert.equal(rows[1].source, 'run:run-9');
+});
+
+test('suggestion fetch failure surfaces the error and keeps current assertions', async () => {
+  const view = editor({
+    item: validItem([{ type: 'status', expected: 200 }]),
+    suggestionError: '该用例尚无带响应的执行记录，请先执行一次再获取断言建议。',
+  });
+  view.button('按最近执行建议断言').onClick();
+  await view.settle();
+  assert.match(view.error, /尚无带响应的执行记录/);
+  assert.deepEqual(JSON.parse(view.field('断言 · JSON 数组').value), [{ type: 'status', expected: 200 }]);
+});
+
+test('suggestion button only appears for saved http cases', () => {
+  const hasButton = (view: ReturnType<typeof editor>) =>
+    view.elements().some((e) => e.type === 'Button' && e.props.children === '按最近执行建议断言');
+  assert.equal(hasButton(editor({})), false);
+  assert.equal(hasButton(editor({ item: { ...validItem([]), automation: 'browser' } })), false);
+  assert.equal(hasButton(editor({ item: validItem([]) })), true);
 });

@@ -105,6 +105,9 @@ class AssertionInput(Input):
     path: Optional[str] = None
     expected: Any = None
     op: Literal['eq', 'ne'] = 'eq'
+    # 断言来源标记（如 run:<runId>）：按最近执行响应生成的建议断言保留出处，
+    # 供人工确认契约时追溯；不影响断言执行语义。
+    source: Optional[Text] = None
 
     @model_validator(mode='after')
     def op_only_for_json(self):

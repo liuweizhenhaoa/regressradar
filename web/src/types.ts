@@ -43,6 +43,18 @@ export interface Assertion {
   path?: string;
   expected: unknown;
   op?: 'eq' | 'ne';
+  // 来源标记（如 run:<runId>）：按最近执行响应生成的建议断言保留出处，供人工确认契约时追溯。
+  source?: string;
+}
+export interface AssertionSuggestionPayload {
+  caseId: string;
+  runId: string;
+  runName: string;
+  executedAt: string;
+  responseStatus: number;
+  businessCode: unknown;
+  suggestions: Assertion[];
+  note: string;
 }
 export interface Extract {
   name: string;
