@@ -42,7 +42,10 @@ import {
   assertionSuggestionNotice,
   runDiffSummary,
   assertionChangeLabel,
+  stabilityQuery,
   stabilitySummary,
+  stabilityWindowNote,
+  stabilityWindows,
   probeBadge,
   probeCellLabel,
   preflightStatus,
@@ -151,6 +154,25 @@ describe('case stability summary', () => {
   it('rounds the pass rate to whole percent', () => {
     const text = stabilitySummary(stabilityFixture({ executions: 3, passed: 2, failed: 1, passRate: 0.6667 }));
     assert.ok(text.includes('通过 2 次（67%）'));
+  });
+});
+
+describe('case stability window', () => {
+  it('maps window choices to query strings, defaulting to recent runs', () => {
+    assert.equal(stabilityQuery('recent'), '?limit=10');
+    assert.equal(stabilityQuery('7d'), '?days=7');
+    assert.equal(stabilityQuery('30d'), '?days=30');
+    assert.equal(stabilityQuery('unknown'), '?limit=10');
+  });
+  it('offers the three window choices in order', () => {
+    assert.deepEqual(
+      stabilityWindows.map((w) => w.id),
+      ['recent', '7d', '30d'],
+    );
+  });
+  it('describes coverage and empty windows in plain language', () => {
+    assert.equal(stabilityWindowNote('7d', 12), '近 7 天窗口 · 覆盖 12 次已完成执行。');
+    assert.equal(stabilityWindowNote('30d', 0), '近 30 天内没有已完成执行，换个窗口或先跑一轮回归。');
   });
 });
 

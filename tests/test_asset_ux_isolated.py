@@ -104,6 +104,9 @@ class AssetUX(unittest.TestCase):
         self.import_result = dict(collectionId='collection', count=1, cases=[], warnings=[], scenarioId='sc1')
         self.stability_items = {'c1': dict(executions=4, passed=3, failed=1, passRate=0.75, flips=1, flaky=False,
                                            recent=['failed', 'passed', 'passed', 'passed'], lastStatus='failed', lastRunId='r1')}
+        self.stability_queries = []
+        self.stability_window_runs = 0
+        self.stability_window_items = {}
         self.probes = []
         self.probe_failed = False
         self.probe_ok = True
@@ -145,7 +148,13 @@ class AssetUX(unittest.TestCase):
             else:
                 body = {'items': {'c1': dict(runId='r1', runName='夹具执行', status=self.last_status, at='2026-01-01T00:00:00Z')}}
         elif path == '/api/cases/stability':
-            body = {'limit': 10, 'runsConsidered': 4, 'items': self.stability_items}
+            query = parse_qs(url.query)
+            self.stability_queries.append(url.query)
+            if 'days' in query:
+                body = {'windowDays': int(query['days'][0]), 'runsConsidered': self.stability_window_runs,
+                        'items': self.stability_window_items}
+            else:
+                body = {'limit': 10, 'runsConsidered': 4, 'items': self.stability_items}
         elif path.startswith('/api/environments/') and path.endswith('/probe') and request.method == 'POST':
             self.probes.append((path, request.post_data_json))
             if self.probe_failed:
@@ -262,6 +271,36 @@ class AssetUX(unittest.TestCase):
         expect(side.get_by_text('执行稳定性', exact=True)).to_be_visible()
         expect(side.get_by_text('疑似不稳定（flaky）用例', exact=False)).to_be_visible()
         expect(side.get_by_text('最新 → 更早', exact=True)).to_be_visible()
+
+    def test_case_stability_window_switch_and_empty_window(self):
+        self.stability_items['c1'] = dict(executions=4, passed=2, failed=2, passRate=0.5, flips=3, flaky=True,
+                                          recent=['passed', 'failed', 'passed', 'failed'], lastStatus='passed', lastRunId='r1')
+        self.stability_window_runs = 2
+        self.stability_window_items = {'c1': dict(executions=2, passed=1, failed=1, passRate=0.5, flips=1, flaky=False,
+                                                  recent=['passed', 'failed'], lastStatus='passed', lastRunId='r9')}
+        self.go('/cases')
+        rows = self.main.locator('tbody tr')
+        expect(rows.first.get_by_text('不稳定 · 失败先复跑', exact=True)).to_be_visible()
+        rows.first.get_by_role('button', name='订单查询成功', exact=True).click()
+        side = self.main.locator('.md-side')
+        window = side.get_by_role('combobox', name='统计窗口', exact=True)
+        expect(window).to_have_value('recent')
+        window.select_option('7d')
+        expect(side.get_by_text('近 7 天窗口 · 覆盖 2 次已完成执行。', exact=True)).to_be_visible()
+        expect(side.get_by_text('最近 2 次执行', exact=False)).to_be_visible()
+        self.assertIn('days=7', self.stability_queries)
+        # 空窗口：全局提示 + 该用例无画像提示，列表 flaky 标签跟随窗口消失。
+        self.stability_window_runs = 0
+        self.stability_window_items = {}
+        window.select_option('30d')
+        expect(side.get_by_text('近 30 天内没有已完成执行，换个窗口或先跑一轮回归。', exact=True)).to_be_visible()
+        expect(side.get_by_text('统计窗口内没有该用例的已完成执行，换个窗口或先跑一轮回归。', exact=True)).to_be_visible()
+        expect(rows.first.get_by_text('不稳定 · 失败先复跑', exact=True)).to_have_count(0)
+        self.assertIn('days=30', self.stability_queries)
+        window.select_option('recent')
+        expect(side.get_by_text('最近 4 次执行', exact=False)).to_be_visible()
+        expect(side.get_by_text('近 7 天窗口', exact=False)).to_have_count(0)
+        self.assertEqual(self.stability_queries[-1], 'limit=10')
 
     def test_environment_probe_button_and_verified_badge(self):
         self.data['environments'] = [dict(id='e1', name='订单环境', systemId='s1', baseUrl='http://orders.test',

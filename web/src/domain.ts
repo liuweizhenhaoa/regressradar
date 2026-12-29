@@ -444,6 +444,22 @@ export function stabilitySummary(item: CaseStability): string {
   if (item.flaky) return `${base}。结果反复横跳，疑似不稳定（flaky）用例：失败先复跑确认，再判定是否业务回归。`;
   return `${base}。`;
 }
+// 稳定性统计窗口：默认按最近 N 次；时间窗把「当下稳不稳」与更早的历史翻转分开。
+export const stabilityWindows = [
+  { id: 'recent', name: '最近 10 次' },
+  { id: '7d', name: '近 7 天' },
+  { id: '30d', name: '近 30 天' },
+];
+export function stabilityQuery(window: string): string {
+  if (window === '7d') return '?days=7';
+  if (window === '30d') return '?days=30';
+  return '?limit=10';
+}
+export function stabilityWindowNote(window: string, runsConsidered: number): string {
+  const label = window === '7d' ? '近 7 天' : '近 30 天';
+  if (!runsConsidered) return `${label}内没有已完成执行，换个窗口或先跑一轮回归。`;
+  return `${label}窗口 · 覆盖 ${runsConsidered} 次已完成执行。`;
+}
 // 环境连通性徽标：未配置 / 未验证 / 已验证 / 失败四态，失败原因在详情里给全文。
 export function probeBadge(baseUrl: string, probe?: EnvironmentProbe): string {
   if (!baseUrl) return '缺少基础地址';

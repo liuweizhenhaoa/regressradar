@@ -21,10 +21,10 @@ def _seed_case(store, identifier):
     return case
 
 
-def _seed_run(store, identifier, status, created, results, hours=0):
+def _seed_run(store, identifier, status, created, results, hours=0, finished=True):
     stamp = _ago(hours=hours)
     run = {'id': identifier, 'name': '任务 ' + identifier, 'status': status, 'environmentId': 'env',
-           'createdAt': stamp, 'startedAt': stamp, 'finishedAt': stamp,
+           'createdAt': stamp, 'startedAt': stamp, 'finishedAt': stamp if finished else None,
            'cancelRequested': False, 'stats': {'total': len(results), 'passed': 0, 'failed': 0, 'blocked': 0},
            'caseIds': [], 'scenarioIds': [], 'snapshot': {}, 'results': results, 'logs': []}
     with store.engine.begin() as conn:
@@ -173,3 +173,61 @@ def test_recent_capped_at_ten(tmp_path):
         assert item['executions'] == 12
         assert len(item['recent']) == 10
         assert item['lastRunId'] == 'r11'
+
+
+def test_days_window_filters_old_runs_and_ignores_limit(tmp_path):
+    app, client = _app(tmp_path)
+    with client:
+        store = app.state.store
+        _seed_case(store, 'a')
+        _seed_run(store, 'r1', 'failed', 1000.0, [_result('a', 'failed')], hours=24 * 20)
+        _seed_run(store, 'r2', 'passed', 2000.0, [_result('a', 'passed')], hours=24 * 10)
+        _seed_run(store, 'r3', 'failed', 3000.0, [_result('a', 'failed')], hours=24 * 3)
+        _seed_run(store, 'r4', 'passed', 4000.0, [_result('a', 'passed')], hours=2)
+        payload = client.get('/api/cases/stability?days=7').json()
+        # 时间窗只看近 7 天：r3/r4；limit 在窗口模式下被忽略。
+        assert payload == {'windowDays': 7, 'runsConsidered': 2,
+                           'items': {'a': dict(executions=2, passed=1, failed=1, passRate=0.5, flips=1,
+                                               flaky=False, recent=['passed', 'failed'],
+                                               lastStatus='passed', lastRunId='r4')}}
+        assert client.get('/api/cases/stability?days=7&limit=2').json()['runsConsidered'] == 2
+        wide = client.get('/api/cases/stability?days=30').json()
+        assert wide['windowDays'] == 30 and wide['runsConsidered'] == 4
+        # 30 天窗口把历史翻转算回来：failed→passed→failed→passed，flips=3，flaky。
+        assert wide['items']['a']['flips'] == 3 and wide['items']['a']['flaky'] is True
+        # 不带 days 保持原「最近 N 次」契约。
+        assert 'limit' in client.get('/api/cases/stability').json()
+
+
+def test_days_clamping_and_validation(tmp_path):
+    app, client = _app(tmp_path)
+    with client:
+        store = app.state.store
+        _seed_case(store, 'a')
+        _seed_run(store, 'r1', 'passed', 1000.0, [_result('a', 'passed')], hours=2)
+        assert client.get('/api/cases/stability?days=0').json()['windowDays'] == 1
+        assert client.get('/api/cases/stability?days=9999').json()['windowDays'] == 365
+        assert client.get('/api/cases/stability?days=1').json()['runsConsidered'] == 1
+        assert client.get('/api/cases/stability?days=abc').status_code == 422
+
+
+def test_days_empty_window_returns_no_items(tmp_path):
+    app, client = _app(tmp_path)
+    with client:
+        store = app.state.store
+        _seed_case(store, 'a')
+        _seed_run(store, 'r1', 'passed', 1000.0, [_result('a', 'passed')], hours=24 * 10)
+        assert client.get('/api/cases/stability?days=7').json() == {
+            'windowDays': 7, 'runsConsidered': 0, 'items': {}}
+
+
+def test_days_window_falls_back_to_created_at(tmp_path):
+    app, client = _app(tmp_path)
+    with client:
+        store = app.state.store
+        _seed_case(store, 'a')
+        # 遗留记录缺 finishedAt：窗口模式退回 createdAt；默认模式维持原语义跳过。
+        _seed_run(store, 'legacy', 'passed', 1000.0, [_result('a', 'passed')], hours=2, finished=False)
+        payload = client.get('/api/cases/stability?days=7').json()
+        assert payload['runsConsidered'] == 1 and payload['items']['a']['lastRunId'] == 'legacy'
+        assert client.get('/api/cases/stability').json()['runsConsidered'] == 0

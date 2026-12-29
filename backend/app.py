@@ -1129,23 +1129,36 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
         return {'items': items}
 
     @application.get('/api/cases/stability')
-    async def case_stability(request: Request, limit: int = 10):
+    async def case_stability(request: Request, limit: int = 10, days: Optional[int] = None):
         """按最近 N 次已完成执行聚合用例稳定性：通过率、通过/失败翻转与 flaky 标记。
 
         只统计 passed/failed/error/blocked 的用例级结果（场景步骤按用例展开，
         同一 run 内重复出现按最后一条计）；skipped/cancelled 不参与。
         flips 为按时间排序后通过与非通过之间的切换次数；flips>=2 记为 flaky
         （失败后又能通过，说明失败未必是业务回归）。只读统计，不改任何数据。
+
+        可选 days（钳制 1–365）：改为按时间窗聚合窗口内全部已完成执行（忽略 limit），
+        响应带 windowDays 而不带 limit；窗口按 finishedAt（缺失退回 createdAt）
+        与当前 UTC 时间比较，把「当下稳不稳」与更早的历史翻转分开。
         """
         store = request.app.state.store
         window = max(2, min(50, limit))
+        window_days = max(1, min(365, days)) if days is not None else None
+        cutoff = datetime.now(timezone.utc) - timedelta(days=window_days) if window_days is not None else None
         cases = {c['id'] for c in store.list('cases')}
         history = {}
         considered = 0
         for run in store.iter_runs(statuses=('passed', 'failed', 'error')):
+            stamp = run.get('finishedAt')
+            if window_days is not None and not stamp:
+                stamp = run.get('createdAt')
             try:
-                when = datetime.fromisoformat(run.get('finishedAt'))
+                when = datetime.fromisoformat(stamp)
             except (TypeError, ValueError):
+                continue
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            if cutoff is not None and when < cutoff:
                 continue
             considered += 1
             per_run = {}
@@ -1158,7 +1171,7 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
                         per_run[case_id] = status
             for case_id, status in per_run.items():
                 history.setdefault(case_id, []).append((when, status, run['id']))
-            if considered >= window:
+            if cutoff is None and considered >= window:
                 break
         items = {}
         for case_id, records in history.items():
@@ -1172,7 +1185,9 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
                               'passRate': round(passed / total, 4), 'flips': flips, 'flaky': flips >= 2,
                               'recent': statuses[-10:][::-1], 'lastStatus': statuses[-1],
                               'lastRunId': records[-1][2]}
-        return {'limit': window, 'runsConsidered': considered, 'items': items}
+        if window_days is None:
+            return {'limit': window, 'runsConsidered': considered, 'items': items}
+        return {'windowDays': window_days, 'runsConsidered': considered, 'items': items}
 
     @application.get('/api/cases/{identifier}/assertion-suggestions')
     async def case_assertion_suggestions(identifier: str, request: Request):

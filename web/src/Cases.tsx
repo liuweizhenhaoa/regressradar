@@ -14,7 +14,10 @@ import {
   isDynamicVariable,
   referencedVariables,
   relativeTime,
+  stabilityQuery,
   stabilitySummary,
+  stabilityWindowNote,
+  stabilityWindows,
   toggleId,
   variableSources,
 } from './domain';
@@ -38,7 +41,7 @@ import {
   useBackToList,
   useSelection,
 } from './ui';
-import type { CaseStability, TestCase } from './types';
+import type { CaseStability, CaseStabilityMeta, TestCase } from './types';
 type LastRun = { runId: string; runName: string; status: string; at: string };
 const SKELETON_MARKERS = new Set(['断言待校验', '骨架用例', 'skeleton', 'assertions-pending']);
 const isSkeletonCase = (item: TestCase) => item.tags.some((tag) => SKELETON_MARKERS.has(tag.trim().toLowerCase()) || SKELETON_MARKERS.has(tag.trim()));
@@ -85,6 +88,9 @@ export function CasesPage() {
   const [lastRunRetry, setLastRunRetry] = useState(0);
   const [stability, setStability] = useState<Record<string, CaseStability>>({});
   const [stabilityError, setStabilityError] = useState('');
+  // 统计窗口：recent=最近 10 次（默认）；7d/30d=时间窗，把当下稳定性与历史翻转分开。
+  const [stabilityWindow, setStabilityWindow] = useState('recent');
+  const [stabilityMeta, setStabilityMeta] = useState<CaseStabilityMeta>({ runsConsidered: 0 });
   const [showSecondary, setShowSecondary] = useState(false);
   const runRevision = data.runs.map((r) => `${r.id}:${r.status}:${r.finishedAt || ''}`).join('|');
   useEffect(() => {
@@ -102,15 +108,19 @@ export function CasesPage() {
         if (!controller.signal.aborted) setLastRunLoading(false);
       });
     setStabilityError('');
-    api<{ items: Record<string, CaseStability> }>('/cases/stability', { signal: controller.signal })
+    api<CaseStabilityMeta & { items: Record<string, CaseStability> }>(`/cases/stability${stabilityQuery(stabilityWindow)}`, {
+      signal: controller.signal,
+    })
       .then((r) => {
-        if (!controller.signal.aborted) setStability(r.items);
+        if (controller.signal.aborted) return;
+        setStability(r.items);
+        setStabilityMeta({ runsConsidered: r.runsConsidered, limit: r.limit, windowDays: r.windowDays });
       })
       .catch((e) => {
         if (!controller.signal.aborted) setStabilityError(e instanceof Error ? e.message : '无法获取稳定性统计');
       });
     return () => controller.abort();
-  }, [data.runCounts.total, data.runCounts.active, runRevision, lastRunRetry]);
+  }, [data.runCounts.total, data.runCounts.active, runRevision, lastRunRetry, stabilityWindow]);
   const filter = {
     query: params.get('q') || '',
     systemId: params.get('system') || '',
@@ -531,6 +541,9 @@ export function CasesPage() {
               lastRunError={lastRunError}
               stability={stability[focus.id]}
               stabilityError={stabilityError}
+              stabilityWindow={stabilityWindow}
+              stabilityMeta={stabilityMeta}
+              onStabilityWindow={setStabilityWindow}
               onRetryLastRun={() => setLastRunRetry((n) => n + 1)}
               onEdit={() => setEditing(focus)}
               onQuick={() => setQuick(focus)}
@@ -605,6 +618,9 @@ function CaseSide({
   lastRunError,
   stability,
   stabilityError,
+  stabilityWindow,
+  stabilityMeta,
+  onStabilityWindow,
   onRetryLastRun,
   onEdit,
   onQuick,
@@ -617,6 +633,9 @@ function CaseSide({
   lastRunError: string;
   stability?: CaseStability;
   stabilityError: string;
+  stabilityWindow: string;
+  stabilityMeta: CaseStabilityMeta;
+  onStabilityWindow: (value: string) => void;
   onRetryLastRun: () => void;
   onEdit: () => void;
   onQuick: () => void;
@@ -729,23 +748,33 @@ function CaseSide({
         )}
       </Panel>
       <Panel title="执行稳定性">
-        {lastRunLoading ? (
-          <p className="muted text-sm">正在统计最近执行…</p>
-        ) : stabilityError ? (
-          <Alert>稳定性加载失败：{stabilityError}</Alert>
-        ) : stability ? (
-          <div className="stack">
-            <p className="text-sm">{stabilitySummary(stability)}</p>
-            <div className="inline">
-              {stability.recent.map((status, index) => (
-                <Badge key={index} value={status} />
-              ))}
-              <span className="muted text-sm">最新 → 更早</span>
+        <div className="stack">
+          <SelectField label="统计窗口" value={stabilityWindow} onChange={onStabilityWindow} options={stabilityWindows} />
+          {stabilityWindow !== 'recent' && (
+            <p className="muted text-sm">{stabilityWindowNote(stabilityWindow, stabilityMeta.runsConsidered)}</p>
+          )}
+          {lastRunLoading ? (
+            <p className="muted text-sm">正在统计最近执行…</p>
+          ) : stabilityError ? (
+            <Alert>稳定性加载失败：{stabilityError}</Alert>
+          ) : stability ? (
+            <div className="stack">
+              <p className="text-sm">{stabilitySummary(stability)}</p>
+              <div className="inline">
+                {stability.recent.map((status, index) => (
+                  <Badge key={index} value={status} />
+                ))}
+                <span className="muted text-sm">最新 → 更早</span>
+              </div>
             </div>
-          </div>
-        ) : (
-          <p className="muted text-sm">暂无已完成的执行记录，执行后这里会给出通过率与稳定性。</p>
-        )}
+          ) : (
+            <p className="muted text-sm">
+              {stabilityWindow === 'recent'
+                ? '暂无已完成的执行记录，执行后这里会给出通过率与稳定性。'
+                : '统计窗口内没有该用例的已完成执行，换个窗口或先跑一轮回归。'}
+            </p>
+          )}
+        </div>
       </Panel>
       <Panel title={`关联场景 · ${scenarios.length}`}>
         {scenarios.length ? (

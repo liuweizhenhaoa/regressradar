@@ -233,6 +233,12 @@ export interface CaseStability {
   lastStatus: string;
   lastRunId: string;
 }
+// 稳定性聚合口径回显：默认 limit 模式；days 时间窗模式带 windowDays（忽略 limit）。
+export interface CaseStabilityMeta {
+  runsConsidered: number;
+  limit?: number;
+  windowDays?: number;
+}
 export interface AcceptanceStats extends RunStats {
   excluded: number;
   skeletonTotal: number;
