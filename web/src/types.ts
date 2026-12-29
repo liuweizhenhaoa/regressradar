@@ -250,8 +250,8 @@ export interface Run {
   acceptanceStats?: AcceptanceStats;
   capabilitySummary?: CapabilitySummaryGroup[];
   configurationChanges?: string[];
-  // 历史执行快照（脱敏后返回）；重试预检只消费其中的环境基础地址。
-  snapshot?: { environment?: { baseUrl?: string } };
+  // 重试继承的原快照环境地址最小投影（快照子树本身不对外）；重试预检据此对准原地址。
+  retryEnvironment?: { baseUrl?: string };
 }
 export type RunSummary = Pick<
   Run,

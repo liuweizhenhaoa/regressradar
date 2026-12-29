@@ -357,6 +357,11 @@ def test_public_run_redacts_nested_secrets_and_retry_uses_snapshot(client):
     assert store.update_run(run)
     public = client.get('/api/runs/' + run['id']).text
     assert 'environment-super-secret' not in public and 'private-header' not in public and 'snapshot' not in public
+    detail = client.get('/api/runs/' + run['id']).json()
+    # 重试预检消费的最小投影：只有原快照 baseUrl，不含快照其余内容。
+    assert detail['retryEnvironment'] == {'baseUrl': store.get('environments', env['id'])['baseUrl']}
+    legacy = store.create_run({key: value for key, value in payload.items() if key != 'snapshot'})
+    assert client.get('/api/runs/' + legacy['id']).json()['retryEnvironment'] == {'baseUrl': ''}
     client.put('/api/cases/' + case['id'], json=dict(case, title='Edited later'))
     retry = post(client, 'runs/' + run['id'] + '/retry', {})
     assert retry['id'] != run['id']

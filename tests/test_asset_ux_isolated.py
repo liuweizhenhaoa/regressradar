@@ -329,7 +329,7 @@ class AssetUX(unittest.TestCase):
             stats=dict(total=1, passed=0, failed=1, blocked=0),
             results=[dict(id='res1', caseId='c1', name='订单查询成功', status='failed',
                           durationMs=5, assertions=[], logs=[], error='无法连通目标地址')],
-            snapshot=dict(environment=dict(id='e1', baseUrl=snapshot_base_url)))
+            retryEnvironment=dict(baseUrl=snapshot_base_url))
 
     def test_retry_preflight_gates_unreachable_snapshot_until_acknowledged(self):
         self.data['environments'] = [dict(id='e1', name='订单环境', systemId='s1', baseUrl='http://current.test',

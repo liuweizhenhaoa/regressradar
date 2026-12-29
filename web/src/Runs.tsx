@@ -1059,7 +1059,7 @@ export function RunDetail() {
   const [diffBusy, setDiffBusy] = useState(false);
   // 重试继承原环境快照：预检必须对准快照地址而非当前环境配置（覆盖探测不写环境摘要）。
   // 环境记录已删或快照无地址时跳过预检，仅提示不阻断重试。
-  const retrySnapshotBaseUrl = run?.snapshot?.environment?.baseUrl || '';
+  const retrySnapshotBaseUrl = run?.retryEnvironment?.baseUrl || '';
   const retryEnv = data.environments.find((e) => e.id === run?.environmentId);
   const retryPreflight = usePreflight(
     retryEnv,

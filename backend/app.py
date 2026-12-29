@@ -1233,6 +1233,9 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
         public = _public(store, annotated)
         public['capabilitySummary'] = capability_summary(public.get('results', []), _case_capability_index(store, raw))
         public['configurationChanges'] = _configuration_changes(store, raw)
+        # 重试预检需要原快照地址：只暴露 baseUrl 最小投影，快照子树本身仍不对外。
+        snapshot_env = (raw.get('snapshot') or {}).get('environment') or {}
+        public['retryEnvironment'] = {'baseUrl': snapshot_env.get('baseUrl') or ''}
         return public
 
     @application.get('/api/runs/{identifier}/diff')
