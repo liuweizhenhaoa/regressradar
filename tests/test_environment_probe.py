@@ -129,6 +129,63 @@ def test_probe_invalidated_when_base_url_changes(client, target):
     assert 'probe' not in updated
 
 
+def test_override_probes_given_url_without_persisting(client, target):
+    # 快照预检：环境当前地址不可达，覆盖地址可达；只探测覆盖目标且不写摘要。
+    env = _env(client, 'http://127.0.0.1:{}'.format(_closed_port()))
+    response = client.post('/api/environments/{}/probe'.format(env['id']), json={'baseUrl': target})
+    assert response.status_code == 200
+    result = response.json()
+    assert result['ok'] is True and result['status'] == 200 and result['baseUrl'] == target
+    stored = client.get('/api/environments/{}'.format(env['id'])).json()
+    assert 'probe' not in stored
+
+
+def test_override_unreachable_keeps_existing_summary(client, target):
+    env = _env(client, target)
+    assert client.post('/api/environments/{}/probe'.format(env['id'])).json()['ok'] is True
+    result = client.post('/api/environments/{}/probe'.format(env['id']),
+                         json={'baseUrl': 'http://127.0.0.1:{}'.format(_closed_port())}).json()
+    assert result['ok'] is False and '无法连通目标地址' in result['message']
+    stored = client.get('/api/environments/{}'.format(env['id'])).json()
+    assert stored['probe']['ok'] is True
+
+
+def test_override_equal_to_record_still_skips_persistence(client, target):
+    env = _env(client, target)
+    result = client.post('/api/environments/{}/probe'.format(env['id']), json={'baseUrl': target}).json()
+    assert result['ok'] is True and result['baseUrl'] == target
+    stored = client.get('/api/environments/{}'.format(env['id'])).json()
+    assert 'probe' not in stored
+
+
+def test_override_works_when_record_has_no_base_url(client, target):
+    env = _env(client, '')
+    result = client.post('/api/environments/{}/probe'.format(env['id']), json={'baseUrl': target}).json()
+    assert result['ok'] is True and result['baseUrl'] == target
+    stored = client.get('/api/environments/{}'.format(env['id'])).json()
+    assert 'probe' not in stored
+
+
+def test_invalid_override_rejected_with_422(client, target):
+    env = _env(client, target)
+    for bad in ('ftp://example.invalid', 'not-a-url', ''):
+        response = client.post('/api/environments/{}/probe'.format(env['id']), json={'baseUrl': bad})
+        assert response.status_code == 422
+        assert 'HTTP(S) URL' in response.json()['detail']
+    stored = client.get('/api/environments/{}'.format(env['id'])).json()
+    assert 'probe' not in stored
+
+
+def test_empty_body_keeps_legacy_persisting_behavior(client, target):
+    env = _env(client, target)
+    response = client.post('/api/environments/{}/probe'.format(env['id']), content=b'')
+    assert response.status_code == 200
+    result = response.json()
+    assert result['ok'] is True and result['baseUrl'] == target
+    stored = client.get('/api/environments/{}'.format(env['id'])).json()
+    assert stored['probe'] == {key: result[key] for key in ('ok', 'status', 'latencyMs', 'at')}
+
+
 def test_probe_does_not_send_auth_headers(client):
     seen = []
 

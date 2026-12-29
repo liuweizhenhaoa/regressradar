@@ -9,6 +9,7 @@ import {
   hasCrossPlatformContext,
 } from './crossPlatform.ts';
 import { QuickRun } from './QuickRun';
+import { PreflightNotice, usePreflight } from './preflight';
 import {
   durationLabel,
   formatMs,
@@ -1056,6 +1057,15 @@ export function RunDetail() {
   const [diff, setDiff] = useState<RunDiff | null>(null);
   const [diffError, setDiffError] = useState('');
   const [diffBusy, setDiffBusy] = useState(false);
+  // 重试继承原环境快照：预检必须对准快照地址而非当前环境配置（覆盖探测不写环境摘要）。
+  // 环境记录已删或快照无地址时跳过预检，仅提示不阻断重试。
+  const retrySnapshotBaseUrl = run?.snapshot?.environment?.baseUrl || '';
+  const retryEnv = data.environments.find((e) => e.id === run?.environmentId);
+  const retryPreflight = usePreflight(
+    retryEnv,
+    retryConfirm && !!retryEnv && !!retrySnapshotBaseUrl,
+    retrySnapshotBaseUrl || undefined,
+  );
   // 默认不展开任何折叠区；换任务时把上一任务展开的项收起，避免串台。
   const openedRunId = useRef('');
   const firstBadResult = run?.results.find((r) => badStatus(r.status))?.id;
@@ -1175,6 +1185,7 @@ export function RunDetail() {
     : '';
   const retryFailed = () =>
     action.act(async () => {
+      if (retryPreflight.blocked) return;
       const next = await mutate<Run>(`/runs/${run.id}/retry`);
       setRetryConfirm(false);
       notify(next.id === id ? '已重试失败项' : '已创建重试任务');
@@ -1664,13 +1675,35 @@ export function RunDetail() {
             <Alert>{action.error}</Alert>
             <p>仅重试原任务的失败 / 错误项；场景失败时会按原场景快照重跑。不会读取源用例的改动，也不会读取源场景的改动。</p>
             <p>继承原任务的环境快照、并发数、重试次数与失败即停设置，不使用当前环境配置或最近一次执行偏好。</p>
+            {retryEnv && retrySnapshotBaseUrl ? (
+              <>
+                <p className="text-sm muted">
+                  预检目标（原快照地址）：{retrySnapshotBaseUrl}
+                  {retryEnv.baseUrl && retryEnv.baseUrl !== retrySnapshotBaseUrl
+                    ? `；当前环境配置为 ${retryEnv.baseUrl}，重试不会使用它`
+                    : ''}
+                </p>
+                <PreflightNotice preflight={retryPreflight} />
+              </>
+            ) : (
+              <Alert type="info">
+                {!retryEnv
+                  ? '原环境记录已删除，无法预检连通性；重试仍使用原快照地址，请自行确认目标服务可用。'
+                  : '原任务没有环境快照地址，跳过连通性预检。'}
+              </Alert>
+            )}
             <Alert type="warning">仍会访问真实目标并可能产生业务数据。若要验证刚修改的用例或环境，请取消并选择「按最新配置重跑」。</Alert>
           </div>
           <div className="modal-footer">
             <Button disabled={action.busy} onClick={() => setRetryConfirm(false)}>
               取消
             </Button>
-            <Button variant="primary" busy={action.busy} onClick={() => void retryFailed()}>
+            <Button
+              variant="primary"
+              busy={action.busy}
+              disabled={action.busy || retryPreflight.blocked}
+              onClick={() => void retryFailed()}
+            >
               按原快照重试失败项
             </Button>
           </div>

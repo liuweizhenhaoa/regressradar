@@ -108,6 +108,8 @@ class AssetUX(unittest.TestCase):
         self.probe_failed = False
         self.probe_ok = True
         self.runs_created = []
+        self.retries_created = []
+        self.last_retry_run = None
         self.unexpected = []
         self.context = self.browser.new_context(viewport=dict(width=1440, height=1000))
         self.context.route('**/*', self.route)
@@ -144,7 +146,7 @@ class AssetUX(unittest.TestCase):
         elif path == '/api/cases/stability':
             body = {'limit': 10, 'runsConsidered': 4, 'items': self.stability_items}
         elif path.startswith('/api/environments/') and path.endswith('/probe') and request.method == 'POST':
-            self.probes.append(path)
+            self.probes.append((path, request.post_data_json))
             if self.probe_failed:
                 status, body = 503, {'detail': '夹具暂不可用'}
             elif not self.probe_ok:
@@ -153,11 +155,26 @@ class AssetUX(unittest.TestCase):
             else:
                 body = {'ok': True, 'status': 200, 'latencyMs': 8, 'at': '2026-12-29T00:00:00Z',
                         'message': '目标可达：HTTP 200（8 ms）。任何 HTTP 响应都说明网络连通；401/404 等属业务状态码，不影响连通性判定。'}
-            if status == 200:
+            # 与真实后端一致：带 baseUrl 覆盖（快照预检）只探测，不写回环境摘要。
+            if status == 200 and not (request.post_data_json or {}).get('baseUrl'):
                 env_id = path.split('/')[3]
                 for env in self.data['environments']:
                     if env['id'] == env_id:
                         env['probe'] = {k: body[k] for k in ('ok', 'status', 'latencyMs', 'at')}
+        elif path == '/api/runs/r1' and request.method == 'GET':
+            body = copy.deepcopy(self.data['runs'][0])
+        elif path == '/api/runs/r1/retry' and request.method == 'POST':
+            self.retries_created.append(request.post_data_json)
+            self.last_retry_run = dict(
+                id='r10', name='夹具执行 (retry)', status='passed', environmentId='e1',
+                createdAt='2026-12-29T00:01:00Z', finishedAt='2026-12-29T00:02:00Z',
+                caseIds=['c1'], scenarioIds=[], logs=[],
+                stats=dict(total=1, passed=1, failed=0, blocked=0),
+                results=[dict(id='res2', caseId='c1', name='订单查询成功', status='passed',
+                              durationMs=5, assertions=[], logs=[])])
+            body = copy.deepcopy(self.last_retry_run)
+        elif path == '/api/runs/r10' and request.method == 'GET':
+            body = copy.deepcopy(self.last_retry_run)
         elif path == '/api/runs' and request.method == 'POST':
             self.runs_created.append(request.post_data_json)
             body = dict(self.data['runs'][0], id='r9', name='预检验证执行', status='passed',
@@ -303,6 +320,65 @@ class AssetUX(unittest.TestCase):
         expect(self.main.get_by_text('无基础地址', exact=True).first).to_be_visible()
         self.assertEqual(len(self.probes), 2)
         expect(self.page.get_by_text('批量连通性测试完成：可达 2 · 不可达 0（共 2 个环境）', exact=True)).to_be_visible()
+
+    def _failed_run_with_snapshot(self, snapshot_base_url):
+        self.data['runs'][0] = dict(
+            id='r1', name='夹具执行', status='failed', environmentId='e1',
+            createdAt='2026-01-01T00:00:00Z', finishedAt='2026-01-01T00:01:00Z',
+            caseIds=['c1'], scenarioIds=[], logs=[],
+            stats=dict(total=1, passed=0, failed=1, blocked=0),
+            results=[dict(id='res1', caseId='c1', name='订单查询成功', status='failed',
+                          durationMs=5, assertions=[], logs=[], error='无法连通目标地址')],
+            snapshot=dict(environment=dict(id='e1', baseUrl=snapshot_base_url)))
+
+    def test_retry_preflight_gates_unreachable_snapshot_until_acknowledged(self):
+        self.data['environments'] = [dict(id='e1', name='订单环境', systemId='s1', baseUrl='http://current.test',
+                                          variables={}, secretKeys=[], changeLog=[])]
+        self._failed_run_with_snapshot('http://snapshot.test')
+        self.probe_ok = False
+        self.go('/runs/r1')
+        self.main.get_by_role('button', name='按原快照重试失败项', exact=True).click()
+        modal = self.page.get_by_role('dialog')
+        expect(modal.get_by_text('预检目标（原快照地址）：http://snapshot.test', exact=False)).to_be_visible()
+        expect(modal.get_by_text('当前环境配置为 http://current.test，重试不会使用它', exact=False)).to_be_visible()
+        expect(modal.get_by_text('无法连通目标地址（ConnectError）', exact=False)).to_be_visible()
+        submit = modal.get_by_role('button', name='按原快照重试失败项', exact=True)
+        expect(submit).to_be_disabled()
+        self.assertEqual(len(self.retries_created), 0)
+        modal.get_by_label('我已知晓环境不可达，仍要创建执行（结果可能全部失败）').check()
+        expect(submit).to_be_enabled()
+        submit.click()
+        self.assertEqual(len(self.retries_created), 1)
+        # 预检对准快照地址，且覆盖探测不写回环境记录摘要。
+        self.assertEqual(self.probes[-1], ('/api/environments/e1/probe', {'baseUrl': 'http://snapshot.test'}))
+        self.assertNotIn('probe', self.data['environments'][0])
+
+    def test_retry_preflight_pass_allows_retry_without_persisting(self):
+        self.data['environments'] = [dict(id='e1', name='订单环境', systemId='s1', baseUrl='http://orders.test',
+                                          variables={}, secretKeys=[], changeLog=[])]
+        self._failed_run_with_snapshot('http://orders.test')
+        self.go('/runs/r1')
+        self.main.get_by_role('button', name='按原快照重试失败项', exact=True).click()
+        modal = self.page.get_by_role('dialog')
+        expect(modal.get_by_text('连通性预检通过：HTTP 200', exact=False)).to_be_visible()
+        submit = modal.get_by_role('button', name='按原快照重试失败项', exact=True)
+        expect(submit).to_be_enabled()
+        submit.click()
+        self.assertEqual(len(self.retries_created), 1)
+        self.assertEqual(self.probes[-1][1], {'baseUrl': 'http://orders.test'})
+        self.assertNotIn('probe', self.data['environments'][0])
+
+    def test_retry_without_env_record_skips_preflight_with_note(self):
+        self._failed_run_with_snapshot('http://snapshot.test')
+        self.go('/runs/r1')
+        self.main.get_by_role('button', name='按原快照重试失败项', exact=True).click()
+        modal = self.page.get_by_role('dialog')
+        expect(modal.get_by_text('原环境记录已删除，无法预检连通性', exact=False)).to_be_visible()
+        submit = modal.get_by_role('button', name='按原快照重试失败项', exact=True)
+        expect(submit).to_be_enabled()
+        self.assertEqual(len(self.probes), 0)
+        submit.click()
+        self.assertEqual(len(self.retries_created), 1)
 
     def test_cases_progressive_columns_and_actions(self):
         self.go('/cases')

@@ -250,6 +250,8 @@ export interface Run {
   acceptanceStats?: AcceptanceStats;
   capabilitySummary?: CapabilitySummaryGroup[];
   configurationChanges?: string[];
+  // 历史执行快照（脱敏后返回）；重试预检只消费其中的环境基础地址。
+  snapshot?: { environment?: { baseUrl?: string } };
 }
 export type RunSummary = Pick<
   Run,

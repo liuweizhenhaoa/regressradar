@@ -1442,10 +1442,22 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
 
         任何 HTTP 响应（含 401/404/5xx）都说明网络可达；连接失败/超时才判不可达。
         结果摘要持久化到环境记录的 probe 字段供界面回显，不写变更日志。
+        可选 body {"baseUrl": ...} 覆盖探测目标（供历史执行快照的预检对准原地址）；
+        覆盖时只探测、不持久化摘要，避免把快照地址的连通状态写进环境当前记录。
         """
         store = request.app.state.store
         environment = _required(store, 'environments', identifier, 404)
-        base = (environment.get('baseUrl') or '').strip()
+        override = None
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if isinstance(body, dict) and 'baseUrl' in body:
+            override = str(body.get('baseUrl') or '').strip()
+            parts = urlsplit(override)
+            if parts.scheme not in ('http', 'https') or not parts.hostname:
+                raise HTTPException(422, '覆盖地址不是合法的 HTTP(S) URL：请检查协议头与主机名后重试。')
+        base = override if override is not None else (environment.get('baseUrl') or '').strip()
         checked_at = timestamp()
         if not base:
             result = {'ok': False, 'status': None, 'latencyMs': None, 'at': checked_at,
@@ -1474,11 +1486,13 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
                 result = {'ok': False, 'status': None, 'latencyMs': latency, 'at': checked_at,
                           'message': '无法连通目标地址（{}）：请确认目标服务已启动、端口正确、容器网络可达。{}'.format(
                               type(exc).__name__, hint)}
-        async with request.app.state.mutation_lock:
-            current = store.get('environments', identifier)
-            if current is not None:
-                current['probe'] = {key: result[key] for key in ('ok', 'status', 'latencyMs', 'at')}
-                store.put('environments', current)
+        result['baseUrl'] = base
+        if override is None:
+            async with request.app.state.mutation_lock:
+                current = store.get('environments', identifier)
+                if current is not None:
+                    current['probe'] = {key: result[key] for key in ('ok', 'status', 'latencyMs', 'at')}
+                    store.put('environments', current)
         return result
 
     @application.post('/api/maintenance/cleanup')

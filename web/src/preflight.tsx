@@ -7,7 +7,8 @@ import type { Environment, EnvironmentProbe } from './types';
 // 执行前自动连通性预检：进入执行配置（或打开快速执行）且选中带基础地址的环境时，
 // 自动调用只读 probe 端点；不可达时须显式勾选知晓风险才放行提交。
 // 预检请求本身失败（如后端暂不可用）不阻断执行，只提示稍后重试。
-export function usePreflight(environment: Environment | undefined, active: boolean) {
+// baseUrlOverride 供「按原快照重试」对准历史快照地址：带覆盖的探测不持久化摘要。
+export function usePreflight(environment: Environment | undefined, active: boolean, baseUrlOverride?: string) {
   const { mutate } = useStore();
   const [probe, setProbe] = useState<EnvironmentProbe | null>(null);
   const [error, setError] = useState('');
@@ -15,7 +16,7 @@ export function usePreflight(environment: Environment | undefined, active: boole
   const [acknowledged, setAcknowledged] = useState(false);
   const [nonce, setNonce] = useState(0);
   const envId = environment?.id || '';
-  const baseUrl = environment?.baseUrl || '';
+  const baseUrl = baseUrlOverride || environment?.baseUrl || '';
   useEffect(() => {
     setProbe(null);
     setError('');
@@ -28,7 +29,11 @@ export function usePreflight(environment: Environment | undefined, active: boole
     setBusy(true);
     void (async () => {
       try {
-        const result = await mutate<EnvironmentProbe>(`/environments/${encodeURIComponent(envId)}/probe`, undefined, 'POST');
+        const result = await mutate<EnvironmentProbe>(
+          `/environments/${encodeURIComponent(envId)}/probe`,
+          baseUrlOverride ? { baseUrl: baseUrlOverride } : undefined,
+          'POST',
+        );
         if (alive) setProbe(result);
       } catch (e) {
         if (alive) setError(errorMessage(e));
@@ -40,8 +45,9 @@ export function usePreflight(environment: Environment | undefined, active: boole
       alive = false;
     };
     // mutate 会顺带刷新 bootstrap；依赖只取环境标识与地址，避免刷新引发重复探测。
-  }, [envId, baseUrl, active, nonce]);
-  const status = preflightStatus(baseUrl, busy, probe, error);
+  }, [envId, baseUrl, baseUrlOverride, active, nonce]);
+  // 未激活（弹窗未开/步骤未到/环境记录缺失）不参与门禁，恒为 skip。
+  const status = active ? preflightStatus(baseUrl, busy, probe, error) : 'skip';
   return {
     status,
     probe,
