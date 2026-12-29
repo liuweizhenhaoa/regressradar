@@ -15,8 +15,10 @@
 set -euo pipefail
 HOST=github.com
 
-# HEAD 探测：GitHub 首页正文较大，GET 会因下载超时误判；只验证 TLS+响应头即可
-probe() { curl -s -o /dev/null --head --max-time 6 --resolve "$HOST:443:$1" "https://$HOST/"; }
+# HEAD 探测：GitHub 首页正文较大，GET 会因下载超时误判；只验证 TLS+响应头即可。
+# 慢网下 TLS 握手可能超过 6 秒（2026-12-30 夜间两次误判「不可达」，实际 25s 内可完成）：
+# 分两轮探测——第一轮 12s 保持快路径，全部失败再放宽到 25s 复探，避免把可达 IP 误判为不可达。
+probe() { curl -s -o /dev/null --head --max-time "$2" --resolve "$HOST:443:$1" "https://$HOST/"; }
 
 # 候选 IP：系统解析 + AliDNS/DNSPod DoH 的全部 A 记录（GitHub 多 IP，可达性各异，逐个探测择优；
 # DoH 偶尔也会返回被污染的假 IP，靠探测过滤）
@@ -32,11 +34,14 @@ except Exception:
 done )
 candidates=$(printf '%s\n%s\n' "$candidates" "$doh" | awk 'NF && !seen[$0]++')
 ip=""
-for cand in $candidates; do
-  if probe "$cand"; then ip=$cand; break; fi
+for budget in 12 25; do
+  for cand in $candidates; do
+    if probe "$cand" "$budget"; then ip=$cand; break; fi
+  done
+  [ -n "$ip" ] && break
 done
 if [ -z "$ip" ]; then
-  echo "github.com 不可达（已探测候选 IP：$(echo $candidates | tr '\n' ' ')）。请检查网络，或稍后重试。" >&2
+  echo "github.com 不可达（已按 12s/25s 两轮探测候选 IP：$(echo $candidates | tr '\n' ' ')）。请检查网络，或稍后重试。" >&2
   exit 1
 fi
 echo "github.com -> $ip（按次钉住，未改系统 DNS/全局配置）" >&2
