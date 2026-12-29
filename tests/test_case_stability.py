@@ -231,3 +231,115 @@ def test_days_window_falls_back_to_created_at(tmp_path):
         payload = client.get('/api/cases/stability?days=7').json()
         assert payload['runsConsidered'] == 1 and payload['items']['a']['lastRunId'] == 'legacy'
         assert client.get('/api/cases/stability').json()['runsConsidered'] == 0
+
+
+def _drift_result(case_id):
+    result = _result(case_id, 'failed')
+    result['contractHint'] = '目标服务返回「链路追踪未启用」的降级契约（HTTP 503 / code 50301）：此失败是环境契约问题而非业务回归。'
+    return result
+
+
+def test_contract_drift_flips_downweighted_and_not_flaky(tmp_path):
+    app, client = _app(tmp_path)
+    with client:
+        store = app.state.store
+        _seed_case(store, 'a')
+        # passed → failed(漂移) → passed → failed(漂移) → passed：原始翻转 4 次全由契约切换解释。
+        _seed_run(store, 'r1', 'passed', 1000.0, [_result('a', 'passed')], hours=5)
+        _seed_run(store, 'r2', 'failed', 2000.0, [_drift_result('a')], hours=4)
+        _seed_run(store, 'r3', 'passed', 3000.0, [_result('a', 'passed')], hours=3)
+        _seed_run(store, 'r4', 'failed', 4000.0, [_drift_result('a')], hours=2)
+        _seed_run(store, 'r5', 'passed', 5000.0, [_result('a', 'passed')], hours=1)
+        item = client.get('/api/cases/stability').json()['items']['a']
+        assert item['flips'] == 0 and item['flaky'] is False
+        assert item['contractFlips'] == 4
+        # 原始统计不受降权影响。
+        assert item['executions'] == 5 and item['passed'] == 3 and item['passRate'] == 0.6
+        assert item['recent'] == ['passed', 'failed', 'passed', 'failed', 'passed']
+
+
+def test_mixed_business_and_contract_flips_keep_flaky_threshold(tmp_path):
+    app, client = _app(tmp_path)
+    with client:
+        store = app.state.store
+        _seed_case(store, 'a')
+        # 业务翻转 2 次（达 flaky 阈值）+ 契约翻转 2 次（中间那次漂移失败参与进入与恢复两个翻转）。
+        _seed_run(store, 'r1', 'passed', 1000.0, [_result('a', 'passed')], hours=5)
+        _seed_run(store, 'r2', 'failed', 2000.0, [_drift_result('a')], hours=4)
+        _seed_run(store, 'r3', 'passed', 3000.0, [_result('a', 'passed')], hours=3)
+        _seed_run(store, 'r4', 'failed', 4000.0, [_result('a', 'failed')], hours=2)
+        _seed_run(store, 'r5', 'passed', 5000.0, [_result('a', 'passed')], hours=1)
+        item = client.get('/api/cases/stability').json()['items']['a']
+        assert item['flips'] == 2 and item['flaky'] is True
+        assert item['contractFlips'] == 2
+
+
+def test_contract_flip_on_recovery_direction_downweighted(tmp_path):
+    app, client = _app(tmp_path)
+    with client:
+        store = app.state.store
+        _seed_case(store, 'a')
+        # failed(漂移) → passed → failed(漂移)：恢复方向同样由契约切换解释。
+        _seed_run(store, 'r1', 'failed', 1000.0, [_drift_result('a')], hours=3)
+        _seed_run(store, 'r2', 'passed', 2000.0, [_result('a', 'passed')], hours=2)
+        _seed_run(store, 'r3', 'failed', 3000.0, [_drift_result('a')], hours=1)
+        item = client.get('/api/cases/stability').json()['items']['a']
+        assert item['flips'] == 0 and item['flaky'] is False and item['contractFlips'] == 2
+
+
+def test_hint_on_passed_side_does_not_downweight(tmp_path):
+    app, client = _app(tmp_path)
+    with client:
+        store = app.state.store
+        _seed_case(store, 'a')
+        # 边界：诊断只应出现在失败侧；通过侧若带 hint 也不影响业务翻转计数。
+        odd = _result('a', 'passed')
+        odd['contractHint'] = '不应出现在通过结果上的诊断'
+        _seed_run(store, 'r1', 'passed', 1000.0, [odd], hours=3)
+        _seed_run(store, 'r2', 'failed', 2000.0, [_result('a', 'failed')], hours=2)
+        _seed_run(store, 'r3', 'passed', 3000.0, [_result('a', 'passed')], hours=1)
+        item = client.get('/api/cases/stability').json()['items']['a']
+        assert item['flips'] == 2 and item['flaky'] is True
+        assert 'contractFlips' not in item
+
+
+def test_zero_downweight_payload_has_no_contract_flips_key(tmp_path):
+    app, client = _app(tmp_path)
+    with client:
+        store = app.state.store
+        _seed_case(store, 'a')
+        _seed_run(store, 'r1', 'passed', 1000.0, [_result('a', 'passed')], hours=2)
+        _seed_run(store, 'r2', 'failed', 2000.0, [_result('a', 'failed')], hours=1)
+        item = client.get('/api/cases/stability').json()['items']['a']
+        assert 'contractFlips' not in item
+        assert item['flips'] == 1 and item['flaky'] is False
+
+
+def test_scenario_step_contract_hint_downweights(tmp_path):
+    app, client = _app(tmp_path)
+    with client:
+        store = app.state.store
+        _seed_case(store, 'a')
+        step = _drift_result('a')
+        scenario = {'id': 'r-scenario', 'scenarioId': 's1', 'name': '场景', 'status': 'failed',
+                    'assertions': [], 'steps': [step]}
+        _seed_run(store, 'r1', 'passed', 1000.0, [_result('a', 'passed')], hours=3)
+        _seed_run(store, 'r2', 'failed', 2000.0, [scenario], hours=2)
+        _seed_run(store, 'r3', 'passed', 3000.0, [_result('a', 'passed')], hours=1)
+        item = client.get('/api/cases/stability').json()['items']['a']
+        assert item['flips'] == 0 and item['flaky'] is False and item['contractFlips'] == 2
+
+
+def test_days_window_also_downweights_contract_flips(tmp_path):
+    app, client = _app(tmp_path)
+    with client:
+        store = app.state.store
+        _seed_case(store, 'a')
+        _seed_run(store, 'r1', 'passed', 1000.0, [_result('a', 'passed')], hours=24 * 6)
+        _seed_run(store, 'r2', 'failed', 2000.0, [_drift_result('a')], hours=24 * 4)
+        _seed_run(store, 'r3', 'passed', 3000.0, [_result('a', 'passed')], hours=24 * 2)
+        _seed_run(store, 'r4', 'failed', 4000.0, [_drift_result('a')], hours=2)
+        payload = client.get('/api/cases/stability?days=7').json()
+        item = payload['items']['a']
+        assert payload['windowDays'] == 7 and payload['runsConsidered'] == 4
+        assert item['flips'] == 0 and item['flaky'] is False and item['contractFlips'] == 3

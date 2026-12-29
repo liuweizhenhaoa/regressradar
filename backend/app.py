@@ -1137,6 +1137,11 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
         flips 为按时间排序后通过与非通过之间的切换次数；flips>=2 记为 flaky
         （失败后又能通过，说明失败未必是业务回归）。只读统计，不改任何数据。
 
+        契约漂移降权：翻转的失败侧带 contractHint（执行器诊断为环境契约切换，
+        如链路追踪开关双契约）时，该次翻转计入 contractFlips 而不计入 flips——
+        环境契约切换不是业务反复横跳，不应把用例误标 flaky。通过率与执行次数
+        等原始统计不受降权影响；无降权时响应不带 contractFlips，契约保持原样。
+
         可选 days（钳制 1–365）：改为按时间窗聚合窗口内全部已完成执行（忽略 limit），
         响应带 windowDays 而不带 limit；窗口按 finishedAt（缺失退回 createdAt）
         与当前 UTC 时间比较，把「当下稳不稳」与更早的历史翻转分开。
@@ -1168,23 +1173,35 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
                     case_id = entry.get('caseId')
                     status = entry.get('status')
                     if case_id in cases and status in ('passed', 'failed', 'error', 'blocked'):
-                        per_run[case_id] = status
-            for case_id, status in per_run.items():
-                history.setdefault(case_id, []).append((when, status, run['id']))
+                        per_run[case_id] = (status, bool(entry.get('contractHint')))
+            for case_id, (status, drift) in per_run.items():
+                history.setdefault(case_id, []).append((when, status, run['id'], drift))
             if cutoff is None and considered >= window:
                 break
         items = {}
         for case_id, records in history.items():
             records.sort(key=lambda item: item[0])
-            statuses = [status for _, status, _ in records]
+            statuses = [status for _, status, _, _ in records]
             total = len(statuses)
             passed = statuses.count('passed')
-            flips = sum(1 for before, after in zip(statuses, statuses[1:])
-                        if (before == 'passed') != (after == 'passed'))
-            items[case_id] = {'executions': total, 'passed': passed, 'failed': total - passed,
-                              'passRate': round(passed / total, 4), 'flips': flips, 'flaky': flips >= 2,
-                              'recent': statuses[-10:][::-1], 'lastStatus': statuses[-1],
-                              'lastRunId': records[-1][2]}
+            flips = 0
+            contract_flips = 0
+            for before, after in zip(records, records[1:]):
+                if (before[1] == 'passed') == (after[1] == 'passed'):
+                    continue
+                # 失败侧带契约漂移诊断 ⇒ 环境契约切换所致翻转，降权不计入 flaky。
+                drift = before[3] if before[1] != 'passed' else after[3]
+                if drift:
+                    contract_flips += 1
+                else:
+                    flips += 1
+            item = {'executions': total, 'passed': passed, 'failed': total - passed,
+                    'passRate': round(passed / total, 4), 'flips': flips, 'flaky': flips >= 2,
+                    'recent': statuses[-10:][::-1], 'lastStatus': statuses[-1],
+                    'lastRunId': records[-1][2]}
+            if contract_flips:
+                item['contractFlips'] = contract_flips
+            items[case_id] = item
         if window_days is None:
             return {'limit': window, 'runsConsidered': considered, 'items': items}
         return {'windowDays': window_days, 'runsConsidered': considered, 'items': items}
