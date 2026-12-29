@@ -147,6 +147,9 @@ class AssetUX(unittest.TestCase):
                 status, body = 503, {'detail': '夹具暂不可用'}
             else:
                 body = {'items': {'c1': dict(runId='r1', runName='夹具执行', status=self.last_status, at='2026-01-01T00:00:00Z')}}
+        elif path == '/api/calibration-batches' and request.method == 'GET':
+            # 用例库每次全局刷新后拉取校准记录以恢复撤销入口；夹具默认无记录。
+            body = []
         elif path == '/api/cases/stability':
             query = parse_qs(url.query)
             self.stability_queries.append(url.query)
