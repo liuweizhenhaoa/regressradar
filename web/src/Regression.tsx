@@ -19,6 +19,7 @@ import {
   isValidBatchNo,
 } from './domain';
 import { patchRunPrefs, readRunPrefs, rememberEnvironment } from './prefs';
+import { PreflightNotice, usePreflight } from './preflight';
 import { useAction, useData, useStore } from './store';
 import { Alert, Badge, Button, Empty, Field, PageHeader, Panel, SelectField, TextField, options } from './ui';
 import type { Analysis, Bootstrap, Run, RunInput } from './types';
@@ -138,6 +139,7 @@ export function RegressionPage() {
   const [failFast, setFailFast] = useState(initial.failFast);
   const change = data.changes.find((c) => c.id === changeId);
   const environment = data.environments.find((e) => e.id === environmentId);
+  const preflight = usePreflight(environment, step === 2);
   const scopeSystems = runSystemIds(data.cases, data.scenarios, caseIds, scenarioIds);
   const envOptions = environmentsForRun(data.environments, scopeSystems);
   useEffect(() => {
@@ -359,6 +361,8 @@ export function RegressionPage() {
       const errors = validateRun(input);
       if (errors.length) throw new Error(errors.join(' '));
       if (!envOptions.some((e) => e.id === environmentId)) throw new Error('所选环境已不存在或不匹配范围，请重新选择。');
+      if (preflight.blocked)
+        throw new Error('环境连通性预检未通过：请先修复环境或点「重新预检」，确不可达时勾选「仍要创建执行」知晓风险。');
       if (
         existingIds(caseIds, data.cases).length !== caseIds.length ||
         existingIds(scenarioIds, data.scenarios).length !== scenarioIds.length
@@ -676,6 +680,7 @@ export function RegressionPage() {
                   </p>
                 )}
                 {environment && <div className="text-sm muted mono wrap">目标：{environment.baseUrl || '使用用例内的绝对 URL'}</div>}
+                {environment && <PreflightNotice preflight={preflight} />}
                 <details className="details">
                   <summary>
                     高级：并发、重试与失败即停
@@ -770,7 +775,7 @@ export function RegressionPage() {
             <ArrowRight size={14} />
           </Button>
         ) : (
-          <Button variant="primary" busy={action.busy} onClick={() => void submit()} disabled={!environmentId}>
+          <Button variant="primary" busy={action.busy} onClick={() => void submit()} disabled={!environmentId || preflight.blocked}>
             <Play size={14} />
             创建并开始执行
           </Button>

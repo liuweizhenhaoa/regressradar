@@ -4,6 +4,7 @@ import { Zap } from 'lucide-react';
 import { validateRun, runSystemIds, environmentsForRun } from './domain';
 import { EnvironmentEditor } from './Environments';
 import { patchRunPrefs, readRunPrefs } from './prefs';
+import { PreflightNotice, usePreflight } from './preflight';
 import { useAction, useData, useStore } from './store';
 import { Alert, Badge, Button, Modal, SelectField, TextField } from './ui';
 import type { Run, RunInput } from './types';
@@ -33,6 +34,7 @@ export function QuickRun({ initial, onClose }: { initial: QuickScope; onClose: (
     return envOptions.some((e) => e.id === prefs.environmentId) ? prefs.environmentId : '';
   });
   const environment = envOptions.find((e) => e.id === environmentId);
+  const preflight = usePreflight(environment, true);
   useEffect(() => {
     if (environmentId && !environment) setEnvironmentId('');
   }, [environmentId, environment]);
@@ -55,6 +57,8 @@ export function QuickRun({ initial, onClose }: { initial: QuickScope; onClose: (
       const errors = validateRun(input);
       if (errors.length) throw new Error(errors.join(' '));
       if (!environment) throw new Error('所选环境已不存在或不匹配当前范围，请重新选择或创建环境。');
+      if (preflight.blocked)
+        throw new Error('环境连通性预检未通过：请先修复环境或点「重新预检」，确不可达时勾选「仍要创建执行」知晓风险。');
       const run = await mutate<Run>('/runs', input);
       patchRunPrefs({ environmentId, parallel: prefs.parallel, retries: prefs.retries, failFast: prefs.failFast });
       notify('回归任务已创建，开始执行');
@@ -113,6 +117,7 @@ export function QuickRun({ initial, onClose }: { initial: QuickScope; onClose: (
               </Alert>
             )}
             {environment && <p className="text-sm mono wrap">目标：{environment.baseUrl || '使用用例内的绝对 URL'}</p>}
+            {environment && <PreflightNotice preflight={preflight} />}
             {environment && /prod|生产|线上/i.test(environment.name) && (
               <Alert type="warning">环境名称包含生产相关字样，请确认用途与目标地址；名称本身不能证明这是生产环境。</Alert>
             )}
@@ -132,7 +137,7 @@ export function QuickRun({ initial, onClose }: { initial: QuickScope; onClose: (
           <Button onClick={onClose} disabled={action.busy}>
             取消
           </Button>
-          <Button type="submit" variant="primary" busy={action.busy} disabled={!environment || scopeEmpty}>
+          <Button type="submit" variant="primary" busy={action.busy} disabled={!environment || scopeEmpty || preflight.blocked}>
             <Zap size={14} />
             开始执行
           </Button>

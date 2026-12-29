@@ -442,6 +442,20 @@ export function probeBadge(baseUrl: string, probe?: EnvironmentProbe): string {
   if (!probe) return '已配置基础地址 · 连通性未验证';
   return probe.ok ? `连通性已验证 · HTTP ${probe.status}` : '连通性测试失败 · 详见下方原因';
 }
+// 执行前连通性预检：skip=环境无基础地址（用例用绝对 URL）；checking=探测中；
+// ok/unreachable=探测结论；unknown=预检请求本身失败（不阻断执行，只提示）。
+export type PreflightStatus = 'skip' | 'checking' | 'ok' | 'unreachable' | 'unknown';
+export function preflightStatus(baseUrl: string, busy: boolean, probe: EnvironmentProbe | null, error: string): PreflightStatus {
+  if (!baseUrl) return 'skip';
+  if (busy) return 'checking';
+  if (probe) return probe.ok ? 'ok' : 'unreachable';
+  if (error) return 'unknown';
+  return 'checking';
+}
+// 探测中禁止提交（避免抢跑）；不可达必须显式勾选知晓风险后才放行；其余状态不阻断。
+export function preflightBlocksSubmit(status: PreflightStatus, acknowledged: boolean): boolean {
+  return status === 'checking' || (status === 'unreachable' && !acknowledged);
+}
 const AUTOMATION_LABELS: Record<string, string> = { http: 'HTTP', browser: '浏览器', postman: 'Postman', manual: '手动' };
 export function automationLabel(value: string): string {
   return AUTOMATION_LABELS[value] || value;

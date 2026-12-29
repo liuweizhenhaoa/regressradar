@@ -43,6 +43,8 @@ import {
   runDiffSummary,
   stabilitySummary,
   probeBadge,
+  preflightStatus,
+  preflightBlocksSubmit,
   displayResultError,
   isDiff,
   diffLineKind,
@@ -150,6 +152,34 @@ describe('environment probe badge', () => {
   });
   it('flags failure and points to the detail reason', () => {
     assert.equal(probeBadge('http://target.test', probe({ ok: false, status: null })), '连通性测试失败 · 详见下方原因');
+  });
+});
+
+describe('run preflight gate', () => {
+  const probe = (over: Partial<import('./types.ts').EnvironmentProbe> = {}) => ({
+    ok: true,
+    status: 200,
+    latencyMs: 12,
+    at: '2026-12-29T00:00:00Z',
+    ...over,
+  });
+  it('maps base url / busy / probe / error to the five preflight states', () => {
+    assert.equal(preflightStatus('', false, null, ''), 'skip');
+    assert.equal(preflightStatus('http://t.test', true, null, ''), 'checking');
+    assert.equal(preflightStatus('http://t.test', false, null, ''), 'checking');
+    assert.equal(preflightStatus('http://t.test', false, probe(), ''), 'ok');
+    assert.equal(preflightStatus('http://t.test', false, probe({ ok: false, status: null }), ''), 'unreachable');
+    assert.equal(preflightStatus('http://t.test', false, null, '夹具暂不可用'), 'unknown');
+  });
+  it('blocks submit while checking and until an unreachable env is acknowledged', () => {
+    assert.equal(preflightBlocksSubmit('checking', true), true);
+    assert.equal(preflightBlocksSubmit('unreachable', false), true);
+    assert.equal(preflightBlocksSubmit('unreachable', true), false);
+  });
+  it('never blocks on skip / ok / unknown states', () => {
+    assert.equal(preflightBlocksSubmit('skip', false), false);
+    assert.equal(preflightBlocksSubmit('ok', false), false);
+    assert.equal(preflightBlocksSubmit('unknown', false), false);
   });
 });
 

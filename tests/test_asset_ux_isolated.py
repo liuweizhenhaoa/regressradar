@@ -106,6 +106,8 @@ class AssetUX(unittest.TestCase):
                                            recent=['failed', 'passed', 'passed', 'passed'], lastStatus='failed', lastRunId='r1')}
         self.probes = []
         self.probe_failed = False
+        self.probe_ok = True
+        self.runs_created = []
         self.unexpected = []
         self.context = self.browser.new_context(viewport=dict(width=1440, height=1000))
         self.context.route('**/*', self.route)
@@ -145,9 +147,19 @@ class AssetUX(unittest.TestCase):
             self.probes.append(path)
             if self.probe_failed:
                 status, body = 503, {'detail': '夹具暂不可用'}
+            elif not self.probe_ok:
+                body = {'ok': False, 'status': None, 'latencyMs': 6, 'at': '2026-12-29T00:00:00Z',
+                        'message': '无法连通目标地址（ConnectError）：请确认目标服务已启动、端口正确、容器网络可达。'}
             else:
                 body = {'ok': True, 'status': 200, 'latencyMs': 8, 'at': '2026-12-29T00:00:00Z',
                         'message': '目标可达：HTTP 200（8 ms）。任何 HTTP 响应都说明网络连通；401/404 等属业务状态码，不影响连通性判定。'}
+        elif path == '/api/runs' and request.method == 'POST':
+            self.runs_created.append(request.post_data_json)
+            body = dict(self.data['runs'][0], id='r9', name='预检验证执行', status='passed',
+                        finishedAt='2026-12-29T00:01:00Z')
+        elif path == '/api/runs/r9':
+            body = dict(self.data['runs'][0], id='r9', name='预检验证执行', status='passed',
+                        finishedAt='2026-12-29T00:01:00Z')
         elif path in ('/api/import/cases', '/api/import/postman') and request.method == 'POST':
             self.imports.append((path, request.post_data_json))
             body = {'count': 1} if path.endswith('/cases') else self.import_result
@@ -236,6 +248,37 @@ class AssetUX(unittest.TestCase):
         side.get_by_role('button', name='测试连接', exact=True).click()
         expect(side.get_by_text('连通性已验证 · HTTP 200', exact=True)).to_be_visible()
         expect(side.get_by_text('连通性正常：HTTP 200', exact=False)).to_be_visible()
+        self.assertEqual(len(self.probes), 1)
+
+    def test_regression_preflight_gates_unreachable_env_until_acknowledged(self):
+        self.data['environments'] = [dict(id='e1', name='订单环境', systemId='s1', baseUrl='http://orders.test',
+                                          variables={}, secretKeys=[], changeLog=[])]
+        self.probe_ok = False
+        self.go('/regression?case=c1')
+        self.main.get_by_role('button', name='下一步', exact=True).click()
+        self.main.get_by_role('combobox', name='执行环境 *').select_option('e1')
+        expect(self.main.get_by_text('无法连通目标地址（ConnectError）', exact=False)).to_be_visible()
+        submit = self.main.get_by_role('button', name='创建并开始执行', exact=True)
+        expect(submit).to_be_disabled()
+        self.assertEqual(len(self.runs_created), 0)
+        self.main.get_by_label('我已知晓环境不可达，仍要创建执行（结果可能全部失败）').check()
+        expect(submit).to_be_enabled()
+        submit.click()
+        self.assertEqual(len(self.runs_created), 1)
+        self.assertEqual(len(self.probes), 1)
+
+    def test_quick_run_preflight_pass_allows_submit(self):
+        self.data['environments'] = [dict(id='e1', name='订单环境', systemId='s1', baseUrl='http://orders.test',
+                                          variables={}, secretKeys=[], changeLog=[])]
+        self.go('/cases')
+        self.main.locator('tbody tr').first.get_by_role('button', name='快速执行 订单查询成功').click()
+        modal = self.page.get_by_role('dialog')
+        modal.get_by_role('combobox', name='执行环境 *').select_option('e1')
+        expect(modal.get_by_text('连通性预检通过：HTTP 200', exact=False)).to_be_visible()
+        submit = modal.get_by_role('button', name='开始执行', exact=True)
+        expect(submit).to_be_enabled()
+        submit.click()
+        self.assertEqual(len(self.runs_created), 1)
         self.assertEqual(len(self.probes), 1)
 
     def test_cases_progressive_columns_and_actions(self):
