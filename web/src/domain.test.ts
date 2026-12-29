@@ -13,6 +13,10 @@ import {
   previewPostman,
   filterCases,
   isSkeletonCase,
+  withoutSkeletonTags,
+  calibrationPayload,
+  suggestionBrief,
+  assertionBrief,
   capabilityOf,
   domainOf,
   validateCase,
@@ -1045,5 +1049,82 @@ describe('assertion suggestion notice', () => {
       assertions: payload.suggestions,
     });
     assert.deepEqual(errors, []);
+  });
+});
+
+describe('batch calibration helpers', () => {
+  const item = {
+    id: 'c1',
+    title: '创建订单',
+    systemId: 's1',
+    moduleId: 'm1',
+    type: 'API' as const,
+    priority: 'P1' as const,
+    tags: ['断言待校验', 'smoke', ' Skeleton '],
+    steps: '下单',
+    expected: '200',
+    automation: 'http' as const,
+    request: { method: 'POST', url: '/orders', headers: {}, body: '{}', timeout: 30 },
+    assertions: [{ type: 'status' as const, expected: 200 }],
+    extract: [],
+    browserSteps: [],
+  };
+  const suggestions = [
+    { type: 'status' as const, expected: 200, op: 'eq' as const, source: 'run:r1' },
+    { type: 'json' as const, path: 'code', expected: 0, op: 'eq' as const, source: 'run:r1' },
+  ];
+  it('strips every skeleton marker variant but keeps other tags in order', () => {
+    assert.deepEqual(withoutSkeletonTags(['断言待校验', 'smoke', ' Skeleton ', 'ASSERTIONS-PENDING', '骨架用例', 'P0']), [
+      'smoke',
+      'P0',
+    ]);
+    assert.deepEqual(withoutSkeletonTags(['smoke']), ['smoke']);
+    assert.deepEqual(withoutSkeletonTags([]), []);
+  });
+  it('builds the write-back payload: suggested assertions, cleaned tags, no id, other fields intact', () => {
+    const payload = calibrationPayload(item, suggestions);
+    assert.deepEqual(payload.assertions, suggestions);
+    assert.deepEqual(payload.tags, ['smoke']);
+    assert.equal('id' in payload, false);
+    assert.equal(payload.title, item.title);
+    assert.equal(payload.moduleId, 'm1');
+    assert.deepEqual(payload.request, item.request);
+    assert.equal(payload.steps, '下单');
+    // 原用例对象不被就地修改，撤销快照才可信。
+    assert.deepEqual(item.tags, ['断言待校验', 'smoke', ' Skeleton ']);
+    assert.equal(item.assertions.length, 1);
+  });
+  it('summarizes the suggestion source and scale, omitting absent business code', () => {
+    const text = suggestionBrief({
+      caseId: 'c1',
+      runId: 'r1',
+      runName: ' nightly ',
+      executedAt: '2026-12-30T00:00:00+00:00',
+      responseStatus: 200,
+      businessCode: 0,
+      suggestions,
+      note: '',
+    });
+    assert.match(text, /状态码 200/);
+    assert.match(text, /业务码 0/);
+    assert.match(text, /2 条断言/);
+    assert.match(text, /nightly/);
+    const plain = suggestionBrief({
+      caseId: 'c1',
+      runId: 'r1',
+      runName: '',
+      executedAt: '',
+      responseStatus: 503,
+      businessCode: null,
+      suggestions: suggestions.slice(0, 1),
+      note: '',
+    });
+    assert.doesNotMatch(plain, /业务码/);
+    assert.match(plain, /r1/);
+  });
+  it('renders assertion chips with path and operator', () => {
+    assert.equal(assertionBrief(suggestions[0]), 'status = 200');
+    assert.equal(assertionBrief(suggestions[1]), 'json code = 0');
+    assert.equal(assertionBrief({ type: 'json', path: 'code', expected: 40000, op: 'ne' }), 'json code ≠ 40000');
   });
 });

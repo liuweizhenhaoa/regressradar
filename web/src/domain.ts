@@ -1,5 +1,5 @@
 import type { CrossPlatformContext } from './crossPlatform.ts';
-import type { AssertionSuggestionPayload, CaseStability, EnvironmentProbe, RunDiff, RunDiffAssertionChange, RunInput, StringMap } from './types.ts';
+import type { Assertion, AssertionSuggestionPayload, CaseStability, EnvironmentProbe, RunDiff, RunDiffAssertionChange, RunInput, StringMap, TestCase } from './types.ts';
 export const pretty = (value: unknown) => JSON.stringify(value, null, 2);
 export const splitList = (value: string) => [
   ...new Set(
@@ -120,8 +120,32 @@ export function previewPostman(collection: unknown): PostmanPreview[] {
 }
 // 骨架用例判定：Swagger 生成的「断言待校验」用例不计入验收通过率；标签容错首尾空白与大小写。
 const SKELETON_MARKERS = new Set(['断言待校验', '骨架用例', 'skeleton', 'assertions-pending']);
+function isSkeletonTag(tag: string): boolean {
+  return SKELETON_MARKERS.has(tag.trim().toLowerCase()) || SKELETON_MARKERS.has(tag.trim());
+}
 export function isSkeletonCase(item: { tags: string[] }): boolean {
-  return item.tags.some((tag) => SKELETON_MARKERS.has(tag.trim().toLowerCase()) || SKELETON_MARKERS.has(tag.trim()));
+  return item.tags.some(isSkeletonTag);
+}
+// 批量校准：只摘掉骨架标记标签，其余标签原样保留（顺序不变）。
+export function withoutSkeletonTags(tags: string[]): string[] {
+  return tags.filter((tag) => !isSkeletonTag(tag));
+}
+// 批量校准写回载荷：断言替换为带 run 来源标记的建议，标签摘掉骨架标记；其余字段原样，id 由 URL 承载。
+export function calibrationPayload(item: TestCase, suggestions: Assertion[]): Omit<TestCase, 'id'> {
+  const payload = { ...item, assertions: suggestions, tags: withoutSkeletonTags(item.tags) } as Partial<TestCase>;
+  delete payload.id;
+  return payload as Omit<TestCase, 'id'>;
+}
+// 批量校准行摘要：建议出处与规模一眼可读，明细仍逐条列出供核对。
+export function suggestionBrief(payload: AssertionSuggestionPayload): string {
+  const code =
+    payload.businessCode === null || payload.businessCode === undefined ? '' : ` · 业务码 ${JSON.stringify(payload.businessCode)}`;
+  return `状态码 ${payload.responseStatus}${code} · ${payload.suggestions.length} 条断言 · 来自「${payload.runName || payload.runId}」`;
+}
+export function assertionBrief(assertion: Assertion): string {
+  const op = assertion.op === 'ne' ? '≠' : '=';
+  const path = assertion.path ? ` ${assertion.path}` : '';
+  return `${assertion.type}${path} ${op} ${JSON.stringify(assertion.expected)}`;
 }
 interface FilterableCase {
   id: string;

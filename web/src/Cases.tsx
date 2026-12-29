@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Copy, Pencil, Play, Plus, Trash2, Upload, Zap } from 'lucide-react';
 import { api } from './api';
+import { BatchCalibrate, type CalibrationFailure, type CalibrationUndo } from './BatchCalibrate';
 import { CaseEditor } from './CaseEditor';
 import { QuickRun } from './QuickRun';
 import {
@@ -55,12 +56,20 @@ export function CasesPage() {
   // 复制 / 批量删除的失败必须常驻可读，不能只靠一闪而过的 toast。
   const [cloneError, setCloneError] = useState<{ item: TestCase; message: string } | null>(null);
   const [bulkResult, setBulkResult] = useState<{ summary: string; failed: { title: string; reason: string }[] } | null>(null);
+  // 批量校准：入口按当前筛选内骨架用例开弹窗；应用结果常驻可读，撤销快照恢复断言与标签原样。
+  const [batchCalibrate, setBatchCalibrate] = useState(false);
+  const [calibrationResult, setCalibrationResult] = useState<{
+    summary: string;
+    failed: CalibrationFailure[];
+    undo: CalibrationUndo[];
+  } | null>(null);
+  const [undoing, setUndoing] = useState(false);
   const noticeRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!cloneError && !bulkResult) return;
+    if (!cloneError && !bulkResult && !calibrationResult) return;
     noticeRef.current?.focus();
     noticeRef.current?.scrollIntoView({ block: 'center' });
-  }, [cloneError, bulkResult]);
+  }, [cloneError, bulkResult, calibrationResult]);
   function cloneCase(item: TestCase) {
     if (cloning) return;
     setCloning(item.id);
@@ -77,6 +86,40 @@ export function CasesPage() {
     })();
   }
   const { selectedCaseIds: selected, setSelectedCaseIds: setSelected } = useStore();
+  function onCalibrationApplied(applied: CalibrationUndo[], failed: CalibrationFailure[]) {
+    setBatchCalibrate(false);
+    const summary = `已校准 ${applied.length} 条骨架用例（断言来自最近执行，请抽查核对）${
+      failed.length ? `，${failed.length} 条未应用` : ''
+    }`;
+    setCalibrationResult({ summary, failed, undo: applied });
+    if (!failed.length) notify(summary);
+  }
+  async function undoCalibration() {
+    const snapshots = calibrationResult?.undo;
+    if (!snapshots?.length || undoing) return;
+    setUndoing(true);
+    const failed: CalibrationFailure[] = [];
+    for (const snapshot of snapshots) {
+      const current = data.cases.find((c) => c.id === snapshot.id);
+      if (!current) {
+        failed.push({ title: snapshot.title, reason: '用例已不存在，无法恢复' });
+        continue;
+      }
+      try {
+        const payload = { ...current, assertions: snapshot.assertions, tags: snapshot.tags } as Partial<TestCase>;
+        delete payload.id;
+        await mutate(`/cases/${encodeURIComponent(snapshot.id)}`, payload, 'PUT');
+      } catch (e) {
+        failed.push({ title: snapshot.title, reason: errorMessage(e) });
+      }
+    }
+    setUndoing(false);
+    setCalibrationResult(null);
+    notify(
+      failed.length ? `撤销完成，${failed.length} 条未恢复：${failed.map((f) => f.title).join('、')}` : '已撤销本次批量校准，断言与标签恢复原样',
+      failed.length ? 'error' : 'success',
+    );
+  }
   const [selectedId, select] = useSelection();
   const focus = selectedId ? data.cases.find((c) => c.id === selectedId) : undefined;
   const [quickBulk, setQuickBulk] = useState(false);
@@ -253,6 +296,15 @@ export function CasesPage() {
               只看待校准（{pendingTotal}）
             </Button>
           )}
+          {pendingShown > 0 && (
+            <Button
+              variant="small"
+              onClick={() => setBatchCalibrate(true)}
+              title="按每条骨架用例最近一次执行的实际响应生成断言建议，勾选确认后批量应用，可一键撤销"
+            >
+              批量校准（{pendingShown}）
+            </Button>
+          )}
         </div>
       )}
       {selectedCases.length > 0 && (
@@ -284,8 +336,36 @@ export function CasesPage() {
           </Alert>
         </div>
       )}
-      {(cloneError || bulkResult) && (
+      {(cloneError || bulkResult || calibrationResult) && (
         <div className="banner" ref={noticeRef} tabIndex={-1} aria-label="用例操作反馈">
+          {calibrationResult && (
+            <Alert
+              type={calibrationResult.failed.length ? 'warning' : 'success'}
+              action={
+                <span className="inline">
+                  {calibrationResult.undo.length > 0 && (
+                    <Button variant="small" busy={undoing} onClick={() => void undoCalibration()}>
+                      撤销本次校准
+                    </Button>
+                  )}
+                  <Button variant="ghost small" onClick={() => setCalibrationResult(null)} disabled={undoing}>
+                    收起
+                  </Button>
+                </span>
+              }
+            >
+              {calibrationResult.summary}
+              {calibrationResult.failed.length > 0 && (
+                <ul className="text-sm">
+                  {calibrationResult.failed.map((f) => (
+                    <li key={f.title}>
+                      {f.title}：{f.reason}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Alert>
+          )}
           {cloneError && (
             <Alert
               action={
@@ -600,6 +680,13 @@ export function CasesPage() {
         <QuickRun
           initial={{ name: `批量执行 · ${selectedCases.length} 个用例`, caseIds: selectedCases.map((c) => c.id), scenarioIds: [] }}
           onClose={() => setQuickBulk(false)}
+        />
+      )}
+      {batchCalibrate && (
+        <BatchCalibrate
+          items={cases.filter(isSkeletonCase)}
+          onClose={() => setBatchCalibrate(false)}
+          onApplied={onCalibrationApplied}
         />
       )}
       {bulkDelete && (
