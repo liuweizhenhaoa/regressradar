@@ -2,12 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Copy, Pencil, Play, Plus, Trash2, Upload, Zap } from 'lucide-react';
 import { api } from './api';
-import { BatchCalibrate, type CalibrationFailure, type CalibrationUndo } from './BatchCalibrate';
+import { BatchCalibrate, type CalibrationApplied, type CalibrationFailure } from './BatchCalibrate';
 import { CaseEditor } from './CaseEditor';
 import { QuickRun } from './QuickRun';
 import {
   automationLabel,
   assertionLabel,
+  calibrationBatchBrief,
   canExecuteCase,
   errorMessage,
   filterCases,
@@ -21,6 +22,7 @@ import {
   stabilityWindowNote,
   stabilityWindows,
   toggleId,
+  undoOutcomeText,
   variableSources,
 } from './domain';
 import { useAction, useData, useStore } from './store';
@@ -43,7 +45,7 @@ import {
   useBackToList,
   useSelection,
 } from './ui';
-import type { CaseStability, CaseStabilityMeta, TestCase } from './types';
+import type { CalibrationBatch, CalibrationUndoResult, CaseStability, CaseStabilityMeta, TestCase } from './types';
 type LastRun = { runId: string; runName: string; status: string; at: string };
 export function CasesPage() {
   const data = useData();
@@ -56,20 +58,37 @@ export function CasesPage() {
   // 复制 / 批量删除的失败必须常驻可读，不能只靠一闪而过的 toast。
   const [cloneError, setCloneError] = useState<{ item: TestCase; message: string } | null>(null);
   const [bulkResult, setBulkResult] = useState<{ summary: string; failed: { title: string; reason: string }[] } | null>(null);
-  // 批量校准：入口按当前筛选内骨架用例开弹窗；应用结果常驻可读，撤销快照恢复断言与标签原样。
+  // 批量校准：入口按当前筛选内骨架用例开弹窗；应用结果常驻可读。
+  // 撤销走落库记录（刷新后仍可用）：只允许撤销最近一次，保留最近 20 条；冲突项跳过不覆盖。
   const [batchCalibrate, setBatchCalibrate] = useState(false);
   const [calibrationResult, setCalibrationResult] = useState<{
     summary: string;
     failed: CalibrationFailure[];
-    undo: CalibrationUndo[];
+    recordError?: string;
   } | null>(null);
+  const [latestBatch, setLatestBatch] = useState<CalibrationBatch | null>(null);
+  const [undoReport, setUndoReport] = useState<CalibrationUndoResult | null>(null);
   const [undoing, setUndoing] = useState(false);
   const noticeRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!cloneError && !bulkResult && !calibrationResult) return;
+    if (!cloneError && !bulkResult && !calibrationResult && !undoReport) return;
     noticeRef.current?.focus();
     noticeRef.current?.scrollIntoView({ block: 'center' });
-  }, [cloneError, bulkResult, calibrationResult]);
+  }, [cloneError, bulkResult, calibrationResult, undoReport]);
+  // 每次全局刷新后取最近一次校准记录：应用/撤销/刷新页面都能恢复正确的撤销入口。
+  useEffect(() => {
+    let active = true;
+    api<CalibrationBatch>('/calibration-batches/latest')
+      .then((batch) => {
+        if (active) setLatestBatch(batch);
+      })
+      .catch(() => {
+        if (active) setLatestBatch(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [data]);
   function cloneCase(item: TestCase) {
     if (cloning) return;
     setCloning(item.id);
@@ -86,39 +105,28 @@ export function CasesPage() {
     })();
   }
   const { selectedCaseIds: selected, setSelectedCaseIds: setSelected } = useStore();
-  function onCalibrationApplied(applied: CalibrationUndo[], failed: CalibrationFailure[]) {
+  function onCalibrationApplied(applied: CalibrationApplied[], failed: CalibrationFailure[], recordError?: string) {
     setBatchCalibrate(false);
     const summary = `已校准 ${applied.length} 条骨架用例（断言来自最近执行，请抽查核对）${
       failed.length ? `，${failed.length} 条未应用` : ''
     }`;
-    setCalibrationResult({ summary, failed, undo: applied });
-    if (!failed.length) notify(summary);
+    setCalibrationResult({ summary, failed, recordError });
+    setUndoReport(null);
+    if (!failed.length && !recordError) notify(summary);
   }
   async function undoCalibration() {
-    const snapshots = calibrationResult?.undo;
-    if (!snapshots?.length || undoing) return;
+    if (!latestBatch || latestBatch.status !== 'active' || undoing) return;
     setUndoing(true);
-    const failed: CalibrationFailure[] = [];
-    for (const snapshot of snapshots) {
-      const current = data.cases.find((c) => c.id === snapshot.id);
-      if (!current) {
-        failed.push({ title: snapshot.title, reason: '用例已不存在，无法恢复' });
-        continue;
-      }
-      try {
-        const payload = { ...current, assertions: snapshot.assertions, tags: snapshot.tags } as Partial<TestCase>;
-        delete payload.id;
-        await mutate(`/cases/${encodeURIComponent(snapshot.id)}`, payload, 'PUT');
-      } catch (e) {
-        failed.push({ title: snapshot.title, reason: errorMessage(e) });
-      }
+    try {
+      const result = await mutate<CalibrationUndoResult>(`/calibration-batches/${encodeURIComponent(latestBatch.id)}/undo`);
+      setCalibrationResult(null);
+      setUndoReport(result);
+      notify(undoOutcomeText(result.restored, result.skipped), result.skipped.length ? 'error' : 'success');
+    } catch (e) {
+      setUndoReport({ id: latestBatch.id, restored: 0, skipped: [{ caseId: '', title: '撤销请求失败', reason: errorMessage(e) }], undoneAt: '' });
+    } finally {
+      setUndoing(false);
     }
-    setUndoing(false);
-    setCalibrationResult(null);
-    notify(
-      failed.length ? `撤销完成，${failed.length} 条未恢复：${failed.map((f) => f.title).join('、')}` : '已撤销本次批量校准，断言与标签恢复原样',
-      failed.length ? 'error' : 'success',
-    );
   }
   const [selectedId, select] = useSelection();
   const focus = selectedId ? data.cases.find((c) => c.id === selectedId) : undefined;
@@ -336,22 +344,15 @@ export function CasesPage() {
           </Alert>
         </div>
       )}
-      {(cloneError || bulkResult || calibrationResult) && (
+      {(cloneError || bulkResult || calibrationResult || undoReport || (latestBatch && latestBatch.status === 'active')) && (
         <div className="banner" ref={noticeRef} tabIndex={-1} aria-label="用例操作反馈">
           {calibrationResult && (
             <Alert
-              type={calibrationResult.failed.length ? 'warning' : 'success'}
+              type={calibrationResult.failed.length || calibrationResult.recordError ? 'warning' : 'success'}
               action={
-                <span className="inline">
-                  {calibrationResult.undo.length > 0 && (
-                    <Button variant="small" busy={undoing} onClick={() => void undoCalibration()}>
-                      撤销本次校准
-                    </Button>
-                  )}
-                  <Button variant="ghost small" onClick={() => setCalibrationResult(null)} disabled={undoing}>
-                    收起
-                  </Button>
-                </span>
+                <Button variant="ghost small" onClick={() => setCalibrationResult(null)} disabled={undoing}>
+                  收起
+                </Button>
               }
             >
               {calibrationResult.summary}
@@ -360,6 +361,56 @@ export function CasesPage() {
                   {calibrationResult.failed.map((f) => (
                     <li key={f.title}>
                       {f.title}：{f.reason}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {calibrationResult.recordError && (
+                <p className="text-sm">
+                  校准记录落库失败：{calibrationResult.recordError} 本次校准已应用，但刷新后将无法一键撤销，请手动核对断言。
+                </p>
+              )}
+            </Alert>
+          )}
+          {latestBatch && latestBatch.status === 'active' && (
+            <Alert
+              type="info"
+              action={
+                <Button variant="small" busy={undoing} onClick={() => void undoCalibration()}>
+                  撤销本次校准
+                </Button>
+              }
+            >
+              {calibrationBatchBrief(latestBatch)}
+              <span className="muted text-sm">（仅最近一次可撤销 · 保留最近 20 条记录）</span>
+              <details className="text-sm">
+                <summary>查看本批校准明细</summary>
+                <ul>
+                  {latestBatch.items.map((item) => (
+                    <li key={item.caseId}>
+                      {item.title}
+                      {item.runId ? ` · 来源任务 ${item.runId}` : ''}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            </Alert>
+          )}
+          {undoReport && (
+            <Alert
+              type={undoReport.skipped.length ? 'warning' : 'success'}
+              action={
+                <Button variant="ghost small" onClick={() => setUndoReport(null)}>
+                  收起
+                </Button>
+              }
+            >
+              {undoOutcomeText(undoReport.restored, undoReport.skipped)}
+              {undoReport.skipped.length > 0 && (
+                <ul className="text-sm">
+                  {undoReport.skipped.map((s, index) => (
+                    <li key={`${s.caseId}-${index}`}>
+                      {s.title}：{s.reason}
                     </li>
                   ))}
                 </ul>

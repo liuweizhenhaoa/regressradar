@@ -15,6 +15,9 @@ import {
   isSkeletonCase,
   withoutSkeletonTags,
   calibrationPayload,
+  calibrationBatchPayload,
+  calibrationBatchBrief,
+  undoOutcomeText,
   suggestionBrief,
   assertionBrief,
   capabilityOf,
@@ -65,7 +68,7 @@ import {
   parseRows,
   parseMapRows,
 } from './domain.ts';
-import type { CaseStability, Result, RunDiff, RunDiffEntry } from './types.ts';
+import type { CalibrationBatch, CaseStability, Result, RunDiff, RunDiffEntry } from './types.ts';
 
 const diffEntry = (caseId: string, baseStatus: string | null, targetStatus: string | null): RunDiffEntry => ({
   caseId,
@@ -1215,5 +1218,66 @@ describe('batch calibration helpers', () => {
     assert.equal(assertionBrief(suggestions[0]), 'status = 200');
     assert.equal(assertionBrief(suggestions[1]), 'json code = 0');
     assert.equal(assertionBrief({ type: 'json', path: 'code', expected: 40000, op: 'ne' }), 'json code ≠ 40000');
+  });
+});
+
+describe('calibration undo persistence', () => {
+  const applied = [
+    {
+      id: 'c1',
+      title: '创建订单',
+      assertions: [{ type: 'status' as const, expected: 200 }],
+      tags: ['断言待校验', 'smoke'],
+      afterAssertions: suggestionsFixture(),
+      afterTags: ['smoke'],
+      runId: 'r1',
+    },
+    {
+      id: 'c2',
+      title: '查询订单',
+      assertions: [{ type: 'status' as const, expected: 200 }],
+      tags: ['断言待校验'],
+      afterAssertions: suggestionsFixture(),
+      afterTags: [],
+    },
+  ];
+  function suggestionsFixture() {
+    return [
+      { type: 'status' as const, expected: 200, op: 'eq' as const, source: 'run:r1' },
+      { type: 'json' as const, path: 'code', expected: 0, op: 'eq' as const, source: 'run:r1' },
+    ];
+  }
+  it('maps applied entries to before/after snapshots, keeping runId only when present', () => {
+    const payload = calibrationBatchPayload(applied);
+    assert.equal(payload.items.length, 2);
+    assert.deepEqual(payload.items[0], {
+      caseId: 'c1',
+      title: '创建订单',
+      runId: 'r1',
+      before: { assertions: [{ type: 'status', expected: 200 }], tags: ['断言待校验', 'smoke'] },
+      after: { assertions: suggestionsFixture(), tags: ['smoke'] },
+    });
+    assert.equal('runId' in payload.items[1], false);
+    assert.deepEqual(payload.items[1].before.tags, ['断言待校验']);
+    assert.deepEqual(payload.items[1].after.tags, []);
+  });
+  it('summarizes the latest batch with scale, relative time and operator', () => {
+    const batch: CalibrationBatch = {
+      id: 'b1',
+      createdAt: '2026-12-30T00:00:00+00:00',
+      operator: '测试员',
+      status: 'active',
+      items: calibrationBatchPayload(applied).items,
+    };
+    const now = Date.parse('2026-12-30T00:10:00+00:00');
+    assert.equal(calibrationBatchBrief(batch, now), '最近批量校准：2 条用例 · 10 分钟前 · 测试员');
+    assert.equal(calibrationBatchBrief({ ...batch, createdAt: '' }, now), '最近批量校准：2 条用例 · — · 测试员');
+  });
+  it('reports undo outcome, naming skipped count only when some were skipped', () => {
+    assert.equal(undoOutcomeText(2, []), '已撤销本次批量校准，断言与标签恢复原样');
+    assert.equal(
+      undoOutcomeText(1, [{ title: '创建订单' }, { title: '查询订单' }]),
+      '撤销完成：恢复 1 条，2 条跳过（原因见下）',
+    );
   });
 });

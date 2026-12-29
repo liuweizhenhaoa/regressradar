@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from './api';
-import { assertionBrief, calibrationPayload, errorMessage, suggestionBrief } from './domain';
+import { assertionBrief, calibrationBatchPayload, calibrationPayload, errorMessage, suggestionBrief, withoutSkeletonTags } from './domain';
 import { useStore } from './store';
 import { Alert, Badge, Button, Modal } from './ui';
 import type { Assertion, AssertionSuggestionPayload, TestCase } from './types';
@@ -11,6 +11,12 @@ export interface CalibrationUndo {
   title: string;
   assertions: Assertion[];
   tags: string[];
+}
+// 落库记录条目：在撤销快照基础上补 after 快照与来源 run，供持久化撤销与冲突检测。
+export interface CalibrationApplied extends CalibrationUndo {
+  afterAssertions: Assertion[];
+  afterTags: string[];
+  runId?: string;
 }
 export interface CalibrationFailure {
   title: string;
@@ -25,7 +31,8 @@ interface Row {
 }
 
 // 骨架用例批量校准：按最近一次带响应的执行逐条取断言建议（只读），勾选确认后逐条写回，
-// 替换断言为带 run 来源标记的建议并摘掉骨架标签；失败逐条常驻可读，成功项可一键撤销。
+// 替换断言为带 run 来源标记的建议并摘掉骨架标签；失败逐条常驻可读。
+// 应用成功后把 before/after 快照落库为校准记录：刷新后仍可一键撤销最近一次（保留最近 20 条）。
 export function BatchCalibrate({
   items,
   onClose,
@@ -33,7 +40,7 @@ export function BatchCalibrate({
 }: {
   items: TestCase[];
   onClose: () => void;
-  onApplied: (applied: CalibrationUndo[], failed: CalibrationFailure[]) => void;
+  onApplied: (applied: CalibrationApplied[], failed: CalibrationFailure[], recordError?: string) => void;
 }) {
   const { mutate } = useStore();
   // 打开时固定目标清单：写回触发的全局刷新不重新拉建议，避免应用过程中行态抖动。
@@ -73,7 +80,7 @@ export function BatchCalibrate({
   async function apply() {
     if (!chosen.length || applying) return;
     setApplying(true);
-    const applied: CalibrationUndo[] = [];
+    const applied: CalibrationApplied[] = [];
     const failed: CalibrationFailure[] = [];
     for (let index = 0; index < chosen.length; index++) {
       const row = chosen[index];
@@ -81,20 +88,37 @@ export function BatchCalibrate({
       try {
         // 逐条写回不再各发一条 toast：结果统一在页面常驻汇总，并保留撤销快照。
         await mutate(`/cases/${encodeURIComponent(row.item.id)}`, calibrationPayload(row.item, row.payload!.suggestions), 'PUT');
-        applied.push({ id: row.item.id, title: row.item.title, assertions: row.item.assertions, tags: row.item.tags });
+        applied.push({
+          id: row.item.id,
+          title: row.item.title,
+          assertions: row.item.assertions,
+          tags: row.item.tags,
+          afterAssertions: row.payload!.suggestions,
+          afterTags: withoutSkeletonTags(row.item.tags),
+          runId: row.payload!.runId,
+        });
       } catch (e) {
         failed.push({ title: row.item.title, reason: errorMessage(e) });
       }
     }
+    // 落库校准记录：刷新后仍可一键撤销。记录失败不否定已应用的校准，但必须常驻告知。
+    let recordError: string | undefined;
+    if (applied.length) {
+      try {
+        await mutate('/calibration-batches', calibrationBatchPayload(applied));
+      } catch (e) {
+        recordError = errorMessage(e);
+      }
+    }
     setApplying(false);
     setProgress('');
-    onApplied(applied, failed);
+    onApplied(applied, failed, recordError);
   }
   return (
     <Modal title="批量校准骨架用例" onClose={onClose} busy={applying}>
       <Alert type="warning">
         建议取自每条用例最近一次执行的实际响应，代表当前行为而非确认契约。勾选即确认：断言替换为建议（带 run
-        来源标记），并移除「断言待校验」等骨架标签、其余标签保留；应用后可在页面一键撤销本次校准。
+        来源标记），并移除「断言待校验」等骨架标签、其余标签保留；应用后可在页面一键撤销本次校准（记录落库，刷新后仍可用；仅最近一次可撤销，保留最近 20 条）。
       </Alert>
       <div className="stack" aria-label="批量校准清单">
         {rows.map((row) => (

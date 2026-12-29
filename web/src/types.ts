@@ -65,6 +65,33 @@ export interface AssertionSuggestionPayload {
   suggestions: Assertion[];
   note: string;
 }
+// 批量校准记录：before/after 快照落库持久化，刷新后仍可一键撤销最近一次。
+export interface CalibrationBatchSnapshot {
+  assertions: Assertion[];
+  tags: string[];
+}
+export interface CalibrationBatchItem {
+  caseId: string;
+  title: string;
+  runId?: string;
+  before: CalibrationBatchSnapshot;
+  after: CalibrationBatchSnapshot;
+}
+export interface CalibrationBatch {
+  id: string;
+  createdAt: string;
+  operator: string;
+  status: 'active' | 'undone';
+  items: CalibrationBatchItem[];
+  undoneAt?: string;
+  undoSummary?: { restored: number; skipped: { caseId: string; title: string; reason: string }[] };
+}
+export interface CalibrationUndoResult {
+  id: string;
+  restored: number;
+  skipped: { caseId: string; title: string; reason: string }[];
+  undoneAt: string;
+}
 export interface Extract {
   name: string;
   path: string;

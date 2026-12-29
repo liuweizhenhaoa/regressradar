@@ -1,5 +1,5 @@
 import type { CrossPlatformContext } from './crossPlatform.ts';
-import type { Assertion, AssertionSuggestionPayload, CaseStability, EnvironmentProbe, Result, RunDiff, RunDiffAssertionChange, RunInput, StringMap, TestCase } from './types.ts';
+import type { Assertion, AssertionSuggestionPayload, CalibrationBatch, CaseStability, EnvironmentProbe, Result, RunDiff, RunDiffAssertionChange, RunInput, StringMap, TestCase } from './types.ts';
 export const pretty = (value: unknown) => JSON.stringify(value, null, 2);
 export const splitList = (value: string) => [
   ...new Set(
@@ -146,6 +146,35 @@ export function assertionBrief(assertion: Assertion): string {
   const op = assertion.op === 'ne' ? '≠' : '=';
   const path = assertion.path ? ` ${assertion.path}` : '';
   return `${assertion.type}${path} ${op} ${JSON.stringify(assertion.expected)}`;
+}
+// 批量校准记录落库载荷：before/after 断言与标签快照 + 来源 run，供刷新后一键回滚最近一次。
+export interface CalibrationAppliedEntry {
+  id: string;
+  title: string;
+  assertions: Assertion[];
+  tags: string[];
+  afterAssertions: Assertion[];
+  afterTags: string[];
+  runId?: string;
+}
+export function calibrationBatchPayload(applied: CalibrationAppliedEntry[]) {
+  return {
+    items: applied.map((entry) => ({
+      caseId: entry.id,
+      title: entry.title,
+      ...(entry.runId ? { runId: entry.runId } : {}),
+      before: { assertions: entry.assertions, tags: entry.tags },
+      after: { assertions: entry.afterAssertions, tags: entry.afterTags },
+    })),
+  };
+}
+export function calibrationBatchBrief(batch: CalibrationBatch, now = Date.now()): string {
+  return `最近批量校准：${batch.items.length} 条用例 · ${relativeTime(batch.createdAt, now)} · ${batch.operator}`;
+}
+export function undoOutcomeText(restored: number, skipped: { title: string }[]): string {
+  return skipped.length
+    ? `撤销完成：恢复 ${restored} 条，${skipped.length} 条跳过（原因见下）`
+    : '已撤销本次批量校准，断言与标签恢复原样';
 }
 interface FilterableCase {
   id: string;
