@@ -28,7 +28,7 @@ from backend.openapi import (OpenApiError, PENDING_TAG, VARIANT_LABELS, build_pl
 from backend.postman import prepare_import
 from backend.report import is_scope_metadata
 from backend.case_import import CaseImportError, parse_cases
-from backend.schemas import (AnalyzeInput, CaseImportInput, CaseInput, CleanupInput, ENTITY_SCHEMAS,
+from backend.schemas import (AnalyzeInput, CalibrationBatchInput, CaseImportInput, CaseInput, CleanupInput, ENTITY_SCHEMAS,
                              EnvironmentBulkUpdateInput, EnvironmentInput, GitDiffInput, OpenApiImportInput,
                              PostmanImportInput, PruneInput, QuickRequestInput, RunInput, ScenarioInput,
                              SECRET_REFERENCE, SettingsInput, SystemInput, sensitive_browser_step)
@@ -178,6 +178,34 @@ def _entity_data(payload):
             item['expected'] = assertion.expected
             data['assertions'].append(item)
     return data
+
+
+def _calibration_snapshot_data(snapshot):
+    """快照序列化保留显式 null 期望（与 _entity_data 同口径），避免 expected:null 断言失真。"""
+    data = snapshot.model_dump(exclude_none=True)
+    data['assertions'] = []
+    for assertion in snapshot.assertions:
+        item = assertion.model_dump(exclude_none=True)
+        item['expected'] = assertion.expected
+        data['assertions'].append(item)
+    return data
+
+
+def _norm_calibration_assertion(assertion):
+    return (assertion.get('type'), assertion.get('path'),
+            json.dumps(assertion.get('expected'), sort_keys=True, ensure_ascii=False),
+            assertion.get('op', 'eq'), assertion.get('source'))
+
+
+def _calibration_matches(case, after):
+    """撤销前的冲突检测：现值断言/标签与批内 after 快照一致才允许恢复，避免覆盖他人后续改动。"""
+    current = [_norm_calibration_assertion(a) for a in case.get('assertions') or []]
+    target = [_norm_calibration_assertion(a) for a in after.get('assertions') or []]
+    return current == target and (case.get('tags') or []) == (after.get('tags') or [])
+
+
+def _sorted_calibration_batches(store):
+    return sorted(store.list('calibrationBatches'), key=lambda r: r.get('createdAt', ''), reverse=True)
 
 
 def _restore_masks(value, original=None, public=None):
@@ -1248,6 +1276,70 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
                 'executedAt': run.get('finishedAt'), 'responseStatus': response['status'],
                 'businessCode': business_code, 'suggestions': suggestions,
                 'note': '建议取自最近一次执行的实际响应，代表当前行为而非确认契约；请人工核对后保存，并按需移除「断言待校验」标签。'}
+
+    # 批量校准记录：落库持久化撤销快照（刷新后仍可一键回滚）。保留最近 20 条，
+    # 只允许撤销最近一次；更早记录仅供查看。撤销逐条做冲突检测，校准后被改过的用例跳过不覆盖。
+    @application.post('/api/calibration-batches')
+    async def create_calibration_batch(payload: CalibrationBatchInput, request: Request):
+        store = request.app.state.store
+        async with request.app.state.mutation_lock:
+            for item in payload.items:
+                _required(store, 'cases', item.caseId, 404)
+            record = {'id': uuid.uuid4().hex, 'createdAt': timestamp(),
+                      'operator': _operator(request, payload.actor), 'status': 'active',
+                      'items': [{'caseId': item.caseId, 'title': item.title,
+                                 **({'runId': item.runId} if item.runId else {}),
+                                 'before': _calibration_snapshot_data(item.before),
+                                 'after': _calibration_snapshot_data(item.after)}
+                                for item in payload.items]}
+            store.put('calibrationBatches', record)
+            for stale in _sorted_calibration_batches(store)[20:]:
+                store.delete('calibrationBatches', stale['id'])
+            return record
+
+    @application.get('/api/calibration-batches')
+    async def list_calibration_batches(request: Request):
+        return _sorted_calibration_batches(request.app.state.store)
+
+    @application.get('/api/calibration-batches/latest')
+    async def latest_calibration_batch(request: Request):
+        records = _sorted_calibration_batches(request.app.state.store)
+        if not records:
+            raise HTTPException(404, '暂无批量校准记录。')
+        return records[0]
+
+    @application.post('/api/calibration-batches/{identifier}/undo')
+    async def undo_calibration_batch(identifier: str, request: Request):
+        store = request.app.state.store
+        async with request.app.state.mutation_lock:
+            batch = _required(store, 'calibrationBatches', identifier, 404)
+            records = _sorted_calibration_batches(store)
+            if records and records[0]['id'] != identifier:
+                raise HTTPException(409, '只能撤销最近一次批量校准；更早的记录仅供查看。')
+            if batch.get('status') != 'active':
+                raise HTTPException(409, '该批校准已撤销过，不能重复撤销。')
+            restored = 0
+            skipped = []
+            for item in batch.get('items') or []:
+                case = store.get('cases', item['caseId'])
+                if case is None:
+                    skipped.append({'caseId': item['caseId'], 'title': item['title'], 'reason': '用例已删除，无法恢复'})
+                    continue
+                if not _calibration_matches(case, item.get('after') or {}):
+                    skipped.append({'caseId': item['caseId'], 'title': item['title'],
+                                    'reason': '校准后已被修改，为避免覆盖他人改动已跳过'})
+                    continue
+                data = copy.deepcopy(case)
+                data['assertions'] = copy.deepcopy((item.get('before') or {}).get('assertions') or [])
+                data['tags'] = list((item.get('before') or {}).get('tags') or [])
+                data['updatedAt'] = timestamp()
+                store.put('cases', data)
+                restored += 1
+            batch['status'] = 'undone'
+            batch['undoneAt'] = timestamp()
+            batch['undoSummary'] = {'restored': restored, 'skipped': skipped}
+            store.put('calibrationBatches', batch)
+            return {'id': identifier, 'restored': restored, 'skipped': skipped, 'undoneAt': batch['undoneAt']}
 
     @application.post('/api/runs')
     async def create_run(payload: RunInput, request: Request):

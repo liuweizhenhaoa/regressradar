@@ -190,6 +190,25 @@ class CaseInput(Entity):
         return self
 
 
+class CalibrationSnapshot(Input):
+    """批量校准前后快照：只覆盖断言与标签，其余字段恢复时以库里现值为准。"""
+    assertions: List[AssertionInput] = Field(default_factory=list)
+    tags: List[str] = Field(default_factory=list)
+
+
+class CalibrationBatchItem(Input):
+    caseId: Identifier
+    title: Text
+    runId: OptionalIdentifier = None
+    before: CalibrationSnapshot
+    after: CalibrationSnapshot
+
+
+class CalibrationBatchInput(Input):
+    items: List[CalibrationBatchItem] = Field(min_length=1)
+    actor: Optional[Text] = None
+
+
 class ScenarioStepInput(Input):
     caseId: Identifier
     variables: Dict[str, str] = Field(default_factory=dict)
