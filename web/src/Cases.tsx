@@ -12,6 +12,7 @@ import {
   filterCases,
   formatDate,
   isDynamicVariable,
+  isSkeletonCase,
   referencedVariables,
   relativeTime,
   stabilityQuery,
@@ -43,8 +44,6 @@ import {
 } from './ui';
 import type { CaseStability, CaseStabilityMeta, TestCase } from './types';
 type LastRun = { runId: string; runName: string; status: string; at: string };
-const SKELETON_MARKERS = new Set(['断言待校验', '骨架用例', 'skeleton', 'assertions-pending']);
-const isSkeletonCase = (item: TestCase) => item.tags.some((tag) => SKELETON_MARKERS.has(tag.trim().toLowerCase()) || SKELETON_MARKERS.has(tag.trim()));
 export function CasesPage() {
   const data = useData();
   const { notify, mutate } = useStore();
@@ -128,6 +127,7 @@ export function CasesPage() {
     moduleId: params.get('module') || '',
     priority: params.get('priority') || '',
     type: params.get('type') || '',
+    calibration: params.get('calibration') || '',
     sort: params.get('sort') || '',
   };
   function update(key: string, value: string) {
@@ -145,6 +145,9 @@ export function CasesPage() {
   const priorityRank = { P0: 0, P1: 1, P2: 2 } as const;
   if (filter.sort === 'priority') cases = [...cases].sort((a, b) => priorityRank[a.priority] - priorityRank[b.priority]);
   else if (filter.sort === 'title') cases = [...cases].sort((a, b) => a.title.localeCompare(b.title, 'zh'));
+  // 校准状态：骨架用例不计入验收，给出一键筛选与常驻计数，避免只能靠手输标签搜索。
+  const pendingTotal = data.cases.filter(isSkeletonCase).length;
+  const pendingShown = cases.filter(isSkeletonCase).length;
   const selectedCases = cases.filter((c) => selected.includes(c.id));
   const allSelected = cases.length > 0 && selectedCases.length === cases.length;
   return (
@@ -204,6 +207,16 @@ export function CasesPage() {
           placeholder="全部类型"
         />
         <SelectField
+          label="校准状态"
+          value={filter.calibration}
+          onChange={(v) => update('calibration', v)}
+          options={[
+            { id: 'pending', name: '待校准（骨架）' },
+            { id: 'ready', name: '已校准（计入验收）' },
+          ]}
+          placeholder="全部校准状态"
+        />
+        <SelectField
           label="排序"
           value={filter.sort}
           onChange={(v) => update('sort', v)}
@@ -220,6 +233,26 @@ export function CasesPage() {
           <Button variant="ghost small" onClick={() => update('module', '')}>
             清除能力筛选
           </Button>
+        </div>
+      )}
+      {pendingTotal > 0 && (
+        <div className="toolbar">
+          {filter.calibration === 'pending' ? (
+            <>
+              <Badge>只看待校准 · 命中 {cases.length} 个骨架用例</Badge>
+              <Button variant="ghost small" onClick={() => update('calibration', '')}>
+                清除校准筛选
+              </Button>
+            </>
+          ) : (
+            <Button
+              variant="ghost small"
+              onClick={() => update('calibration', 'pending')}
+              title="骨架用例的断言由 Swagger 生成，不计入验收通过率；校准断言并移除「断言待校验」标签后纳入"
+            >
+              只看待校准（{pendingTotal}）
+            </Button>
+          )}
         </div>
       )}
       {selectedCases.length > 0 && (
@@ -297,7 +330,7 @@ export function CasesPage() {
             extra={
               <div className="inline">
                 <span className="muted text-sm">
-                  筛选内 {cases.filter(canExecuteCase).length} 个可自动执行 · 全库 {data.cases.length} 个用例
+                  筛选内 {cases.filter(canExecuteCase).length} 个可自动执行 · 待校准 {pendingShown} · 全库 {data.cases.length} 个用例
                 </span>
                 <Button variant="ghost small" aria-expanded={showSecondary} onClick={() => setShowSecondary((v) => !v)}>
                   {showSecondary ? '收起次要列' : '显示更多列'}
@@ -467,7 +500,11 @@ export function CasesPage() {
                 title={data.cases.length ? '没有匹配的用例' : '用例库尚为空'}
                 description={
                   data.cases.length
-                    ? '用例库中已有资产，当前筛选没有匹配结果。清除筛选后可恢复查看。'
+                    ? filter.calibration === 'pending'
+                      ? '当前筛选内没有待校准的骨架用例：可能都已校准，或被其他筛选条件排除。清除筛选后可恢复查看。'
+                      : filter.calibration === 'ready'
+                        ? '当前筛选内没有已校准用例：命中的都是待校准骨架。清除筛选后可恢复查看。'
+                        : '用例库中已有资产，当前筛选没有匹配结果。清除筛选后可恢复查看。'
                     : data.systems.length
                       ? '新建用例，或导入 Postman、JSON、CSV 测试资产。不会自动生成演示用例。'
                       : '请先创建一个系统，再建立测试用例。'
@@ -507,6 +544,7 @@ export function CasesPage() {
                   items={[
                     ['全库用例', data.cases.length],
                     ['可自动执行', data.cases.filter(canExecuteCase).length],
+                    ['待校准骨架', pendingTotal],
                     ['P0 用例', data.cases.filter((c) => c.priority === 'P0').length],
                     ['筛选命中', cases.length],
                   ]}
@@ -647,6 +685,19 @@ function CaseSide({
   const scenarios = data.scenarios.filter((s) => s.steps.some((step) => step.caseId === item.id));
   return (
     <>
+      {isSkeletonCase(item) && (
+        <Alert
+          type="warning"
+          action={
+            <Button variant="small" onClick={onEdit}>
+              校准断言
+            </Button>
+          }
+        >
+          <strong>骨架用例 · 不计入验收</strong>
+          <p className="text-sm">断言由 Swagger 骨架生成，校准并移除「断言待校验」标签后才会纳入验收通过率。</p>
+        </Alert>
+      )}
       <Panel title="常用动作">
         <div className="stack">
           <Button variant="primary" onClick={onQuick} title="跳过向导，一步发起">

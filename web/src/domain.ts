@@ -118,6 +118,11 @@ export function previewPostman(collection: unknown): PostmanPreview[] {
   walk(collection.item, '');
   return rows;
 }
+// 骨架用例判定：Swagger 生成的「断言待校验」用例不计入验收通过率；标签容错首尾空白与大小写。
+const SKELETON_MARKERS = new Set(['断言待校验', '骨架用例', 'skeleton', 'assertions-pending']);
+export function isSkeletonCase(item: { tags: string[] }): boolean {
+  return item.tags.some((tag) => SKELETON_MARKERS.has(tag.trim().toLowerCase()) || SKELETON_MARKERS.has(tag.trim()));
+}
 interface FilterableCase {
   id: string;
   title: string;
@@ -129,10 +134,20 @@ interface FilterableCase {
 }
 export function filterCases<T extends FilterableCase>(
   cases: T[],
-  filter: { query: string; systemId: string; priority: string; type: string; moduleId?: string; domainId?: string },
+  filter: {
+    query: string;
+    systemId: string;
+    priority: string;
+    type: string;
+    moduleId?: string;
+    domainId?: string;
+    /** 校准状态：pending=只看待校准骨架；ready=只看已校准（计入验收）；空/其他值=不筛。 */
+    calibration?: string;
+  },
   modules: { id: string; domainId?: string }[] = [],
 ) {
   const q = filter.query.trim().toLowerCase();
+  const calibration = filter.calibration === 'pending' || filter.calibration === 'ready' ? filter.calibration : '';
   return cases.filter(
     (c) =>
       (!q || [c.id, c.title, ...c.tags].join(' ').toLowerCase().includes(q)) &&
@@ -140,7 +155,8 @@ export function filterCases<T extends FilterableCase>(
       (!filter.priority || c.priority === filter.priority) &&
       (!filter.type || c.type === filter.type) &&
       (!filter.moduleId || c.moduleId === filter.moduleId) &&
-      (!filter.domainId || modules.find((m) => m.id === c.moduleId)?.domainId === filter.domainId),
+      (!filter.domainId || modules.find((m) => m.id === c.moduleId)?.domainId === filter.domainId) &&
+      (!calibration || (calibration === 'pending') === isSkeletonCase(c)),
   );
 }
 export function capabilityOf<T extends { id: string; domainId?: string }>(modules: T[], caseItem: { moduleId?: string }): T | undefined {

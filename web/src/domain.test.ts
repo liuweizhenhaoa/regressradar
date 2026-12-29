@@ -12,6 +12,7 @@ import {
   environmentPayload,
   previewPostman,
   filterCases,
+  isSkeletonCase,
   capabilityOf,
   domainOf,
   validateCase,
@@ -378,6 +379,30 @@ describe('cases and API errors', () => {
     );
     assert.equal(filterCases(cases, { query: '', systemId: '', priority: '', type: '', domainId: 'd1' }, modules).length, 1);
     assert.equal(filterCases(cases, { query: '', systemId: '', priority: '', type: '' }, modules).length, 3);
+  });
+  it('recognizes skeleton markers with trim and case tolerance', () => {
+    assert.equal(isSkeletonCase({ tags: ['断言待校验'] }), true);
+    assert.equal(isSkeletonCase({ tags: [' 骨架用例 '] }), true);
+    assert.equal(isSkeletonCase({ tags: ['Skeleton'] }), true);
+    assert.equal(isSkeletonCase({ tags: ['ASSERTIONS-PENDING'] }), true);
+    assert.equal(isSkeletonCase({ tags: ['smoke', 'P0'] }), false);
+    assert.equal(isSkeletonCase({ tags: [] }), false);
+  });
+  it('filters by calibration status and combines with other filters', () => {
+    const cases = [
+      { id: '1', title: '创建订单', tags: ['断言待校验'], systemId: 's1', priority: 'P0', type: 'API' },
+      { id: '2', title: '登录', tags: ['smoke'], systemId: 's1', priority: 'P1', type: 'API' },
+      { id: '3', title: '退款', tags: ['skeleton'], systemId: 's2', priority: 'P0', type: 'API' },
+    ];
+    const base = { query: '', systemId: '', priority: '', type: '' };
+    assert.deepEqual(filterCases(cases, { ...base, calibration: 'pending' }).map((c) => c.id), ['1', '3']);
+    assert.deepEqual(filterCases(cases, { ...base, calibration: 'ready' }).map((c) => c.id), ['2']);
+    assert.deepEqual(filterCases(cases, { ...base, calibration: 'pending', systemId: 's1' }).map((c) => c.id), ['1']);
+    assert.deepEqual(filterCases(cases, { ...base, calibration: 'ready', priority: 'P0' }).map((c) => c.id), []);
+    // 未带该字段或非法值时保持旧行为：不筛校准状态。
+    assert.equal(filterCases(cases, base).length, 3);
+    assert.equal(filterCases(cases, { ...base, calibration: '' }).length, 3);
+    assert.equal(filterCases(cases, { ...base, calibration: 'bogus' }).length, 3);
   });
   it('resolves capability and domain lookups for branch cases', () => {
     const modules = [{ id: 'm1', domainId: 'd1' }];
