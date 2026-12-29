@@ -76,11 +76,14 @@ export function CasesPage() {
     noticeRef.current?.scrollIntoView({ block: 'center' });
   }, [cloneError, bulkResult, calibrationResult, undoReport]);
   // 每次全局刷新后取最近一次校准记录：应用/撤销/刷新页面都能恢复正确的撤销入口。
+  // 用列表端点而非 latest：空库返回 []，避免预期内 404 污染控制台。
   useEffect(() => {
     let active = true;
-    api<CalibrationBatch>('/calibration-batches/latest')
-      .then((batch) => {
-        if (active) setLatestBatch(batch);
+    api<CalibrationBatch[]>('/calibration-batches')
+      .then((batches) => {
+        if (!active) return;
+        const latest = batches[0];
+        setLatestBatch(latest && latest.status === 'active' ? latest : null);
       })
       .catch(() => {
         if (active) setLatestBatch(null);
