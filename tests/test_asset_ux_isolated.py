@@ -153,6 +153,11 @@ class AssetUX(unittest.TestCase):
             else:
                 body = {'ok': True, 'status': 200, 'latencyMs': 8, 'at': '2026-12-29T00:00:00Z',
                         'message': '目标可达：HTTP 200（8 ms）。任何 HTTP 响应都说明网络连通；401/404 等属业务状态码，不影响连通性判定。'}
+            if status == 200:
+                env_id = path.split('/')[3]
+                for env in self.data['environments']:
+                    if env['id'] == env_id:
+                        env['probe'] = {k: body[k] for k in ('ok', 'status', 'latencyMs', 'at')}
         elif path == '/api/runs' and request.method == 'POST':
             self.runs_created.append(request.post_data_json)
             body = dict(self.data['runs'][0], id='r9', name='预检验证执行', status='passed',
@@ -280,6 +285,24 @@ class AssetUX(unittest.TestCase):
         submit.click()
         self.assertEqual(len(self.runs_created), 1)
         self.assertEqual(len(self.probes), 1)
+
+    def test_environment_batch_probe_and_connectivity_column(self):
+        self.data['environments'] = [
+            dict(id='e1', name='订单环境', systemId='s1', baseUrl='http://orders.test',
+                 variables={}, secretKeys=[], changeLog=[]),
+            dict(id='e2', name='支付环境', systemId='s2', baseUrl='http://pay.test',
+                 variables={}, secretKeys=[], changeLog=[]),
+            dict(id='e3', name='无址环境', systemId='s1', baseUrl='',
+                 variables={}, secretKeys=[], changeLog=[]),
+        ]
+        self.go('/environments')
+        expect(self.main.get_by_role('columnheader', name='连通性', exact=True).first).to_be_visible()
+        expect(self.main.get_by_text('未测试', exact=True).first).to_be_visible()
+        self.main.get_by_role('button', name='测试全部连通性', exact=True).click()
+        expect(self.main.get_by_text('可达 · HTTP 200', exact=True).first).to_be_visible()
+        expect(self.main.get_by_text('无基础地址', exact=True).first).to_be_visible()
+        self.assertEqual(len(self.probes), 2)
+        expect(self.page.get_by_text('批量连通性测试完成：可达 2 · 不可达 0（共 2 个环境）', exact=True)).to_be_visible()
 
     def test_cases_progressive_columns_and_actions(self):
         self.go('/cases')

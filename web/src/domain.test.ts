@@ -43,6 +43,7 @@ import {
   runDiffSummary,
   stabilitySummary,
   probeBadge,
+  probeCellLabel,
   preflightStatus,
   preflightBlocksSubmit,
   displayResultError,
@@ -152,6 +153,25 @@ describe('environment probe badge', () => {
   });
   it('flags failure and points to the detail reason', () => {
     assert.equal(probeBadge('http://target.test', probe({ ok: false, status: null })), '连通性测试失败 · 详见下方原因');
+  });
+});
+
+describe('environment connectivity column', () => {
+  const probe = (over: Partial<import('./types.ts').EnvironmentProbe> = {}) => ({
+    ok: true,
+    status: 200,
+    latencyMs: 12,
+    at: '2026-12-29T00:00:00Z',
+    ...over,
+  });
+  it('labels probing / missing address / untested states', () => {
+    assert.equal(probeCellLabel('http://t.test', undefined, true), '探测中…');
+    assert.equal(probeCellLabel('', undefined, false), '无基础地址');
+    assert.equal(probeCellLabel('http://t.test', undefined, false), '未测试');
+  });
+  it('labels reachable with HTTP status and unreachable plainly', () => {
+    assert.equal(probeCellLabel('http://t.test', probe({ status: 404 }), false), '可达 · HTTP 404');
+    assert.equal(probeCellLabel('http://t.test', probe({ ok: false, status: null }), false), '不可达');
   });
 });
 

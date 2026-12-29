@@ -442,6 +442,13 @@ export function probeBadge(baseUrl: string, probe?: EnvironmentProbe): string {
   if (!probe) return '已配置基础地址 · 连通性未验证';
   return probe.ok ? `连通性已验证 · HTTP ${probe.status}` : '连通性测试失败 · 详见下方原因';
 }
+// 列表连通性列：探测中 / 无地址 / 未测试 / 可达（带 HTTP 状态）/ 不可达五态短标签。
+export function probeCellLabel(baseUrl: string, probe: EnvironmentProbe | undefined, probing: boolean): string {
+  if (probing) return '探测中…';
+  if (!baseUrl) return '无基础地址';
+  if (!probe) return '未测试';
+  return probe.ok ? `可达 · HTTP ${probe.status}` : '不可达';
+}
 // 执行前连通性预检：skip=环境无基础地址（用例用绝对 URL）；checking=探测中；
 // ok/unreachable=探测结论；unknown=预检请求本身失败（不阻断执行，只提示）。
 export type PreflightStatus = 'skip' | 'checking' | 'ok' | 'unreachable' | 'unknown';

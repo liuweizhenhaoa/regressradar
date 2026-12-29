@@ -3,7 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { editSnapshot, jsonEditorValue } from './editingSafety';
 import { Copy, Globe2, KeyRound, Pencil, Plus, ArrowLeftRight } from 'lucide-react';
 import { api } from './api';
-import { environmentPayload, errorMessage, formatDate, isDynamicVariable, parseStringMap, pretty, probeBadge, referencedVariables, relativeTime } from './domain';
+import { environmentPayload, errorMessage, formatDate, isDynamicVariable, parseStringMap, pretty, probeBadge, probeCellLabel, referencedVariables, relativeTime } from './domain';
 import { StringMapRows } from './rowEditors';
 import { useAction, useData, useStore } from './store';
 import {
@@ -551,6 +551,8 @@ export function EnvironmentsPage() {
   const [editing, setEditing] = useState<Environment | 'new' | null>(null);
   const [bulk, setBulk] = useState(false);
   const [cloning, setCloning] = useState('');
+  const [probingIds, setProbingIds] = useState<string[]>([]);
+  const [batchBusy, setBatchBusy] = useState(false);
   const [cloneError, setCloneError] = useState<{ item: Environment; message: string } | null>(null);
   const cloneErrorRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -594,6 +596,36 @@ export function EnvironmentsPage() {
   const checks = useMemo(() => new Map(environments.map((e) => [e.id, envReferenceCheck(e, cases)])), [environments, cases]);
   const checkOf = (env: Environment) => checks.get(env.id) || envReferenceCheck(env, cases);
   const hasRedacted = environments.some((e) => Object.values(e.variables).some((v) => v === '[REDACTED]'));
+  // 批量连通性测试：只读探测当前筛选内已配置基础地址的环境，并发 3，逐行回显。
+  async function probeAll() {
+    if (batchBusy) return;
+    const targets = filtered.filter((e) => e.baseUrl);
+    if (!targets.length) return;
+    setBatchBusy(true);
+    const queue = [...targets];
+    let ok = 0;
+    let bad = 0;
+    let errs = 0;
+    const worker = async () => {
+      for (;;) {
+        const env = queue.shift();
+        if (!env) return;
+        setProbingIds((ids) => [...ids, env.id]);
+        try {
+          const result = await mutate<EnvironmentProbe>(`/environments/${encodeURIComponent(env.id)}/probe`, undefined, 'POST');
+          if (result.ok) ok += 1;
+          else bad += 1;
+        } catch {
+          errs += 1;
+        } finally {
+          setProbingIds((ids) => ids.filter((id) => id !== env.id));
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(3, queue.length) }, worker));
+    setBatchBusy(false);
+    notify(`批量连通性测试完成：可达 ${ok} · 不可达 ${bad}${errs ? ` · 请求失败 ${errs}` : ''}（共 ${targets.length} 个环境）`);
+  }
   const row = (env: Environment) => {
     const check = checkOf(env);
     return (
@@ -625,6 +657,13 @@ export function EnvironmentsPage() {
         <td>
           <Badge value={check.missing.length ? 'blocked' : undefined}>
             {check.missing.length ? `待补充 ${check.missing.length} 项` : check.required.length ? '引用名已配置' : '暂无引用'}
+          </Badge>
+        </td>
+        <td>
+          <Badge value={env.probe && !probingIds.includes(env.id) ? (env.probe.ok ? 'passed' : 'failed') : undefined}>
+            <span title={env.probe ? `${probeBadge(env.baseUrl, env.probe)} · ${formatDate(env.probe.at)}` : undefined}>
+              {probeCellLabel(env.baseUrl, env.probe, probingIds.includes(env.id))}
+            </span>
           </Badge>
         </td>
         <td>
@@ -694,6 +733,16 @@ export function EnvironmentsPage() {
                   placeholder="全部归属"
                 />
                 <span className="muted text-sm">筛选内 {filtered.length} 个环境 · 点击行在右侧看完整配置</span>
+                <Button
+                  variant="small"
+                  busy={batchBusy}
+                  disabled={!filtered.some((e) => e.baseUrl)}
+                  onClick={() => void probeAll()}
+                  title="只读探测当前筛选内所有已配置基础地址的环境，不发送密钥与业务数据"
+                >
+                  <Globe2 size={13} />
+                  测试全部连通性
+                </Button>
               </div>
               {hasRedacted && (
                 <p className="muted text-sm">
@@ -718,6 +767,7 @@ export function EnvironmentsPage() {
                               <th>归属</th>
                               <th>变量 / 密钥</th>
                               <th>引用检查</th>
+                              <th>连通性</th>
                               <th>操作</th>
                             </tr>
                           </thead>
