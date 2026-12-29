@@ -330,7 +330,8 @@ export function CasesPage() {
             extra={
               <div className="inline">
                 <span className="muted text-sm">
-                  筛选内 {cases.filter(canExecuteCase).length} 个可自动执行 · 待校准 {pendingShown} · 全库 {data.cases.length} 个用例
+                  筛选内 {cases.filter(canExecuteCase).length} 个可自动执行{pendingShown > 0 ? ` · 待校准 ${pendingShown}` : ''} · 全库{' '}
+                  {data.cases.length} 个用例
                 </span>
                 <Button variant="ghost small" aria-expanded={showSecondary} onClick={() => setShowSecondary((v) => !v)}>
                   {showSecondary ? '收起次要列' : '显示更多列'}
