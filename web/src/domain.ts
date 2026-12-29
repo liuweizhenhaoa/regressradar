@@ -454,11 +454,15 @@ export function runDiffSummary(diff: RunDiff): string {
   return `对比「${diff.base.name}」（${diff.comparedCases} 条共同用例）：${parts.join('，')}。`;
 }
 // 稳定性摘要：通过率与翻转次数说清「这条用例可不可信」；flaky 时提示先复跑再判定回归。
+// 契约漂移降权翻转单独说明：环境契约切换不是业务横跳，避免把降权误读成统计出错。
 export function stabilitySummary(item: CaseStability): string {
   const rate = Math.round(item.passRate * 100);
   const base = `最近 ${item.executions} 次执行：通过 ${item.passed} 次（${rate}%），通过/失败切换 ${item.flips} 次`;
-  if (item.flaky) return `${base}。结果反复横跳，疑似不稳定（flaky）用例：失败先复跑确认，再判定是否业务回归。`;
-  return `${base}。`;
+  const drift = item.contractFlips
+    ? `另有 ${item.contractFlips} 次通过/失败切换由环境契约切换解释（结果带契约漂移诊断），已降权不计入切换次数与 flaky 判定。`
+    : '';
+  if (item.flaky) return `${base}。${drift}结果反复横跳，疑似不稳定（flaky）用例：失败先复跑确认，再判定是否业务回归。`;
+  return `${base}。${drift}`;
 }
 // 稳定性统计窗口：默认按最近 N 次；时间窗把「当下稳不稳」与更早的历史翻转分开。
 export const stabilityWindows = [

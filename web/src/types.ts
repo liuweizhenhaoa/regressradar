@@ -229,6 +229,8 @@ export interface CaseStability {
   passRate: number;
   flips: number;
   flaky: boolean;
+  /** 契约漂移降权翻转次数：环境契约切换解释的通过/失败切换，不计入 flips/flaky；无降权时后端不下发。 */
+  contractFlips?: number;
   recent: string[];
   lastStatus: string;
   lastRunId: string;

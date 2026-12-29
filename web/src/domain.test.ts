@@ -156,6 +156,18 @@ describe('case stability summary', () => {
     const text = stabilitySummary(stabilityFixture({ executions: 3, passed: 2, failed: 1, passRate: 0.6667 }));
     assert.ok(text.includes('通过 2 次（67%）'));
   });
+  it('explains downweighted contract-drift flips separately from business flips', () => {
+    const text = stabilitySummary(stabilityFixture({ flips: 0, flaky: false, contractFlips: 4 }));
+    assert.ok(text.includes('通过/失败切换 0 次'));
+    assert.ok(text.includes('另有 4 次通过/失败切换由环境契约切换解释'));
+    assert.ok(text.includes('已降权不计入切换次数与 flaky 判定'));
+    assert.ok(!text.includes('疑似不稳定'));
+  });
+  it('keeps flaky guidance when business flips remain after downweight', () => {
+    const text = stabilitySummary(stabilityFixture({ flips: 2, flaky: true, contractFlips: 2 }));
+    assert.ok(text.includes('疑似不稳定（flaky）用例'));
+    assert.ok(text.includes('另有 2 次通过/失败切换由环境契约切换解释'));
+  });
 });
 
 describe('case stability window', () => {
