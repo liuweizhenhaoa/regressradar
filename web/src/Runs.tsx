@@ -20,6 +20,8 @@ import {
   relativeTime,
   resultHint,
   resultCounts,
+  triageFailures,
+  triageSummary,
   runDiffSummary,
   readRunList,
   runListSearch,
@@ -1073,6 +1075,7 @@ export function RunDetail() {
   const [reload, setReload] = useState(0);
   const [filter, setFilter] = useState('');
   const [rerun, setRerun] = useState(false);
+  const [driftRerun, setDriftRerun] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const loadedId = useRef('');
   const [openResult, setOpenResult] = useState<string | null>(null);
@@ -1145,6 +1148,7 @@ export function RunDetail() {
     setFilter('');
     setDiff(null);
     setDiffError('');
+    setDriftRerun(false);
   }, [id]);
   useEffect(() => {
     const controller = new AbortController();
@@ -1201,6 +1205,8 @@ export function RunDetail() {
   const change = run.changeId ? data.changes.find((c) => c.id === run.changeId) : undefined;
   const runEnv = data.environments.find((e) => e.id === run.environmentId);
   const failure = firstFailure(run.results);
+  const triage = triageFailures(run.results);
+  const driftCaseIds = [...new Set(triage.drift.map((item) => item.caseId).filter((v): v is string => !!v))];
   const failureReason = failure
     ? displayResultError(
         failure.result.contractHint ||
@@ -1586,6 +1592,116 @@ export function RunDetail() {
             </div>
           </Panel>
         )}
+        {!active && triage.total > 0 && (
+          <Panel
+            key={`triage-${run.id}`}
+            title={`失败分流 · ${triage.total}`}
+            extra={<span className="muted text-sm">按失败性质分流 · 默认收起，展开逐项处理</span>}
+          >
+            <div className="stack">
+              <p className="muted text-sm">{triageSummary(triage)}</p>
+              {triage.drift.length > 0 && (
+                <details className="details" id="triage-drift">
+                  <summary>
+                    <Badge value="failed">契约漂移</Badge>
+                    <span className="result-name">疑似上游契约变更 · {triage.drift.length} 项</span>
+                    <span className="result-meta">
+                      <span className="muted">不是业务回归</span>
+                    </span>
+                  </summary>
+                  <div className="details-content stack">
+                    <Alert type="warning">
+                      这些失败带契约漂移诊断（如链路追踪开关切换），大概率是环境契约变了而不是代码回归。建议先「复跑漂移项」确认现状；仍漂移且确认上游已变更时，去用例库按最近执行建议重新校准断言。复跑只圈选漂移用例（场景步骤按用例单独复跑）。
+                    </Alert>
+                    <div className="inline text-sm">
+                      <Button variant="small" disabled={!driftCaseIds.length} onClick={() => setDriftRerun(true)}>
+                        复跑漂移项
+                      </Button>
+                      {driftCaseIds[0] && <Link to={`/cases/${driftCaseIds[0]}`}>去用例库校准 →</Link>}
+                    </div>
+                    {triage.drift.map((item, i) => (
+                      <div key={i} className="inline text-sm">
+                        {item.caseId ? <Link to={`/cases/${item.caseId}`}>{item.name}</Link> : <span className="wrap">{item.name}</span>}
+                        {item.hint && (
+                          <span className="result-hint" title={item.hint}>
+                            {item.hint}
+                          </span>
+                        )}
+                        <Button variant="small" onClick={() => jumpToResult(item.resultId, item.stepId)}>
+                          定位结果
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                </details>
+              )}
+              {triage.business.length > 0 && (
+                <details className="details" id="triage-business">
+                  <summary>
+                    <Badge value="failed" />
+                    <span className="result-name">业务断言失败 · {triage.business.length} 项</span>
+                    <span className="result-meta">
+                      <span className="muted">按真实回归排查</span>
+                    </span>
+                  </summary>
+                  <div className="details-content stack">
+                    <p className="muted text-sm">
+                      没有契约漂移诊断的失败按真实回归处理：定位断言差异 → 检查本次变更与源用例，修复后重跑验证。
+                    </p>
+                    {triage.business.map((item, i) => (
+                      <div key={i} className="inline text-sm">
+                        {item.caseId ? <Link to={`/cases/${item.caseId}`}>{item.name}</Link> : <span className="wrap">{item.name}</span>}
+                        {item.hint && (
+                          <span className="result-hint" title={item.hint}>
+                            {item.hint}
+                          </span>
+                        )}
+                        <Button variant="small" onClick={() => jumpToResult(item.resultId, item.stepId)}>
+                          定位结果
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                </details>
+              )}
+              {triage.execution.length > 0 && (
+                <details className="details" id="triage-execution">
+                  <summary>
+                    <Badge value="error">执行异常</Badge>
+                    <span className="result-name">错误 / 阻塞 · {triage.execution.length} 项</span>
+                    <span className="result-meta">
+                      <span className="muted">先查环境与日志</span>
+                    </span>
+                  </summary>
+                  <div className="details-content stack">
+                    <p className="muted text-sm">
+                      连接失败、超时或前置阻塞不代表业务断言失败：先核对环境连通性，再看运行日志定位原因。
+                    </p>
+                    <div className="inline text-sm">
+                      <Button variant="small" onClick={showLogs}>
+                        查看运行日志
+                      </Button>
+                      <Link to="/environments">核对执行环境 →</Link>
+                    </div>
+                    {triage.execution.map((item, i) => (
+                      <div key={i} className="inline text-sm">
+                        {item.caseId ? <Link to={`/cases/${item.caseId}`}>{item.name}</Link> : <span className="wrap">{item.name}</span>}
+                        {item.hint && (
+                          <span className="result-hint" title={item.hint}>
+                            {item.hint}
+                          </span>
+                        )}
+                        <Button variant="small" onClick={() => jumpToResult(item.resultId, item.stepId)}>
+                          定位结果
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                </details>
+              )}
+            </div>
+          </Panel>
+        )}
         <Panel
           title={`执行结果 · ${run.results.length}`}
           extra={
@@ -1760,6 +1876,18 @@ export function RunDetail() {
             scenarioIds: run.scenarioIds,
           }}
           onClose={() => setRerun(false)}
+        />
+      )}
+      {driftRerun && (
+        <QuickRun
+          initial={{
+            name: `${run.name} · 漂移复跑`,
+            changeId: run.changeId,
+            environmentId: run.environmentId,
+            caseIds: driftCaseIds,
+            scenarioIds: [],
+          }}
+          onClose={() => setDriftRerun(false)}
         />
       )}
     </>

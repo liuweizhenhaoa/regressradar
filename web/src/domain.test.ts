@@ -30,6 +30,8 @@ import {
   durationLabel,
   formatMs,
   resultHint,
+  triageFailures,
+  triageSummary,
   runTrend,
   uncoveredModules,
   p0OutsideScenarios,
@@ -63,7 +65,7 @@ import {
   parseRows,
   parseMapRows,
 } from './domain.ts';
-import type { CaseStability, RunDiff, RunDiffEntry } from './types.ts';
+import type { CaseStability, Result, RunDiff, RunDiffEntry } from './types.ts';
 
 const diffEntry = (caseId: string, baseStatus: string | null, targetStatus: string | null): RunDiffEntry => ({
   caseId,
@@ -574,6 +576,93 @@ describe('scan-friendly run presentation', () => {
       resultHint({ status: 'failed', assertions: [{ name: 'status', passed: false, error: '期望 200，实际 500' }] }),
       '状态码：期望 200，实际 500',
     );
+  });
+});
+
+describe('failure triage', () => {
+  const triageResult = (over: Partial<Result> & Pick<Result, 'id' | 'name' | 'status'>): Result => ({
+    durationMs: 5,
+    assertions: [],
+    logs: [],
+    ...over,
+  });
+  it('splits drift, business and execution failures and ignores passed/skipped', () => {
+    const triage = triageFailures([
+      triageResult({ id: 'r1', caseId: 'c1', name: '追踪查询', status: 'failed', contractHint: '环境契约切换而非业务回归。' }),
+      triageResult({
+        id: 'r2',
+        caseId: 'c2',
+        name: '创建订单',
+        status: 'failed',
+        assertions: [{ name: 'status', passed: false, error: '期望 200，实际 500' }],
+      }),
+      triageResult({ id: 'r3', caseId: 'c3', name: '支付回调', status: 'error', error: '连接被拒绝' }),
+      triageResult({ id: 'r4', caseId: 'c4', name: '退款', status: 'blocked' }),
+      triageResult({ id: 'r5', caseId: 'c5', name: '登录', status: 'passed' }),
+      triageResult({ id: 'r6', caseId: 'c6', name: '跳过项', status: 'skipped' }),
+    ]);
+    assert.equal(triage.total, 4);
+    assert.deepEqual(triage.drift.map((i) => i.resultId), ['r1']);
+    assert.deepEqual(triage.business.map((i) => i.resultId), ['r2']);
+    assert.deepEqual(triage.execution.map((i) => i.resultId), ['r3', 'r4']);
+    assert.equal(triage.drift[0].caseId, 'c1');
+    assert.equal(triage.drift[0].contractHint, '环境契约切换而非业务回归。');
+    assert.equal(triage.drift[0].hint, '环境契约切换而非业务回归。');
+    assert.equal(triage.business[0].hint, '状态码：期望 200，实际 500');
+    assert.equal(triage.business[0].contractHint, undefined);
+    assert.equal(triage.execution[0].hint, '连接被拒绝');
+    assert.equal(triageSummary(triage), '契约漂移（疑似上游变更）1 · 业务断言失败 1 · 执行异常 2');
+  });
+  it('flattens scenario steps to leaf items without double counting the parent', () => {
+    const triage = triageFailures([
+      triageResult({
+        id: 'sc1',
+        scenarioId: 's1',
+        name: '下单场景',
+        status: 'failed',
+        steps: [
+          triageResult({ id: 'st1', caseId: 'c1', name: '步骤一', status: 'failed', contractHint: '追踪开关切换。' }),
+          triageResult({ id: 'st2', caseId: 'c2', name: '步骤二', status: 'failed' }),
+          triageResult({ id: 'st3', caseId: 'c3', name: '步骤三', status: 'passed' }),
+        ],
+      }),
+    ]);
+    assert.equal(triage.total, 2);
+    assert.deepEqual(triage.drift, [
+      { resultId: 'sc1', stepId: 'st1', caseId: 'c1', name: '步骤一', status: 'failed', hint: '追踪开关切换。', contractHint: '追踪开关切换。' },
+    ]);
+    assert.equal(triage.business[0].resultId, 'sc1');
+    assert.equal(triage.business[0].stepId, 'st2');
+  });
+  it('keeps a bad scenario parent visible when all leaves are fine', () => {
+    const triage = triageFailures([
+      triageResult({
+        id: 'sc2',
+        name: '汇总报错场景',
+        status: 'error',
+        error: '执行器汇总阶段报错',
+        steps: [triageResult({ id: 'st1', caseId: 'c1', name: '步骤一', status: 'passed' })],
+      }),
+    ]);
+    assert.equal(triage.total, 1);
+    assert.equal(triage.execution[0].resultId, 'sc2');
+    assert.equal(triage.execution[0].stepId, undefined);
+    assert.equal(triage.execution[0].hint, '执行器汇总阶段报错');
+  });
+  it('reuses the result hint contract: drift priority and 80-char truncation', () => {
+    const long = '环'.repeat(120);
+    const triage = triageFailures([
+      triageResult({
+        id: 'r1',
+        name: '长提示',
+        status: 'failed',
+        contractHint: long,
+        assertions: [{ name: 'status', passed: false, error: '期望 503，实际 200' }],
+      }),
+    ]);
+    assert.equal(triage.drift[0].hint, `${'环'.repeat(80)}…`);
+    assert.equal(triage.drift[0].contractHint, long);
+    assert.equal(triageSummary(triageFailures([])), '契约漂移（疑似上游变更）0 · 业务断言失败 0 · 执行异常 0');
   });
 });
 

@@ -1,5 +1,5 @@
 import type { CrossPlatformContext } from './crossPlatform.ts';
-import type { Assertion, AssertionSuggestionPayload, CaseStability, EnvironmentProbe, RunDiff, RunDiffAssertionChange, RunInput, StringMap, TestCase } from './types.ts';
+import type { Assertion, AssertionSuggestionPayload, CaseStability, EnvironmentProbe, Result, RunDiff, RunDiffAssertionChange, RunInput, StringMap, TestCase } from './types.ts';
 export const pretty = (value: unknown) => JSON.stringify(value, null, 2);
 export const splitList = (value: string) => [
   ...new Set(
@@ -456,6 +456,56 @@ export function resultHint(result: {
       ? `${assertionLabel(failed.name)}：${displayResultError(failed.error || '未通过')}`
       : displayResultError(result.error || '');
   return hint.length > 80 ? `${hint.slice(0, 80)}…` : hint;
+}
+// 失败分流：把「契约漂移（疑似上游变更）」与业务断言失败、执行异常分开，避免把环境契约切换误判成业务回归。
+// 只读归类，不改执行结果与验收口径；场景按叶子步骤分流（父行只是汇总，不重复计数）。
+export interface FailureTriageItem {
+  resultId: string;
+  stepId?: string;
+  caseId?: string;
+  name: string;
+  status: string;
+  hint: string;
+  contractHint?: string;
+}
+export interface FailureTriage {
+  drift: FailureTriageItem[];
+  business: FailureTriageItem[];
+  execution: FailureTriageItem[];
+  total: number;
+}
+export function triageFailures(results: Result[]): FailureTriage {
+  const triage: FailureTriage = { drift: [], business: [], execution: [], total: 0 };
+  const push = (result: Result, resultId: string, stepId?: string) => {
+    if (result.status !== 'failed' && result.status !== 'error' && result.status !== 'blocked') return;
+    const item: FailureTriageItem = {
+      resultId,
+      ...(stepId ? { stepId } : {}),
+      ...(result.caseId ? { caseId: result.caseId } : {}),
+      name: result.name,
+      status: result.status,
+      hint: resultHint(result),
+      ...(result.contractHint ? { contractHint: result.contractHint } : {}),
+    };
+    if (result.status === 'failed' && result.contractHint) triage.drift.push(item);
+    else if (result.status === 'failed') triage.business.push(item);
+    else triage.execution.push(item);
+    triage.total += 1;
+  };
+  for (const result of results) {
+    const steps = result.steps || [];
+    if (steps.length) {
+      for (const step of steps) push(step, result.id, step.id);
+      // 兜底：父行异常但叶子全部正常（如执行器在汇总阶段报错），仍要能被看到。
+      if (!steps.some((s) => s.status === 'failed' || s.status === 'error' || s.status === 'blocked')) push(result, result.id);
+    } else {
+      push(result, result.id);
+    }
+  }
+  return triage;
+}
+export function triageSummary(triage: FailureTriage): string {
+  return `契约漂移（疑似上游变更）${triage.drift.length} · 业务断言失败 ${triage.business.length} · 执行异常 ${triage.execution.length}`;
 }
 // 回归差异摘要：先说清「相对哪次基线」，再给新增失败/恢复/持续失败计数；范围变化只在非零时出现。
 // 断言级差异文案：翻转给基线→目标，新增/移除只给存在一侧的状态。
