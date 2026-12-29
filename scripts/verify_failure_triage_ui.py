@@ -143,8 +143,8 @@ def main():
 
                 # 面板计数与摘要：漂移/业务/异常分开，页面仍只有一个主按钮（分流全是次级动作）。
                 goto('/runs/tr1')
-                expect(page.get_by_role('heading', name='失败分流 · 4')).to_be_visible()
-                expect(page.get_by_text('契约漂移（疑似上游变更）1 · 业务断言失败 1 · 执行异常 2', exact=True)).to_be_visible()
+                expect(page.get_by_role('heading', name='失败分流 · 3')).to_be_visible()
+                expect(page.get_by_text('契约漂移（疑似上游变更）1 · 业务断言失败 1 · 执行异常 1', exact=True)).to_be_visible()
                 probe('panel_counts_and_single_primary', primary_count() == 1)
 
                 # 三组默认收起，内容不自动展开。
@@ -184,7 +184,7 @@ def main():
                 # 漂移项定位结果：展开对应结果行并展示契约漂移 Alert。
                 page.locator('#triage-drift').get_by_role('button', name='定位结果').click()
                 expect(result_row('链路追踪查询')).to_have_attribute('open', '')
-                expect(result_row('链路追踪查询').get_by_text('环境契约切换而非业务回归', exact=False)).to_be_visible()
+                expect(result_row('链路追踪查询').locator('.details-content').get_by_text('环境契约切换而非业务回归', exact=False)).to_be_visible()
                 probe('drift_locate_opens_result')
 
                 # 业务组：按真实回归排查的指引，定位到业务失败结果。
@@ -192,7 +192,7 @@ def main():
                 expect(page.locator('#triage-business').get_by_text('没有契约漂移诊断的失败按真实回归处理', exact=False)).to_be_visible()
                 page.locator('#triage-business').get_by_role('button', name='定位结果').click()
                 expect(result_row('创建订单')).to_have_attribute('open', '')
-                expect(result_row('创建订单').get_by_text('期望 200，实际 500', exact=False).first).to_be_visible()
+                expect(result_row('创建订单').locator('.details-content').get_by_text('期望 200，实际 500', exact=False).first).to_be_visible()
                 probe('business_group_locate')
 
                 # 异常组：引导查环境与日志，一键展开运行日志。
@@ -222,7 +222,7 @@ def main():
                 page.add_init_script('localStorage.setItem("radar-theme", "dark")')
                 goto('/runs/tr1')
                 probe('dark_no_overflow', page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
-                expect(page.get_by_role('heading', name='失败分流 · 4')).to_be_visible()
+                expect(page.get_by_role('heading', name='失败分流 · 3')).to_be_visible()
                 probe('dark_panel_and_single_primary', primary_count() == 1)
                 shot('failure-triage-collapsed-1440-dark.png')
 
