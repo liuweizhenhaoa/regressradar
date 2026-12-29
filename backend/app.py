@@ -1288,12 +1288,43 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
         base_entries = entries(base) if base else {}
         bad = ('failed', 'error', 'blocked')
 
-        def describe(entry, base_status, target_status):
+        def assertion_key(assertion):
+            # 同名断言可能多条（如多个 contains），用「名称 + 期望值」配对。
+            return (assertion.get('name') or '', json.dumps(assertion.get('expected'), sort_keys=True, ensure_ascii=False))
+
+        def assertion_changes(base_entry, target_entry):
+            """断言级差异：翻转 / 新增 / 移除；只比较配对用例，结果已脱敏。"""
+            base_map = {assertion_key(a): a for a in (base_entry or {}).get('assertions') or []}
+            target_map = {assertion_key(a): a for a in (target_entry or {}).get('assertions') or []}
+            changes = []
+            for key, target_assertion in target_map.items():
+                base_assertion = base_map.get(key)
+                target_passed = bool(target_assertion.get('passed'))
+                if base_assertion is None:
+                    changes.append({'kind': 'added', 'name': target_assertion.get('name'),
+                                    'expected': target_assertion.get('expected'),
+                                    'basePassed': None, 'targetPassed': target_passed,
+                                    'message': target_assertion.get('message') or target_assertion.get('error')})
+                elif bool(base_assertion.get('passed')) != target_passed:
+                    changes.append({'kind': 'flipped', 'name': target_assertion.get('name'),
+                                    'expected': target_assertion.get('expected'),
+                                    'basePassed': bool(base_assertion.get('passed')), 'targetPassed': target_passed,
+                                    'message': target_assertion.get('message') or target_assertion.get('error')})
+            for key, base_assertion in base_map.items():
+                if key not in target_map:
+                    changes.append({'kind': 'removed', 'name': base_assertion.get('name'),
+                                    'expected': base_assertion.get('expected'),
+                                    'basePassed': bool(base_assertion.get('passed')), 'targetPassed': None,
+                                    'message': base_assertion.get('message') or base_assertion.get('error')})
+            return changes
+
+        def describe(entry, base_status, target_status, base_entry=None):
             failure = next((a for a in entry.get('assertions') or [] if not a.get('passed')), None)
             return {'caseId': entry.get('caseId'), 'name': entry.get('name') or entry.get('caseId'),
                     'baseStatus': base_status, 'targetStatus': target_status,
                     'error': entry.get('error') or ((failure.get('error') or failure.get('message')) if failure else None),
-                    'contractHint': entry.get('contractHint')}
+                    'contractHint': entry.get('contractHint'),
+                    'assertionChanges': assertion_changes(base_entry, entry) if base_entry is not None else []}
 
         newly_failed, newly_passed, still_failed, added, removed = [], [], [], [], []
         for case_id, entry in target_entries.items():
@@ -1303,11 +1334,11 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
                     added.append(describe(entry, None, entry['status']))
                 continue
             if previous['status'] == 'passed' and entry['status'] in bad:
-                newly_failed.append(describe(entry, previous['status'], entry['status']))
+                newly_failed.append(describe(entry, previous['status'], entry['status'], previous))
             elif previous['status'] in bad and entry['status'] == 'passed':
-                newly_passed.append(describe(entry, previous['status'], entry['status']))
+                newly_passed.append(describe(entry, previous['status'], entry['status'], previous))
             elif previous['status'] in bad and entry['status'] in bad:
-                still_failed.append(describe(entry, previous['status'], entry['status']))
+                still_failed.append(describe(entry, previous['status'], entry['status'], previous))
         if base is not None:
             for case_id, entry in base_entries.items():
                 if case_id not in target_entries:

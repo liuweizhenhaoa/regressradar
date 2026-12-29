@@ -187,6 +187,14 @@ export interface RunStats {
   blocked: number;
   skipped?: number;
 }
+export interface RunDiffAssertionChange {
+  kind: 'flipped' | 'added' | 'removed';
+  name?: string | null;
+  expected?: unknown;
+  basePassed: boolean | null;
+  targetPassed: boolean | null;
+  message?: string | null;
+}
 export interface RunDiffEntry {
   caseId: string;
   name: string;
@@ -194,6 +202,7 @@ export interface RunDiffEntry {
   targetStatus: string | null;
   error?: string | null;
   contractHint?: string | null;
+  assertionChanges?: RunDiffAssertionChange[];
 }
 export interface RunDiffMeta {
   id: string;

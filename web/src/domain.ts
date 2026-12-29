@@ -1,5 +1,5 @@
 import type { CrossPlatformContext } from './crossPlatform.ts';
-import type { AssertionSuggestionPayload, CaseStability, EnvironmentProbe, RunDiff, RunInput, StringMap } from './types.ts';
+import type { AssertionSuggestionPayload, CaseStability, EnvironmentProbe, RunDiff, RunDiffAssertionChange, RunInput, StringMap } from './types.ts';
 export const pretty = (value: unknown) => JSON.stringify(value, null, 2);
 export const splitList = (value: string) => [
   ...new Set(
@@ -418,6 +418,14 @@ export function resultHint(result: {
   return hint.length > 80 ? `${hint.slice(0, 80)}…` : hint;
 }
 // 回归差异摘要：先说清「相对哪次基线」，再给新增失败/恢复/持续失败计数；范围变化只在非零时出现。
+// 断言级差异文案：翻转给基线→目标，新增/移除只给存在一侧的状态。
+export function assertionChangeLabel(change: RunDiffAssertionChange): string {
+  const state = (passed: boolean | null) => (passed === null ? '' : passed ? '通过' : '失败');
+  const name = change.name || '断言';
+  if (change.kind === 'flipped') return `${name}：${state(change.basePassed)} → ${state(change.targetPassed)}`;
+  if (change.kind === 'added') return `${name}：新增断言 · ${state(change.targetPassed)}`;
+  return `${name}：移除断言 · 原${state(change.basePassed)}`;
+}
 export function runDiffSummary(diff: RunDiff): string {
   if (!diff.base) return diff.note || '没有更早的已完成任务可对比。';
   const parts = [

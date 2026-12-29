@@ -110,6 +110,7 @@ class AssetUX(unittest.TestCase):
         self.runs_created = []
         self.retries_created = []
         self.last_retry_run = None
+        self.diff_body = None
         self.unexpected = []
         self.context = self.browser.new_context(viewport=dict(width=1440, height=1000))
         self.context.route('**/*', self.route)
@@ -175,6 +176,8 @@ class AssetUX(unittest.TestCase):
             body = copy.deepcopy(self.last_retry_run)
         elif path == '/api/runs/r10' and request.method == 'GET':
             body = copy.deepcopy(self.last_retry_run)
+        elif path == '/api/runs/r1/diff' and request.method == 'GET':
+            body = copy.deepcopy(self.diff_body)
         elif path == '/api/runs' and request.method == 'POST':
             self.runs_created.append(request.post_data_json)
             body = dict(self.data['runs'][0], id='r9', name='预检验证执行', status='passed',
@@ -379,6 +382,35 @@ class AssetUX(unittest.TestCase):
         self.assertEqual(len(self.probes), 0)
         submit.click()
         self.assertEqual(len(self.retries_created), 1)
+
+    def test_run_diff_assertion_changes_collapsed_then_expand(self):
+        self._failed_run_with_snapshot('http://orders.test')
+        self.diff_body = {
+            'target': dict(id='r1', name='夹具执行', status='failed', finishedAt='2026-01-01T00:01:00Z'),
+            'base': dict(id='r0', name='基线执行', status='passed', finishedAt='2025-12-31T00:01:00Z'),
+            'newlyFailed': [dict(caseId='c1', name='订单查询成功', baseStatus='passed', targetStatus='failed',
+                                 error='期望 200，实际 500',
+                                 assertionChanges=[
+                                     dict(kind='flipped', name='status', expected=200,
+                                          basePassed=True, targetPassed=False, message='期望 200，实际 500'),
+                                     dict(kind='added', name='json: code', expected=0,
+                                          basePassed=None, targetPassed=False, message='期望 0，实际 500')])],
+            'newlyPassed': [dict(caseId='c3', name='支付查询成功', baseStatus='failed', targetStatus='passed',
+                                 assertionChanges=[dict(kind='flipped', name='status', expected=200,
+                                                        basePassed=False, targetPassed=True, message=None)])],
+            'stillFailed': [], 'added': [], 'removed': [], 'comparedCases': 2, 'note': None}
+        self.go('/runs/r1')
+        self.main.get_by_text('回归差异 · 与上一次执行对比', exact=True).click()
+        expect(self.main.get_by_text('断言变化 2', exact=True)).to_be_visible()
+        expect(self.main.get_by_text('断言变化 1', exact=True)).to_be_visible()
+        # 默认收起：断言明细不可见，点击 summary 才展开。
+        expect(self.main.get_by_text('status：通过 → 失败', exact=True)).not_to_be_visible()
+        self.main.get_by_text('断言变化 2', exact=True).click()
+        expect(self.main.get_by_text('status：通过 → 失败', exact=True)).to_be_visible()
+        expect(self.main.get_by_text('json: code：新增断言 · 失败', exact=True)).to_be_visible()
+        expect(self.main.get_by_text('期望 200，实际 500', exact=True).first).to_be_visible()
+        self.main.get_by_text('断言变化 1', exact=True).click()
+        expect(self.main.get_by_text('status：失败 → 通过', exact=True)).to_be_visible()
 
     def test_cases_progressive_columns_and_actions(self):
         self.go('/cases')

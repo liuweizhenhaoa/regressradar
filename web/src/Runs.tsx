@@ -25,6 +25,7 @@ import {
   runListSearch,
   resolveRunPageDisplay,
   assertionLabel,
+  assertionChangeLabel,
   displayResultError,
   RUN_PAGE_SIZES,
 } from './domain';
@@ -48,7 +49,7 @@ import {
   useBackToList,
   useSelection,
 } from './ui';
-import type { Result, ResultAssertion, Run, RunDiff, RunPage, RunSummary } from './types';
+import type { Result, ResultAssertion, Run, RunDiff, RunDiffAssertionChange, RunPage, RunSummary } from './types';
 
 function assertionValue(value: unknown): string {
   if (typeof value === 'string') return value;
@@ -58,6 +59,31 @@ function assertionValue(value: unknown): string {
   } catch {
     return String(value);
   }
+}
+
+function AssertionChanges({ changes }: { changes?: RunDiffAssertionChange[] }) {
+  if (!changes || changes.length === 0) return null;
+  return (
+    <details className="details">
+      <summary className="text-sm">断言变化 {changes.length}</summary>
+      <div className="details-content stack">
+        {changes.map((change, index) => (
+          <div key={`${change.kind}-${change.name}-${index}`} className="inline text-sm">
+            <Badge value={(change.targetPassed ?? change.basePassed) ? 'passed' : 'failed'} />
+            <span>{assertionChangeLabel(change)}</span>
+            {change.expected !== undefined && change.expected !== null && (
+              <span className="muted">期望 {assertionValue(change.expected)}</span>
+            )}
+            {change.message && (
+              <span className="muted wrap" title={change.message}>
+                {displayResultError(change.message)}
+              </span>
+            )}
+          </div>
+        ))}
+      </div>
+    </details>
+  );
 }
 
 function AssertionDetail({ assertion }: { assertion: ResultAssertion }) {
@@ -1419,47 +1445,62 @@ export function RunDetail() {
                     <div className="stack">
                       <strong className="text-danger">新增失败 {diff.newlyFailed.length}</strong>
                       {diff.newlyFailed.map((item) => (
-                        <div key={item.caseId} className="inline text-sm">
-                          <Badge value={item.targetStatus || 'failed'} />
-                          <Link to={`/cases/${item.caseId}`}>{item.name}</Link>
-                          <span className="muted">
-                            {item.baseStatus} → {item.targetStatus}
-                          </span>
-                          {item.contractHint && (
-                            <span className="result-hint" title={item.contractHint}>
-                              环境契约切换
+                        <div key={item.caseId} className="stack text-sm">
+                          <div className="inline text-sm">
+                            <Badge value={item.targetStatus || 'failed'} />
+                            <Link to={`/cases/${item.caseId}`}>{item.name}</Link>
+                            <span className="muted">
+                              {item.baseStatus} → {item.targetStatus}
                             </span>
-                          )}
-                          {item.error && !item.contractHint && (
-                            <span className="muted wrap" title={item.error}>
-                              {displayResultError(item.error)}
-                            </span>
-                          )}
+                            {item.contractHint && (
+                              <span className="result-hint" title={item.contractHint}>
+                                环境契约切换
+                              </span>
+                            )}
+                            {item.error && !item.contractHint && (
+                              <span className="muted wrap" title={item.error}>
+                                {displayResultError(item.error)}
+                              </span>
+                            )}
+                          </div>
+                          <AssertionChanges changes={item.assertionChanges} />
                         </div>
                       ))}
                     </div>
                   )}
                   {diff.newlyPassed.length > 0 && (
-                    <p className="text-sm">
-                      恢复通过：
-                      {diff.newlyPassed.map((item, i) => (
-                        <span key={item.caseId}>
-                          {i > 0 && '、'}
-                          <Link to={`/cases/${item.caseId}`}>{item.name}</Link>
-                        </span>
+                    <div className="stack">
+                      <strong className="text-success">恢复通过 {diff.newlyPassed.length}</strong>
+                      {diff.newlyPassed.map((item) => (
+                        <div key={item.caseId} className="stack text-sm">
+                          <div className="inline text-sm">
+                            <Badge value="passed" />
+                            <Link to={`/cases/${item.caseId}`}>{item.name}</Link>
+                            <span className="muted">
+                              {item.baseStatus} → {item.targetStatus}
+                            </span>
+                          </div>
+                          <AssertionChanges changes={item.assertionChanges} />
+                        </div>
                       ))}
-                    </p>
+                    </div>
                   )}
                   {diff.stillFailed.length > 0 && (
-                    <p className="text-sm muted">
-                      持续失败 {diff.stillFailed.length} 条：
-                      {diff.stillFailed.map((item, i) => (
-                        <span key={item.caseId}>
-                          {i > 0 && '、'}
-                          <Link to={`/cases/${item.caseId}`}>{item.name}</Link>
-                        </span>
+                    <div className="stack">
+                      <strong className="muted">持续失败 {diff.stillFailed.length}</strong>
+                      {diff.stillFailed.map((item) => (
+                        <div key={item.caseId} className="stack text-sm">
+                          <div className="inline text-sm">
+                            <Badge value={item.targetStatus || 'failed'} />
+                            <Link to={`/cases/${item.caseId}`}>{item.name}</Link>
+                            <span className="muted">
+                              {item.baseStatus} → {item.targetStatus}
+                            </span>
+                          </div>
+                          <AssertionChanges changes={item.assertionChanges} />
+                        </div>
                       ))}
-                    </p>
+                    </div>
                   )}
                   {(diff.added.length > 0 || diff.removed.length > 0) && (
                     <p className="text-sm muted">

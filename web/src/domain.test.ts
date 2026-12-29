@@ -41,6 +41,7 @@ import {
   assertionLabel,
   assertionSuggestionNotice,
   runDiffSummary,
+  assertionChangeLabel,
   stabilitySummary,
   probeBadge,
   probeCellLabel,
@@ -100,6 +101,24 @@ describe('run diff summary', () => {
   it('falls back to the note when there is no baseline', () => {
     assert.equal(runDiffSummary(diffFixture({ base: null, note: '没有更早的已完成任务可对比。' })), '没有更早的已完成任务可对比。');
     assert.equal(runDiffSummary(diffFixture({ base: null, note: null })), '没有更早的已完成任务可对比。');
+  });
+  it('labels assertion flips, additions and removals', () => {
+    assert.equal(
+      assertionChangeLabel({ kind: 'flipped', name: 'status', expected: 200, basePassed: true, targetPassed: false }),
+      'status：通过 → 失败',
+    );
+    assert.equal(
+      assertionChangeLabel({ kind: 'added', name: 'json: code', expected: 0, basePassed: null, targetPassed: false }),
+      'json: code：新增断言 · 失败',
+    );
+    assert.equal(
+      assertionChangeLabel({ kind: 'removed', name: 'contains', expected: 'ok', basePassed: true, targetPassed: null }),
+      'contains：移除断言 · 原通过',
+    );
+    assert.equal(
+      assertionChangeLabel({ kind: 'flipped', name: null, basePassed: false, targetPassed: true }),
+      '断言：失败 → 通过',
+    );
   });
 });
 
