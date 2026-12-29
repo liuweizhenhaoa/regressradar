@@ -1436,6 +1436,51 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
         return {'apply': True, 'count': len(items), 'applied': applied, 'items': items,
                 'invalid': invalid, 'warning': warning, 'actor': actor}
 
+    @application.post('/api/environments/{identifier}/probe')
+    async def probe_environment(identifier: str, request: Request):
+        """环境连通性一键测试：只读探测 baseUrl，不发送任何密钥与业务数据。
+
+        任何 HTTP 响应（含 401/404/5xx）都说明网络可达；连接失败/超时才判不可达。
+        结果摘要持久化到环境记录的 probe 字段供界面回显，不写变更日志。
+        """
+        store = request.app.state.store
+        environment = _required(store, 'environments', identifier, 404)
+        base = (environment.get('baseUrl') or '').strip()
+        checked_at = timestamp()
+        if not base:
+            result = {'ok': False, 'status': None, 'latencyMs': None, 'at': checked_at,
+                      'message': '未配置基础地址：请先编辑环境填写 baseUrl（例如 http://host.docker.internal:18080），再测试连接。'}
+        elif urlsplit(base).scheme not in ('http', 'https') or not urlsplit(base).hostname:
+            result = {'ok': False, 'status': None, 'latencyMs': None, 'at': checked_at,
+                      'message': '基础地址不是合法的 HTTP(S) URL：请检查协议头与主机名后重试。'}
+        else:
+            import time
+
+            import httpx
+            started = time.monotonic()
+            try:
+                async with httpx.AsyncClient(timeout=5, trust_env=False, follow_redirects=False) as client:
+                    response = await client.get(base)
+                latency = round((time.monotonic() - started) * 1000)
+                result = {'ok': True, 'status': response.status_code, 'latencyMs': latency, 'at': checked_at,
+                          'message': '目标可达：HTTP {}（{} ms）。任何 HTTP 响应都说明网络连通；401/404 等属业务状态码，不影响连通性判定。'.format(
+                              response.status_code, latency)}
+            except httpx.HTTPError as exc:
+                latency = round((time.monotonic() - started) * 1000)
+                hint = ''
+                if config.mode == 'standalone' and re.search(r'\b(?:localhost|127\.0\.0\.1)\b', base):
+                    hint = ('独立容器内 127.0.0.1 / localhost 指向容器自身，不能访问宿主机服务；'
+                            'macOS Docker 请改用 host.docker.internal。')
+                result = {'ok': False, 'status': None, 'latencyMs': latency, 'at': checked_at,
+                          'message': '无法连通目标地址（{}）：请确认目标服务已启动、端口正确、容器网络可达。{}'.format(
+                              type(exc).__name__, hint)}
+        async with request.app.state.mutation_lock:
+            current = store.get('environments', identifier)
+            if current is not None:
+                current['probe'] = {key: result[key] for key in ('ok', 'status', 'latencyMs', 'at')}
+                store.put('environments', current)
+        return result
+
     @application.post('/api/maintenance/cleanup')
     async def cleanup_residue(payload: CleanupInput, request: Request):
         store = request.app.state.store
@@ -1510,6 +1555,9 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
                         data['secrets'].pop(key, None)
                     _validate_environment_secrets(data)
                     data['changeLog'] = _append_environment_log(existing, data, actor, 'update')
+                    # 连通性摘要只对该 baseUrl 有效：地址未变则保留，变了即失效丢弃。
+                    if existing.get('probe') and data.get('baseUrl') == existing.get('baseUrl'):
+                        data['probe'] = existing['probe']
                 result = store.put(kind, data)
             return _public(store, result, kind)
 

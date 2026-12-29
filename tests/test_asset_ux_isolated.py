@@ -104,6 +104,8 @@ class AssetUX(unittest.TestCase):
         self.import_result = dict(collectionId='collection', count=1, cases=[], warnings=[], scenarioId='sc1')
         self.stability_items = {'c1': dict(executions=4, passed=3, failed=1, passRate=0.75, flips=1, flaky=False,
                                            recent=['failed', 'passed', 'passed', 'passed'], lastStatus='failed', lastRunId='r1')}
+        self.probes = []
+        self.probe_failed = False
         self.unexpected = []
         self.context = self.browser.new_context(viewport=dict(width=1440, height=1000))
         self.context.route('**/*', self.route)
@@ -139,6 +141,13 @@ class AssetUX(unittest.TestCase):
                 body = {'items': {'c1': dict(runId='r1', runName='夹具执行', status=self.last_status, at='2026-01-01T00:00:00Z')}}
         elif path == '/api/cases/stability':
             body = {'limit': 10, 'runsConsidered': 4, 'items': self.stability_items}
+        elif path.startswith('/api/environments/') and path.endswith('/probe') and request.method == 'POST':
+            self.probes.append(path)
+            if self.probe_failed:
+                status, body = 503, {'detail': '夹具暂不可用'}
+            else:
+                body = {'ok': True, 'status': 200, 'latencyMs': 8, 'at': '2026-12-29T00:00:00Z',
+                        'message': '目标可达：HTTP 200（8 ms）。任何 HTTP 响应都说明网络连通；401/404 等属业务状态码，不影响连通性判定。'}
         elif path in ('/api/import/cases', '/api/import/postman') and request.method == 'POST':
             self.imports.append((path, request.post_data_json))
             body = {'count': 1} if path.endswith('/cases') else self.import_result
@@ -216,6 +225,18 @@ class AssetUX(unittest.TestCase):
         expect(side.get_by_text('执行稳定性', exact=True)).to_be_visible()
         expect(side.get_by_text('疑似不稳定（flaky）用例', exact=False)).to_be_visible()
         expect(side.get_by_text('最新 → 更早', exact=True)).to_be_visible()
+
+    def test_environment_probe_button_and_verified_badge(self):
+        self.data['environments'] = [dict(id='e1', name='订单环境', systemId='s1', baseUrl='http://orders.test',
+                                          variables={}, secretKeys=[], changeLog=[])]
+        self.go('/environments')
+        self.main.get_by_role('button', name='订单环境', exact=True).click()
+        side = self.main.locator('.md-side')
+        expect(side.get_by_text('已配置基础地址 · 连通性未验证', exact=True)).to_be_visible()
+        side.get_by_role('button', name='测试连接', exact=True).click()
+        expect(side.get_by_text('连通性已验证 · HTTP 200', exact=True)).to_be_visible()
+        expect(side.get_by_text('连通性正常：HTTP 200', exact=False)).to_be_visible()
+        self.assertEqual(len(self.probes), 1)
 
     def test_cases_progressive_columns_and_actions(self):
         self.go('/cases')

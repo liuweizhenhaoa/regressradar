@@ -3,7 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { editSnapshot, jsonEditorValue } from './editingSafety';
 import { Copy, Globe2, KeyRound, Pencil, Plus, ArrowLeftRight } from 'lucide-react';
 import { api } from './api';
-import { environmentPayload, errorMessage, formatDate, isDynamicVariable, parseStringMap, pretty, referencedVariables } from './domain';
+import { environmentPayload, errorMessage, formatDate, isDynamicVariable, parseStringMap, pretty, probeBadge, referencedVariables, relativeTime } from './domain';
 import { StringMapRows } from './rowEditors';
 import { useAction, useData, useStore } from './store';
 import {
@@ -27,7 +27,7 @@ import {
   useSelection,
   useUnsavedChanges,
 } from './ui';
-import type { ChangeLogEntry, Environment, TestCase } from './types';
+import type { ChangeLogEntry, Environment, EnvironmentProbe, TestCase } from './types';
 function EnvironmentPurpose({ name }: { name: string }) {
   return /生产|prod/i.test(name) ? (
     <Alert type="warning">
@@ -401,6 +401,29 @@ function EnvironmentSide({
   cloning: boolean;
 }) {
   const { systems } = useData();
+  const { mutate, refresh } = useStore();
+  const [probeBusy, setProbeBusy] = useState(false);
+  const [probeError, setProbeError] = useState('');
+  const [probeResult, setProbeResult] = useState<EnvironmentProbe | null>(null);
+  useEffect(() => {
+    setProbeResult(null);
+    setProbeError('');
+  }, [env.id]);
+  const probe = probeResult || env.probe;
+  async function runProbe() {
+    if (probeBusy) return;
+    setProbeBusy(true);
+    setProbeError('');
+    try {
+      const result = await mutate<EnvironmentProbe>(`/environments/${encodeURIComponent(env.id)}/probe`, undefined, 'POST');
+      setProbeResult(result);
+      void refresh();
+    } catch (e) {
+      setProbeError(errorMessage(e));
+    } finally {
+      setProbeBusy(false);
+    }
+  }
   const ownerName = env.systemId ? systems.find((s) => s.id === env.systemId)?.name || env.systemId : '共享（所有系统可用）';
   const latest = env.changeLog?.length ? env.changeLog[env.changeLog.length - 1] : undefined;
   const redacted = Object.values(env.variables).some((v) => v === '[REDACTED]');
@@ -412,6 +435,15 @@ function EnvironmentSide({
           <Button variant="primary" onClick={onEdit}>
             <Pencil size={14} />
             编辑环境
+          </Button>
+          <Button
+            busy={probeBusy}
+            disabled={!env.baseUrl}
+            onClick={() => void runProbe()}
+            title={env.baseUrl ? '只读探测基础地址是否可达，不发送密钥与业务数据' : '先配置基础地址再测试连接'}
+          >
+            <Globe2 size={14} />
+            测试连接
           </Button>
           <div className="inline">
             <Button variant="ghost small" busy={cloning} onClick={onClone} title="复制为新环境（名称加「副本」，不复制密钥）">
@@ -444,12 +476,28 @@ function EnvironmentSide({
                   ? '引用名已配置 · 值未校验'
                   : '暂无用例引用待核对'}
             </Badge>
-            <Badge>{env.baseUrl ? '已配置基础地址 · 连通性未验证' : '缺少基础地址'}</Badge>
+            <Badge>{probeBadge(env.baseUrl, probe)}</Badge>
           </div>
         </div>
       </Panel>
       <Panel title="Base URL">
-        <p className="mono text-sm wrap">{env.baseUrl || '未配置基础地址；相对 URL 无法确定目标'}</p>
+        <div className="stack">
+          <p className="mono text-sm wrap">{env.baseUrl || '未配置基础地址；相对 URL 无法确定目标'}</p>
+          {probeError && <Alert>连接测试请求失败：{probeError}</Alert>}
+          {probe &&
+            (probe.ok ? (
+              <p className="text-sm">
+                连通性正常：HTTP {probe.status} · {probe.latencyMs} ms ·{' '}
+                <span title={formatDate(probe.at)}>{relativeTime(probe.at)}</span>
+                。任何 HTTP 响应都说明网络可达；401/404 等属业务状态码。
+              </p>
+            ) : (
+              <Alert type="warning">{probe.message || '无法连通目标地址：请确认目标服务已启动、端口正确。'}</Alert>
+            ))}
+          {!probe && !probeError && env.baseUrl && (
+            <p className="muted text-sm">尚未测试连通性。点「测试连接」只读探测目标是否可达，不发送密钥与业务数据。</p>
+          )}
+        </div>
       </Panel>
       <Panel title="引用检查">
         <div className="stack">

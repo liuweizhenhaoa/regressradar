@@ -37,6 +37,15 @@ export interface Environment {
   variables: StringMap;
   secretKeys: string[];
   changeLog?: ChangeLogEntry[];
+  probe?: EnvironmentProbe;
+}
+// 环境连通性探测摘要：任何 HTTP 响应都算可达；message 仅即时返回，持久化只留前四项。
+export interface EnvironmentProbe {
+  ok: boolean;
+  status: number | null;
+  latencyMs: number | null;
+  at: string;
+  message?: string;
 }
 export interface Assertion {
   type: 'status' | 'json' | 'contains' | 'duration';

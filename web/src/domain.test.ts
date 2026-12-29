@@ -42,6 +42,7 @@ import {
   assertionSuggestionNotice,
   runDiffSummary,
   stabilitySummary,
+  probeBadge,
   displayResultError,
   isDiff,
   diffLineKind,
@@ -128,6 +129,27 @@ describe('case stability summary', () => {
   it('rounds the pass rate to whole percent', () => {
     const text = stabilitySummary(stabilityFixture({ executions: 3, passed: 2, failed: 1, passRate: 0.6667 }));
     assert.ok(text.includes('通过 2 次（67%）'));
+  });
+});
+
+describe('environment probe badge', () => {
+  const probe = (over: Partial<import('./types.ts').EnvironmentProbe> = {}) => ({
+    ok: true,
+    status: 200,
+    latencyMs: 12,
+    at: '2026-12-29T00:00:00Z',
+    ...over,
+  });
+  it('distinguishes missing base url and unverified states', () => {
+    assert.equal(probeBadge('', undefined), '缺少基础地址');
+    assert.equal(probeBadge('http://target.test', undefined), '已配置基础地址 · 连通性未验证');
+  });
+  it('shows verified state with the actual HTTP status', () => {
+    assert.equal(probeBadge('http://target.test', probe()), '连通性已验证 · HTTP 200');
+    assert.equal(probeBadge('http://target.test', probe({ status: 404 })), '连通性已验证 · HTTP 404');
+  });
+  it('flags failure and points to the detail reason', () => {
+    assert.equal(probeBadge('http://target.test', probe({ ok: false, status: null })), '连通性测试失败 · 详见下方原因');
   });
 });
 

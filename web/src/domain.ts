@@ -1,5 +1,5 @@
 import type { CrossPlatformContext } from './crossPlatform.ts';
-import type { AssertionSuggestionPayload, CaseStability, RunDiff, RunInput, StringMap } from './types.ts';
+import type { AssertionSuggestionPayload, CaseStability, EnvironmentProbe, RunDiff, RunInput, StringMap } from './types.ts';
 export const pretty = (value: unknown) => JSON.stringify(value, null, 2);
 export const splitList = (value: string) => [
   ...new Set(
@@ -435,6 +435,12 @@ export function stabilitySummary(item: CaseStability): string {
   const base = `最近 ${item.executions} 次执行：通过 ${item.passed} 次（${rate}%），通过/失败切换 ${item.flips} 次`;
   if (item.flaky) return `${base}。结果反复横跳，疑似不稳定（flaky）用例：失败先复跑确认，再判定是否业务回归。`;
   return `${base}。`;
+}
+// 环境连通性徽标：未配置 / 未验证 / 已验证 / 失败四态，失败原因在详情里给全文。
+export function probeBadge(baseUrl: string, probe?: EnvironmentProbe): string {
+  if (!baseUrl) return '缺少基础地址';
+  if (!probe) return '已配置基础地址 · 连通性未验证';
+  return probe.ok ? `连通性已验证 · HTTP ${probe.status}` : '连通性测试失败 · 详见下方原因';
 }
 const AUTOMATION_LABELS: Record<string, string> = { http: 'HTTP', browser: '浏览器', postman: 'Postman', manual: '手动' };
 export function automationLabel(value: string): string {
