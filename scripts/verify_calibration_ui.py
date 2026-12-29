@@ -121,7 +121,7 @@ def main():
                 probe('skeleton_side_warning')
                 alert.get_by_role('button', name='校准断言', exact=True).click()
                 dialog = page.get_by_role('dialog')
-                expect(dialog).to_contain_text('编辑分支用例')
+                expect(dialog).to_have_attribute('aria-label', '编辑分支用例')
                 probe('calibrate_action_opens_editor')
                 shot('calibration-editor-1440-light.png')
                 dialog.get_by_role('button', name='取消', exact=True).click()
