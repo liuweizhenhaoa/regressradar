@@ -3,8 +3,10 @@ import { CASE_DRAFT_KEY, decodeCaseDraft, editSnapshot, encodeCaseDraft, jsonEdi
 import { Plus, Trash2 } from 'lucide-react';
 import {
   assertionSuggestionNotice,
+  formatDatasetRows,
   isDynamicVariable,
   isRecord,
+  parseDatasetRows,
   parseArray,
   parseJson,
   parseRows,
@@ -25,13 +27,14 @@ import { useAction, useData, useStore } from './store';
 import { api } from './api';
 import { BrowserStepRows, ExtractRows, StringMapRows } from './rowEditors';
 import { Alert, Button, EditableTitle, Field, FormFooter, Modal, SelectField, TextArea, TextField, options, useUnsavedChanges } from './ui';
-import type { Assertion, AssertionSuggestionPayload, BrowserStep, Extract, TestCase } from './types';
+import type { Assertion, AssertionOp, AssertionSuggestionPayload, BrowserStep, Extract, TestCase } from './types';
 const defaults: Omit<TestCase, 'id'> = {
   title: '',
   systemId: '',
   moduleId: '',
   type: 'API',
   priority: 'P1',
+  owner: '',
   tags: [],
   steps: '',
   expected: '',
@@ -40,6 +43,7 @@ const defaults: Omit<TestCase, 'id'> = {
   assertions: [{ type: 'status', expected: 200 }],
   extract: [],
   browserSteps: [],
+  datasets: [],
 };
 function AssertionRows({
   value,
@@ -77,7 +81,9 @@ function AssertionRows({
       <span className="field-label">断言结构化编辑（与下方 JSON 同步）</span>
       <span className="field-hint">
         JSON 路径的期望值使用 JSON 字面量：数字 2、布尔 true / false、null、字符串 "2"、对象 {`{"id":2}`}、数组
-        [1,2]；字符串必须带双引号。状态码为数字，包含文本无需引号。
+        [1,2]；字符串必须带双引号。状态码为数字，包含文本无需引号。比较方式还支持：存在且非空（true / false）、
+        类型为（"string" / "integer" / "number" / "boolean" / "array" / "object" / "null"）、属于枚举（["A","B"]）、
+        大于等于 / 小于等于（数字边界）、正则匹配（"^ord-\d+$"）。
       </span>
       <div className="row-editor" role="group" aria-label="断言结构化编辑">
         {rows.map((a, i) => (
@@ -117,17 +123,23 @@ function AssertionRows({
                 <select
                   aria-label={`断言 ${i + 1} 比较`}
                   value={a.op || 'eq'}
-                  onChange={(e) => patchRow(i, { ...a, op: e.target.value as 'eq' | 'ne' })}
+                  onChange={(e) => patchRow(i, { ...a, op: e.target.value as AssertionOp })}
                 >
                   <option value="eq">等于</option>
                   <option value="ne">不等于</option>
+                  <option value="exists">存在且非空</option>
+                  <option value="type">类型为</option>
+                  <option value="in">属于枚举</option>
+                  <option value="gte">大于等于（≥）</option>
+                  <option value="lte">小于等于（≤）</option>
+                  <option value="matches">正则匹配</option>
                 </select>
               )}
               <input
                 aria-label={`断言 ${i + 1} 期望值`}
                 aria-invalid={invalidInputs[i] !== undefined}
                 type={a.type === 'status' ? 'number' : 'text'}
-                placeholder={a.type === 'status' ? '200' : a.type === 'json' ? 'JSON 字面量，如 2、true、"ok"' : a.type === 'duration' ? '[4500, 15000]' : '期望内容'}
+                placeholder={a.type === 'status' ? '200' : a.type === 'json' ? (a.op === 'exists' ? 'true 或 false' : a.op === 'type' ? '"string" 等类型名' : a.op === 'in' ? '["PAID", "PENDING"]' : a.op === 'gte' || a.op === 'lte' ? '0' : a.op === 'matches' ? '"^ord-[0-9]+$"' : 'JSON 字面量，如 2、true、"ok"') : a.type === 'duration' ? '[4500, 15000]' : '期望内容'}
                 value={invalidInputs[i] ?? (a.type === 'json' || a.type === 'duration' ? (JSON.stringify(a.expected) ?? '') : String(a.expected ?? ''))}
                 onChange={(e) => changeExpected(i, e.target.value)}
               />
@@ -190,6 +202,8 @@ export function CaseEditor({
   const [assertions, setAssertions] = useState(pretty(item?.assertions || defaults.assertions));
   const [extract, setExtract] = useState(pretty(item?.extract || []));
   const [browser, setBrowser] = useState(pretty(item?.browserSteps || []));
+  const [datasetsText, setDatasetsText] = useState(() => formatDatasetRows(item?.datasets));
+  const [datasetError, setDatasetError] = useState('');
   const [advanced, setAdvanced] = useState('');
   const [advancedBaseline, setAdvancedBaseline] = useState('');
   const pendingAdvanced = advanced !== advancedBaseline;
@@ -299,6 +313,8 @@ export function CaseEditor({
     replaceAssertions(pretty(defaults.assertions));
     setExtract('[]');
     setBrowser('[]');
+    setDatasetsText('');
+    setDatasetError('');
     setAdvanced('');
     setAdvancedBaseline('');
     setDraftMessage('已恢复基础信息。执行配置未保存，请重新填写请求、断言及浏览器步骤；失效的归属已清空。');
@@ -322,9 +338,12 @@ export function CaseEditor({
     if (pendingAdvanced) throw new Error('完整用例 JSON 的修改尚未应用，请先应用到表单或放弃 JSON 修改。');
     const invalidRow = Object.keys(invalidAssertionInputs)[0];
     if (invalidRow !== undefined) throw new Error(`断言 ${Number(invalidRow) + 1} 期望值：JSON 字面量无效或数字超出范围，请修正后再保存。`);
+    const datasetResult = parseDatasetRows(datasetsText);
+    if (datasetResult.error) throw new Error(`数据集：${datasetResult.error}`);
     const payload = {
       ...form,
       moduleId: form.moduleId || undefined,
+      datasets: datasetResult.rows,
       tags: parsedTags,
       request: { ...form.request, headers: parseStringMap(headers, '请求头') },
       assertions: parseArray<Assertion>(assertions, '断言'),
@@ -364,6 +383,8 @@ export function CaseEditor({
       replaceAssertions(pretty(next.assertions));
       setExtract(pretty(next.extract));
       setBrowser(pretty(next.browserSteps));
+      setDatasetsText(formatDatasetRows(next.datasets));
+      setDatasetError('');
       setDomainId(nextDomainId);
       setAdvancedBaseline(advanced);
       setAdvancedFormBaseline(editSnapshot({ form: next, domainId: nextDomainId }));
@@ -504,6 +525,12 @@ export function CaseEditor({
                     required
                     hint="P0=核心必测；P1=重要；P2=一般。"
                   />
+                  <TextField
+                    label="责任人"
+                    value={form.owner || ''}
+                    onChange={(v) => patch('owner', v)}
+                    hint="用例负责人（姓名或工号，选填）：用于过期待校准提醒与后续分派追踪。"
+                  />
                 </div>
                 {form.automation === 'manual' && (
                   <div className="form-grid">
@@ -528,6 +555,32 @@ export function CaseEditor({
                     )}
                   </div>
                 </details>
+                {!['UNIT', 'MANUAL'].includes(form.type) && form.automation !== 'manual' && (
+                  <details className="details">
+                    <summary>
+                      数据驱动 · 多组入参
+                      {(form.datasets?.length || 0) > 0 && (
+                        <span className="details-count">已配置 {form.datasets?.length} 组</span>
+                      )}
+                    </summary>
+                    <div className="details-content stack">
+                      <TextArea
+                        label="入参表（每行一组）"
+                        value={datasetsText}
+                        onChange={(value) => {
+                          setDatasetsText(value);
+                          const parsed = parseDatasetRows(value);
+                          setDatasetError(parsed.error);
+                          patch('datasets', parsed.rows);
+                        }}
+                        hint="每行一组入参，格式：标签 | 变量=值; 变量2=值2（标签与分号可省略，空行与 # 开头的行忽略）。保存后同一用例按每组入参各执行一次，用 {{变量名}} 在 URL、请求头、请求体与断言里引用。"
+                        rows={4}
+                        mono
+                      />
+                      {datasetError && <Alert type="warning">数据集：{datasetError}</Alert>}
+                    </div>
+                  </details>
+                )}
               </div>
             </fieldset>
             <div className="divider" />

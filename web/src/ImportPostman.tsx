@@ -4,6 +4,7 @@ import { Download, Upload } from 'lucide-react';
 import { isRecord, parseJson, previewPostman, pretty } from './domain';
 import { editSnapshot } from './editingSafety';
 import { OpenApiImport } from './ImportOpenApi';
+import { TrafficImport } from './TrafficImport';
 import { useAction, useData, useStore } from './store';
 import { Alert, Badge, Button, Code, CopyButton, Empty, Field, PageHeader, Panel, SelectField, TextArea, useUnsavedChanges } from './ui';
 const JSON_EXAMPLE = '[{"title":"查询订单","priority":"P1","steps":["打开订单列表"],"expected":"显示订单"}]';
@@ -267,7 +268,7 @@ export function ImportPostmanPage() {
       <PageHeader
         eyebrow="资产导入"
         title="导入测试资产"
-        description="先选择资产类型，再选择目标系统。Postman 保留原始请求与脚本并生成场景；OpenAPI/Swagger 文档生成待校验用例骨架；JSON、CSV 导入已有用例。"
+        description="先选择资产类型，再选择目标系统。Postman 保留原始请求与脚本并生成场景；OpenAPI/Swagger 文档与 mock 录制流量生成待校验用例骨架；JSON、CSV 导入已有用例。"
         actions={
           importType === 'postman' && (
             <Button
@@ -299,6 +300,7 @@ export function ImportPostmanPage() {
               { id: 'openapi', name: 'OpenAPI / Swagger 文档' },
               { id: 'json', name: 'JSON 用例数组' },
               { id: 'csv', name: 'CSV 用例表格' },
+              { id: 'traffic', name: 'mock 录制流量' },
             ]}
             placeholder="选择要导入的资产类型"
           />
@@ -313,6 +315,7 @@ export function ImportPostmanPage() {
                   { id: 'openapi', name: 'OpenAPI / Swagger 文档', text: '按接口生成「断言待校验」用例骨架。' },
                   { id: 'json', name: 'JSON 用例数组', text: '导入已写好的用例，标题必填。' },
                   { id: 'csv', name: 'CSV 用例表格', text: '表格批量导入，可先下载模板。' },
+                  { id: 'traffic', name: 'mock 录制流量', text: 'HAR 或录制数组生成「断言待校验」用例草稿。' },
                 ].map((option) => (
                   <button key={option.id} type="button" className="import-pick" onClick={() => setImportType(option.id)}>
                     <span className="check-card-title">{option.name}</span>
@@ -512,6 +515,7 @@ export function ImportPostmanPage() {
         <CaseTextImport format="json" active={importType === 'json'} action={jsonAction} onImported={markImported} />
         <CaseTextImport format="csv" active={importType === 'csv'} action={csvAction} onImported={markImported} />
         <OpenApiImport active={importType === 'openapi'} onImported={markImported} />
+        {importType === 'traffic' && <TrafficImport active onImported={markImported} />}
       </fieldset>
     </>
   );

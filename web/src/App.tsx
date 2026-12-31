@@ -13,6 +13,7 @@ import {
   Globe2,
   HardDrive,
   LayoutDashboard,
+  ListChecks,
   Menu,
   Moon,
   Network,
@@ -39,6 +40,7 @@ import { RegressionPage } from './Regression';
 import { RunDetail, RunsPage } from './Runs';
 import { ScenarioDetail, ScenariosPage } from './Scenarios';
 import { SettingsPage } from './Settings';
+import { SuitesPage } from './Suites';
 import { CapabilityDetail, SystemsPage } from './Systems';
 import { useStore } from './store';
 import { crossPlatformTargetPath, hasCrossPlatformContext, readCrossPlatformQuery } from './crossPlatform.ts';
@@ -74,6 +76,7 @@ const nav = [
   { to: '/systems', label: '系统 · 域 · 能力', icon: Boxes, group: '测试资产' },
   { to: '/cases', label: '测试用例', icon: FileCheck2, count: 'cases' },
   { to: '/scenarios', label: '回归场景', icon: GitBranch, count: 'scenarios' },
+  { to: '/suites', label: '测试套件', icon: ListChecks, count: 'suites' },
   { to: '/impact', label: '影响关系', icon: Network },
   { to: '/import', label: '导入测试资产', icon: Upload },
   { to: '/environments', label: '环境管理', icon: Globe2, group: '工作区配置' },
@@ -314,7 +317,7 @@ export function App() {
                 <n.icon size={16} />
                 {n.label}
                 {'count' in n && data && (
-                  <span className="nav-count">{n.count === 'runs' ? data.runCounts.total : data[n.count].length}</span>
+                  <span className="nav-count">{n.count === 'runs' ? data.runCounts.total : (data[n.count] || []).length}</span>
                 )}
               </NavLink>
             </Fragment>
@@ -547,6 +550,7 @@ export function App() {
                   <Route path="/cases/:id" element={<CaseDetail />} />
                   <Route path="/scenarios" element={<ScenariosPage />} />
                   <Route path="/scenarios/:id" element={<ScenarioDetail />} />
+                  <Route path="/suites" element={<SuitesPage />} />
                   <Route path="/environments" element={<EnvironmentsPage />} />
                   <Route path="/changes" element={<ChangesPage />} />
                   <Route path="/changes/:id" element={<ChangeDetail />} />

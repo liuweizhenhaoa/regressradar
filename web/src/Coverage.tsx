@@ -1,9 +1,22 @@
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Boxes, Component, Layers, Play } from 'lucide-react';
+import { Boxes, Component, Layers, Play, Unplug } from 'lucide-react';
 import { api } from './api';
-import { coverageRollup, errorMessage, formatDate } from './domain';
+import {
+  calibrationProgressText,
+  capabilityGapLabel,
+  capabilityGapSummary,
+  coverageGapBadgeValue,
+  coverageGapLabel,
+  coverageGapSummary,
+  coverageRollup,
+  errorMessage,
+  flakyLeaderboard,
+  formatDate,
+  trendWindowStats,
+} from './domain';
 import type { CoverageStat } from './domain';
+import type { CaseStability, CoverageGaps, MetricsTrends } from './types';
 import { useData } from './store';
 import { CapabilitySide } from './Systems';
 import { Alert, Badge, Button, DetailSide, Empty, Loading, PageHeader, Panel, RailFacts, SelectField, useSelection } from './ui';
@@ -38,6 +51,64 @@ export function CoveragePage() {
   const [coverage, setCoverage] = useState<CoverageResponse | null>(null);
   const [error, setError] = useState('');
   const [tick, setTick] = useState(0);
+  // 质量趋势（按天通过率 + 校准进度）与不稳定用例榜：与覆盖统计同窗口 days。
+  const [trends, setTrends] = useState<MetricsTrends | null>(null);
+  const [trendError, setTrendError] = useState('');
+  const [flakeItems, setFlakeItems] = useState<Record<string, CaseStability>>({});
+  const [flakeRuns, setFlakeRuns] = useState(0);
+  const [flakeError, setFlakeError] = useState('');
+  // 接口覆盖缺口：OpenAPI 声明接口 + 现有用例路径对照，只受系统筛选影响（接口不挂域）。
+  const [gaps, setGaps] = useState<CoverageGaps | null>(null);
+  const [gapsError, setGapsError] = useState('');
+  const [gapsOpen, setGapsOpen] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    setGaps(null);
+    setGapsError('');
+    api<CoverageGaps>(`/coverage/gaps${systemId ? `?systemId=${encodeURIComponent(systemId)}` : ''}`, {
+      signal: controller.signal,
+    })
+      .then((next) => {
+        if (!controller.signal.aborted) setGaps(next);
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) setGapsError(errorMessage(err));
+      });
+    return () => controller.abort();
+  }, [systemId, data, tick]);
+  useEffect(() => {
+    const controller = new AbortController();
+    setTrends(null);
+    setTrendError('');
+    api<MetricsTrends>(`/metrics/trends?days=${days}`, { signal: controller.signal })
+      .then((next) => {
+        if (!controller.signal.aborted) setTrends(next);
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) setTrendError(errorMessage(err));
+      });
+    return () => controller.abort();
+  }, [days, data]);
+  useEffect(() => {
+    const controller = new AbortController();
+    setFlakeItems({});
+    setFlakeError('');
+    api<{ runsConsidered: number; items: Record<string, CaseStability> }>(`/cases/stability?days=${days}`, {
+      signal: controller.signal,
+    })
+      .then((next) => {
+        if (controller.signal.aborted) return;
+        setFlakeItems(next.items || {});
+        setFlakeRuns(next.runsConsidered || 0);
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) {
+          setFlakeError(errorMessage(err));
+          setFlakeRuns(0);
+        }
+      });
+    return () => controller.abort();
+  }, [days, data]);
   useEffect(() => {
     const controller = new AbortController();
     setCoverage(null);
@@ -211,6 +282,163 @@ export function CoveragePage() {
                 </Panel>
               ))}
             </div>
+            <Panel
+              title={
+                <span className="inline">
+                  <Unplug size={15} />
+                  接口覆盖缺口
+                </span>
+              }
+              extra={
+                <span className="muted text-sm">
+                  {systemId ? '当前系统' : '全部在用系统'}
+                  {domainId ? ' · 接口按系统统计' : ''}
+                </span>
+              }
+              padded={false}
+            >
+              <div className="panel-body stack">
+                {gapsError && (
+                  <Alert
+                    action={
+                      <Button variant="small" onClick={() => setTick((t) => t + 1)}>
+                        重试
+                      </Button>
+                    }
+                  >
+                    接口缺口加载失败：{gapsError}
+                  </Alert>
+                )}
+                {!gaps && !gapsError && <Loading text="正在对照接口与用例…" />}
+                {gaps &&
+                  (() => {
+                    const capabilityRows = gaps.capabilityGaps.filter((row) => modules.some((m) => m.id === row.moduleId));
+                    return (
+                      <>
+                        <p className="text-sm">{coverageGapSummary(gaps.summary)}</p>
+                        {gaps.gaps.length ? (
+                          <>
+                            <div className="table-scroll">
+                              <table>
+                                <thead>
+                                  <tr>
+                                    <th>接口</th>
+                                    <th>系统</th>
+                                    <th>缺口</th>
+                                    <th>用例 / 待校准</th>
+                                    <th>最近状态</th>
+                                    <th>操作</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {(gapsOpen ? gaps.gaps : gaps.gaps.slice(0, 8)).map((item) => (
+                                    <tr key={item.id}>
+                                      <td>
+                                        <span className="mono">
+                                          {item.method} {item.path}
+                                        </span>
+                                        <div className="cell-sub">
+                                          {[item.summary, item.capability, item.source === 'case' ? '按用例路径归类' : item.docName]
+                                            .filter(Boolean)
+                                            .join(' · ')}
+                                        </div>
+                                      </td>
+                                      <td>{item.systemName}</td>
+                                      <td>
+                                        <Badge value={coverageGapBadgeValue(item.gap)}>{coverageGapLabel(item.gap)}</Badge>
+                                      </td>
+                                      <td>
+                                        {item.caseCount} / {item.skeletonCount}
+                                      </td>
+                                      <td>
+                                        {item.lastStatus ? (
+                                          <>
+                                            <Badge value={item.lastStatus} />
+                                            <div className="cell-sub">{formatDate(item.lastRunAt || undefined)}</div>
+                                          </>
+                                        ) : (
+                                          <span className="muted">未执行</span>
+                                        )}
+                                      </td>
+                                      <td>
+                                        {item.caseIds?.length === 1 ? (
+                                          <Link className="btn ghost small" to={`/cases?sel=${item.caseIds[0]}`}>
+                                            查看用例
+                                          </Link>
+                                        ) : (
+                                          <Link className="btn ghost small" to={`/cases?system=${item.systemId}`}>
+                                            {item.caseCount ? '查看用例' : '去建用例'}
+                                          </Link>
+                                        )}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                            {gaps.gaps.length > 8 && (
+                              <div className="inline">
+                                <Button variant="ghost small" onClick={() => setGapsOpen((open) => !open)}>
+                                  {gapsOpen ? '收起' : `展开全部 ${gaps.gaps.length} 条缺口`}
+                                </Button>
+                                {gaps.summary.truncated && (
+                                  <span className="muted text-sm">仅列出前 {gaps.gaps.length} 条，请按系统筛选查看。</span>
+                                )}
+                              </div>
+                            )}
+                          </>
+                        ) : (
+                          <p className="muted text-sm">
+                            当前范围没有接口覆盖缺口：已有接口都有已校准可执行用例，且最近一次执行通过。
+                          </p>
+                        )}
+                        {capabilityRows.length > 0 && (
+                          <details className="details">
+                            <summary>能力缺口 · {capabilityRows.length} 个</summary>
+                            <div className="details-content stack">
+                              <p className="text-sm muted">{capabilityGapSummary(gaps.summary)}</p>
+                              <div className="table-scroll">
+                                <table>
+                                  <thead>
+                                    <tr>
+                                      <th>能力</th>
+                                      <th>系统</th>
+                                      <th>用例 / 已校准可执行</th>
+                                      <th>缺口</th>
+                                      <th>操作</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {capabilityRows.map((row) => (
+                                      <tr key={row.moduleId}>
+                                        <td>{row.moduleName}</td>
+                                        <td>{row.systemName}</td>
+                                        <td>
+                                          {row.caseCount} / {row.executableCount}
+                                        </td>
+                                        <td>
+                                          <Badge value={row.gap === 'no-case' ? 'failed' : 'blocked'}>
+                                            {capabilityGapLabel(row.gap)}
+                                          </Badge>
+                                        </td>
+                                        <td>
+                                          <Link className="btn ghost small" to={`/capabilities/${row.moduleId}`}>
+                                            查看能力
+                                          </Link>
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            </div>
+                          </details>
+                        )}
+                      </>
+                    );
+                  })()}
+              </div>
+            </Panel>
             <details className="details">
               <summary>
                 <Layers size={14} /> 按域查看覆盖 · {rollup.domains.length} 个域
@@ -383,6 +611,118 @@ export function CoveragePage() {
               >
                 {capFocus && <CapabilitySide item={capFocus} />}
               </DetailSide>
+            </div>
+            <div className="grid">
+              <Panel
+                title="质量趋势 · 通过率与校准进度"
+                extra={<Badge>近 {days} 天</Badge>}
+              >
+                {trendError && <Alert>趋势统计加载失败：{trendError}</Alert>}
+                {!trends && !trendError && <Loading text="正在统计质量趋势…" />}
+                {trends &&
+                  (() => {
+                    const stats = trendWindowStats(trends.points);
+                    const points = trends.points;
+                    return (
+                      <div className="stack">
+                        <p className="text-sm">
+                          通过率（按执行项）：
+                          <strong>{stats.passRate === null ? '—' : `${Math.round(stats.passRate * 100)}%`}</strong>
+                          <span className="muted">
+                            {' '}
+                            · 通过 {stats.passed} / 执行项 {stats.total} · 有执行 {stats.activeDays} 天 · 完成任务{' '}
+                            {trends.runsConsidered} 个
+                          </span>
+                        </p>
+                        {stats.total > 0 ? (
+                          <div className="trend-chart" aria-label="每日通过率趋势">
+                            {points.map((point) => {
+                              const rate = point.passRate ?? 0;
+                              return (
+                                <span
+                                  key={point.date}
+                                  className={`trend-bar ${rate >= 1 ? '' : 'failed'}`}
+                                  style={{ height: point.total ? `${Math.max(10, Math.round(rate * 100))}%` : '4px', opacity: point.total ? undefined : 0.25 }}
+                                  title={
+                                    point.total
+                                      ? `${point.date} · 通过 ${point.passed}/${point.total}（${Math.round(rate * 100)}%）· 失败 ${point.failed} 错误 ${point.error} 阻塞 ${point.blocked}`
+                                      : `${point.date} · 无执行`
+                                  }
+                                />
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <p className="muted text-sm">窗口内暂无已完成执行，无法计算通过率趋势；可切换更长窗口或等待执行后再看。</p>
+                        )}
+                        <p className="text-sm" aria-label="校准进度">
+                          <strong>校准进度：</strong>
+                          {calibrationProgressText(trends.calibration)}
+                          <span className="muted">
+                            {' '}
+                            · 窗口内批量校准累计 {trends.calibration.calibratedInWindow} 条（{trends.calibration.batchesInWindow}{' '}
+                            批，按保留的最近 20 条记录近似）
+                          </span>
+                        </p>
+                      </div>
+                    );
+                  })()}
+              </Panel>
+              <Panel title="不稳定用例榜" extra={<Badge>近 {days} 天 · 按翻转次数</Badge>}>
+                {flakeError && <Alert>稳定性统计加载失败：{flakeError}</Alert>}
+                {!flakeError &&
+                  (() => {
+                    const board = flakyLeaderboard(flakeItems, 8);
+                    if (!board.length) {
+                      return (
+                        <p className="muted text-sm">
+                          {flakeRuns === 0
+                            ? '窗口内暂无已完成执行，暂无稳定性排名。'
+                            : '窗口内没有执行 ≥ 2 次的用例，尚未形成稳定性榜单。'}
+                        </p>
+                      );
+                    }
+                    return (
+                      <div className="table-scroll">
+                        <table>
+                          <thead>
+                            <tr>
+                              <th>用例</th>
+                              <th>执行</th>
+                              <th>通过率</th>
+                              <th>通过/失败切换</th>
+                              <th>最近状态</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {board.map(({ caseId, stat }) => {
+                              const item = data.cases.find((c) => c.id === caseId);
+                              return (
+                                <tr key={caseId}>
+                                  <td>
+                                    {item ? <Link to={`/cases/${caseId}`}>{item.title}</Link> : <span className="mono">{caseId}</span>}
+                                    {stat.flaky && <Badge value="failed">不稳定 · 失败先复跑</Badge>}
+                                  </td>
+                                  <td>{stat.executions}</td>
+                                  <td>{Math.round(stat.passRate * 100)}%</td>
+                                  <td>
+                                    {stat.flips} 次
+                                    {stat.contractFlips ? (
+                                      <div className="cell-sub">另有 {stat.contractFlips} 次契约漂移已降权</div>
+                                    ) : null}
+                                  </td>
+                                  <td>
+                                    <Badge value={stat.lastStatus} />
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    );
+                  })()}
+              </Panel>
             </div>
           </>
         )}

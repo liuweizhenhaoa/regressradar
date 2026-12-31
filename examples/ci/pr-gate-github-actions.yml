@@ -1,0 +1,55 @@
+name: radar-pr-gate
+
+on:
+  pull_request:
+    branches: [main]
+
+jobs:
+  radar-gate:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: radar
+          POSTGRES_PASSWORD: radar
+          POSTGRES_DB: radar
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U radar" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      RADAR_PORT: '8767'
+    steps:
+      - name: Checkout PR head with full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          path: app
+
+      - name: Checkout RegressRadar
+        uses: actions/checkout@v4
+        with:
+          repository: your-org/regressradar
+          path: radar
+
+      - name: Start RegressRadar
+        working-directory: radar
+        run: |
+          docker compose up -d --build
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8767/api/health && break
+            sleep 2
+          done
+
+      - name: Run merge gate on affected cases
+        working-directory: radar
+        env:
+          RADAR_BASE_URL: http://127.0.0.1:8767
+          RADAR_ENV_ID: ${{ vars.RADAR_ENV_ID }}   # 在仓库 Variables 里配置目标环境 id
+        run: |
+          python3 bin/radarctl gate \
+            --repo "$GITHUB_WORKSPACE/app" \
+            --base "origin/${{ github.base_ref }}" \
+            --head "HEAD" \
+            --env "$RADAR_ENV_ID" \
+            --wait-seconds 300

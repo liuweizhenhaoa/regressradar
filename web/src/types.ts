@@ -47,13 +47,24 @@ export interface EnvironmentProbe {
   at: string;
   message?: string;
 }
+export type AssertionOp = 'eq' | 'ne' | 'exists' | 'type' | 'in' | 'gte' | 'lte' | 'matches';
 export interface Assertion {
   type: 'status' | 'json' | 'contains' | 'duration';
   path?: string;
   expected: unknown;
-  op?: 'eq' | 'ne';
+  // eq/ne：等于 / 不等于；exists/type/in/gte/lte/matches：存在、类型、枚举、边界（≥/≤）、正则。
+  op?: AssertionOp;
   // 来源标记（如 run:<runId>）：按最近执行响应生成的建议断言保留出处，供人工确认契约时追溯。
   source?: string;
+}
+export interface AssertionSuggestionGroupItem {
+  index: number;
+  reason: string;
+}
+export interface AssertionSuggestionGroup {
+  key: 'status' | 'businessCode' | 'required' | 'type' | 'enum' | 'boundary';
+  label: string;
+  items: AssertionSuggestionGroupItem[];
 }
 export interface AssertionSuggestionPayload {
   caseId: string;
@@ -63,6 +74,10 @@ export interface AssertionSuggestionPayload {
   responseStatus: number;
   businessCode: unknown;
   suggestions: Assertion[];
+  // 分组与逐条理由（schema 感知建议新增，可选以兼容旧载荷）。
+  groups?: AssertionSuggestionGroup[];
+  schemaSource?: 'openapi+observed' | 'observed' | 'none';
+  samples?: number;
   note: string;
 }
 // 批量校准记录：before/after 快照落库持久化，刷新后仍可一键撤销最近一次。
@@ -102,6 +117,10 @@ export interface BrowserStep {
   value?: string;
   sensitive?: boolean;
 }
+export interface DatasetRow {
+  label?: string;
+  values: Record<string, string>;
+}
 export interface TestCase {
   id: string;
   title: string;
@@ -109,6 +128,8 @@ export interface TestCase {
   moduleId?: string;
   type: 'API' | 'UI' | 'UNIT' | 'E2E' | 'MANUAL';
   priority: Priority;
+  /** 用例责任人（工号 / 姓名，非鉴权身份）；旧记录可能缺省。 */
+  owner?: string;
   tags: string[];
   steps: string;
   expected: string;
@@ -119,6 +140,8 @@ export interface TestCase {
   browserSteps: BrowserStep[];
   collectionId?: string;
   itemId?: string;
+  /** 数据驱动：同一用例按数据集展开成多次执行，每组入参覆盖同名环境变量。 */
+  datasets?: DatasetRow[];
 }
 export interface ScenarioStep {
   caseId: string;
@@ -132,6 +155,63 @@ export interface Scenario {
   systemId?: string;
   priority: Priority;
   steps: ScenarioStep[];
+}
+export interface TrafficDraftItem {
+  id: string;
+  title: string;
+  method: string;
+  url: string;
+  assertions: number;
+  recordings: number;
+}
+export interface TrafficDraftResult {
+  created: number;
+  recordings: number;
+  totalRecordings: number;
+  skipped: string[];
+  items: TrafficDraftItem[];
+  message: string;
+}
+export interface DemoProjectResult {
+  message: string;
+  systemId: string;
+  systemName: string;
+  domainId: string;
+  moduleIds: string[];
+  environmentId: string;
+  environmentBaseUrl: string;
+  caseIds: string[];
+  scenarioId: string;
+  suiteId: string;
+  counts: { modules: number; cases: number; scenarios: number; suites: number; environments: number };
+}
+export interface SuiteSchedule {
+  enabled: boolean;
+  intervalMinutes: number;
+}
+export interface SuitePatrol {
+  lastTriggeredAt?: string | null;
+  lastRunId?: string | null;
+  lastError?: string | null;
+}
+export type SuitePurpose = 'smoke' | 'regression' | 'patrol';
+export interface TestSuite {
+  id: string;
+  name: string;
+  systemId?: string | null;
+  description: string;
+  purpose: SuitePurpose;
+  caseIds: string[];
+  scenarioIds: string[];
+  environmentId?: string | null;
+  parallel: number;
+  retries: number;
+  failFast: boolean;
+  schedule: SuiteSchedule;
+  /** 服务端维护的巡检运行痕迹（只读）。 */
+  patrol?: SuitePatrol;
+  createdAt?: string;
+  updatedAt?: string;
 }
 export interface ChangeValidation {
   status: 'unanalysed' | 'stale' | 'unrun' | 'running' | 'failed' | 'passed';
@@ -249,6 +329,53 @@ export interface RunDiff {
   note?: string | null;
 }
 // 用例稳定性：最近 N 次已完成执行的通过率与通过/失败翻转；flips>=2 记为 flaky。
+// 责任人视角待办：过期待校准骨架用例与校准进度。
+export interface OverdueSkeletonCase {
+  caseId: string;
+  title: string;
+  owner: string;
+  systemId: string;
+  moduleId?: string;
+  ageDays: number;
+  createdAt: string;
+}
+export interface CaseAttention {
+  staleDays: number;
+  total: number;
+  skeletonTotal: number;
+  calibratedTotal: number;
+  calibrationProgress: number | null;
+  overdueCount: number;
+  overdue: OverdueSkeletonCase[];
+  ownerless: number;
+  maxOverdueDays: number;
+}
+// 按天聚合的通过率趋势与校准进度。
+export interface MetricsTrendPoint {
+  date: string;
+  total: number;
+  passed: number;
+  failed: number;
+  error: number;
+  blocked: number;
+  passRate: number | null;
+  calibratedInWindow: number;
+}
+export interface MetricsTrends {
+  days: number;
+  since: string;
+  runsConsidered: number;
+  points: MetricsTrendPoint[];
+  calibration: {
+    total: number;
+    skeleton: number;
+    calibrated: number;
+    progress: number | null;
+    batches: number;
+    batchesInWindow: number;
+    calibratedInWindow: number;
+  };
+}
 export interface CaseStability {
   executions: number;
   passed: number;
@@ -285,6 +412,7 @@ export interface Run {
   scenarioIds: string[];
   environmentId: string;
   changeId?: string;
+  suiteId?: string;
   createdAt: string;
   startedAt?: string;
   finishedAt?: string;
@@ -305,6 +433,7 @@ export type RunSummary = Pick<
   | 'batchNo'
   | 'environmentId'
   | 'changeId'
+  | 'suiteId'
   | 'createdAt'
   | 'startedAt'
   | 'finishedAt'
@@ -321,6 +450,7 @@ export interface RunPage {
 export interface RunInput {
   name: string;
   changeId?: string;
+  suiteId?: string;
   batchNo?: string;
   environmentId: string;
   caseIds: string[];
@@ -355,6 +485,7 @@ export interface Bootstrap {
   scenarios: Scenario[];
   changes: Change[];
   runs: RunSummary[];
+  suites: TestSuite[];
   runCounts: { total: number; active: number };
   settings: Settings;
 }
@@ -366,5 +497,110 @@ export interface EntityMap {
   cases: TestCase;
   scenarios: Scenario;
   changes: Change;
+  suites: TestSuite;
 }
 export type EntityName = keyof EntityMap;
+// 接口覆盖率缺口：OpenAPI 声明接口 + 现有用例路径对照（只读聚合）。
+export interface CoverageGapItem {
+  id: string;
+  systemId: string;
+  systemName: string;
+  method: string;
+  path: string;
+  summary: string;
+  capability: string;
+  source: 'openapi' | 'case' | string;
+  docName: string;
+  caseCount: number;
+  skeletonCount: number;
+  executableCount: number;
+  lastStatus: string | null;
+  lastRunAt: string | null;
+  gap: 'no-case' | 'not-executable' | 'skeleton-only' | 'not-executed' | 'failing';
+  caseIds?: string[];
+}
+export interface CoverageGapSummary {
+  total: number;
+  covered: number;
+  noCase: number;
+  notExecutable: number;
+  skeletonOnly: number;
+  notExecuted: number;
+  failing: number;
+  gaps: number;
+  truncated: boolean;
+  capabilityTotal: number;
+  capabilityNoCase: number;
+  capabilityNoExecutable: number;
+  capabilitySkeletonOnly: number;
+}
+export interface CoverageGapSystem {
+  systemId: string;
+  systemName: string;
+  total: number;
+  covered: number;
+  noCase: number;
+  notExecutable: number;
+  skeletonOnly: number;
+  notExecuted: number;
+  failing: number;
+  docCount: number;
+}
+export interface CapabilityGap {
+  moduleId: string;
+  moduleName: string;
+  systemId: string;
+  systemName: string;
+  caseCount: number;
+  executableCount: number;
+  gap: 'no-case' | 'no-executable' | 'skeleton-only';
+}
+export interface CoverageGaps {
+  generatedAt: string;
+  summary: CoverageGapSummary;
+  systems: CoverageGapSystem[];
+  gaps: CoverageGapItem[];
+  capabilityGaps: CapabilityGap[];
+}
+// 缺陷单：失败一键建单（本地缺陷单 + 可选推送通道回执）。
+export interface DefectReceipt {
+  ok: boolean;
+  statusCode: number | null;
+  externalKey: string | null;
+  message: string;
+  at: string;
+  durationMs: number;
+}
+export interface DefectChannel {
+  provider: 'jira' | 'zentao' | 'webhook' | string;
+  name: string;
+  webhookUrl: string;
+  projectKey: string;
+  issueType: string;
+  enabled: boolean;
+  hasToken: boolean;
+  configured: boolean;
+  updatedAt?: string | null;
+}
+export interface DefectRecord {
+  id: string;
+  runId: string;
+  resultId: string;
+  stepId?: string;
+  caseId?: string | null;
+  caseTitle?: string;
+  title: string;
+  description: string;
+  severity: 'high' | 'medium' | 'low' | string;
+  assignee?: string;
+  repro: string;
+  batchNo?: string | null;
+  environmentId?: string | null;
+  status: 'open' | 'pushed' | 'push-failed' | string;
+  provider?: string | null;
+  projectKey?: string;
+  externalKey?: string | null;
+  receipt?: DefectReceipt | null;
+  operator?: string;
+  createdAt?: string;
+}

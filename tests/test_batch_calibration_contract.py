@@ -56,7 +56,9 @@ def test_batch_calibration_apply_and_undo_contract(tmp_path):
             'assertions': [], 'response': {'status': 200, 'body': '{"code":0,"data":{"id":"o1"}}'}}])
         payload = client.get('/api/cases/%s/assertion-suggestions' % case['id']).json()
         assert payload['runId'] == 'run-1' and payload['responseStatus'] == 200 and payload['businessCode'] == 0
-        assert len(payload['suggestions']) == 2
+        # 状态码 + 业务码 + schema 感知建议（单样本必填字段存在、字段类型）。
+        assert len(payload['suggestions']) == 4
+        assert [item['op'] for item in payload['suggestions'][2:]] == ['exists', 'type']
         assert all(item['source'] == 'run:run-1' for item in payload['suggestions'])
         # 公开视图密钥已脱敏：批量应用以公开用例为底，掩码必须还原而不是写死。
         public = next(c for c in client.get('/api/cases').json() if c['id'] == case['id'])

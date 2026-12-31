@@ -746,3 +746,61 @@ async def test_invalid_timeout_rejected_without_request(server, timeout):
     result = await execute(case, {'baseUrl': server[0]})
     assert result['status'] == 'error'
     assert not server[1]
+
+
+@pytest.mark.asyncio
+async def test_http_json_contract_operators_exist_type_in_boundary_match(server):
+    base, _ = server
+    env = {'baseUrl': base, 'variables': {}, 'secrets': {}}
+    passed = await execute(http_case(assertions=[
+        {'type': 'json', 'path': 'nested.items[0].id', 'op': 'exists', 'expected': True},
+        {'type': 'json', 'path': 'nested.missing', 'op': 'exists', 'expected': False},
+        {'type': 'json', 'path': 'token', 'op': 'type', 'expected': 'string'},
+        {'type': 'json', 'path': 'nested.items[0].id', 'op': 'type', 'expected': 'integer'},
+        {'type': 'json', 'path': 'nested.items[0].id', 'op': 'type', 'expected': 'number'},
+        {'type': 'json', 'path': 'token', 'op': 'in', 'expected': ['abc-123', 'other']},
+        {'type': 'json', 'path': 'nested.items[0].id', 'op': 'gte', 'expected': 7},
+        {'type': 'json', 'path': 'nested.items[0].id', 'op': 'lte', 'expected': 7},
+        {'type': 'json', 'path': 'token', 'op': 'matches', 'expected': r'^abc-\d+$'},
+    ]), env)
+    assert passed['status'] == 'passed', passed
+    names = [entry['name'] for entry in passed['assertions']]
+    assert names[0] == 'json存在: nested.items[0].id'
+    assert names[2] == 'json类型: token'
+    assert names[5] == 'json∈: token'
+    assert names[6] == 'json≥: nested.items[0].id'
+    assert names[7] == 'json≤: nested.items[0].id'
+    assert names[8] == 'json匹配: token'
+
+    failed = await execute(http_case(assertions=[
+        {'type': 'json', 'path': 'nested.missing', 'op': 'exists', 'expected': True},
+        {'type': 'json', 'path': 'token', 'op': 'type', 'expected': 'number'},
+        {'type': 'json', 'path': 'token', 'op': 'in', 'expected': ['x']},
+        {'type': 'json', 'path': 'nested.items[0].id', 'op': 'gte', 'expected': 8},
+        {'type': 'json', 'path': 'nested.items[0].id', 'op': 'lte', 'expected': 6},
+        {'type': 'json', 'path': 'token', 'op': 'matches', 'expected': '^zzz'},
+    ]), env)
+    assert failed['status'] == 'failed'
+    errors = [entry['error'] for entry in failed['assertions']]
+    assert all(not entry['passed'] for entry in failed['assertions'])
+    assert '期望字段 nested.missing 存在且不为 null' in errors[0]
+    assert '期望字段 token 类型为 number（数字），实际为 string' in errors[1]
+    assert '期望字段 token 取值属于' in errors[2]
+    assert '期望字段 nested.items[0].id ≥ 8，实际 7' in errors[3]
+    assert '期望字段 nested.items[0].id ≤ 6，实际 7' in errors[4]
+    assert '期望字段 token 匹配 /^zzz/' in errors[5]
+
+
+@pytest.mark.asyncio
+async def test_http_in_operator_is_strict_about_booleans(server):
+    base, _ = server
+    env = {'baseUrl': base, 'variables': {}, 'secrets': {}}
+    # id=7 不应命中 [true] / ["7"]，只命中数值 7。
+    result = await execute(http_case(assertions=[
+        {'type': 'json', 'path': 'nested.items[0].id', 'op': 'in', 'expected': [True, '7']},
+    ]), env)
+    assert result['status'] == 'failed'
+    result = await execute(http_case(assertions=[
+        {'type': 'json', 'path': 'nested.items[0].id', 'op': 'in', 'expected': [7]},
+    ]), env)
+    assert result['status'] == 'passed'

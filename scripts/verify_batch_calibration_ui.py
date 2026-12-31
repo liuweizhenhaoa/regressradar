@@ -134,8 +134,10 @@ def main():
                 expect(dialog.locator('h2')).to_have_text('批量校准骨架用例')
                 expect(dialog).to_contain_text('当前行为而非确认契约')
                 expect(dialog.get_by_text('暂无带响应的执行 · 先跑一轮再来校准', exact=True)).to_be_visible()
-                expect(dialog.get_by_text('状态码 200 · 业务码 0 · 2 条断言 · 来自「任务 br1」', exact=True)).to_be_visible()
+                expect(dialog.get_by_text('状态码 200 · 业务码 0 · 4 条断言 · 必填字段 1 / 字段类型 1 · 来自「任务 br1」', exact=True)).to_be_visible()
                 expect(dialog.get_by_text('json code = 0', exact=True).first).to_be_visible()
+                expect(dialog.get_by_text('json data.id 存在', exact=True).first).to_be_visible()
+                expect(dialog.get_by_text('json data.id 类型 string', exact=True).first).to_be_visible()
                 check_a = dialog.get_by_role('checkbox', name='选择校准 创建订单·骨架')
                 check_b = dialog.get_by_role('checkbox', name='选择校准 查询订单·骨架')
                 check_c = dialog.get_by_role('checkbox', name='选择校准 退款·骨架')
@@ -173,7 +175,7 @@ def main():
                 probe('apply_summary_and_undo_entry')
                 saved_a, saved_b = api_case(case_a['id']), api_case(case_b['id'])
                 assert saved_a['tags'] == ['smoke'] and saved_b['tags'] == []
-                assert len(saved_a['assertions']) == 2
+                assert len(saved_a['assertions']) == 4
                 assert all(a.get('source', '').startswith('run:') for a in saved_a['assertions'])
                 assert all(a.get('source', '').startswith('run:') for a in saved_b['assertions'])
                 assert api_case(case_c['id'])['tags'] == originals[case_c['id']]['tags']

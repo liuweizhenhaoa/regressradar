@@ -82,6 +82,12 @@ class Store:
         with self.engine.begin() as conn:
             return bool(conn.execute(delete(self.records).where(self.records.c.kind == kind, self.records.c.id == identifier)).rowcount)
 
+    def job_counts(self):
+        """按状态统计执行任务数量（自监控 / 队列概览使用，不解密任务正文）。"""
+        with self.engine.connect() as conn:
+            rows = conn.execute(select(self.jobs.c.status, func.count()).group_by(self.jobs.c.status)).all()
+        return {status: count for status, count in rows}
+
     def create_run(self, payload):
         run = copy.deepcopy(payload)
         run.update(id=uuid.uuid4().hex, status='queued', createdAt=timestamp(), startedAt=None, finishedAt=None, results=[], logs=['任务已进入持久化队列'], stats={'total': 0, 'passed': 0, 'failed': 0, 'blocked': 0, 'skipped': 0}, cancelRequested=False)

@@ -2,6 +2,7 @@ import asyncio
 import copy
 import re
 import signal
+import time
 import uuid
 
 from .config import Config
@@ -101,7 +102,7 @@ async def execute_run(store, run, executor=None, shutdown=None):
         result['durationMs'] = sum(a.get('durationMs', 0) for a in attempts)
         return result
 
-    async def execute_item(result, case=None, scenario=None):
+    async def execute_item(result, case=None, scenario=None, dataset=None):
         async with semaphore:
             if cancel.is_set():
                 result.update(status='cancelled', error='用户取消，未执行')
@@ -114,7 +115,9 @@ async def execute_run(store, run, executor=None, shutdown=None):
             result.update(status='running', startedAt=timestamp())
             save()
             if case:
-                result.update(await attempt(case, {}))
+                # 数据驱动：该执行只带一组入参，作为显式变量覆盖环境同名变量。
+                row = dict(dataset or {})
+                result.update(await attempt(case, row, None, row))
             else:
                 variables = {}
                 result['steps'] = []
@@ -153,18 +156,31 @@ async def execute_run(store, run, executor=None, shutdown=None):
     work = []
     for identifier in run.get('caseIds', []):
         definition = cases[identifier]
+        rows = definition.get('datasets') or []
+        if rows:
+            # 数据驱动用例按数据集展开为多次执行，每次一组入参。
+            for index, row in enumerate(rows):
+                values = dict(row.get('values') or {})
+                label = (row.get('label') or '').strip() or ('第 %d 组' % (index + 1))
+                result = {'id': uuid.uuid4().hex, 'caseId': identifier,
+                          'name': '%s · %s' % (definition['title'], label), 'status': 'queued', 'assertions': [],
+                          'datasetRow': {'index': index + 1, 'label': label}}
+                run['results'].append(result)
+                work.append((result, definition, None, values))
+            continue
         result = {'id': uuid.uuid4().hex, 'caseId': identifier, 'name': definition['title'], 'status': 'queued', 'assertions': []}
         run['results'].append(result)
-        work.append((result, definition, None))
+        work.append((result, definition, None, None))
     for identifier in run.get('scenarioIds', []):
         definition = scenarios[identifier]
         result = {'id': uuid.uuid4().hex, 'scenarioId': identifier, 'name': definition['name'], 'status': 'queued', 'assertions': [], 'steps': []}
         run['results'].append(result)
-        work.append((result, None, definition))
+        work.append((result, None, definition, None))
     save()
     monitor = asyncio.create_task(watch())
     try:
-        await asyncio.wait_for(asyncio.gather(*(execute_item(result, case, scenario) for result, case, scenario in work)), timeout=3600)
+        await asyncio.wait_for(asyncio.gather(*(execute_item(result, case, scenario, dataset)
+                                                for result, case, scenario, dataset in work)), timeout=3600)
         if cancel.is_set() or store.is_cancelled(run['id']):
             run['status'] = 'cancelled'
         elif not work or any(result['status'] in ('failed', 'error', 'blocked') for result in run['results']):
@@ -187,10 +203,24 @@ async def execute_run(store, run, executor=None, shutdown=None):
     return run
 
 
+def sweep_patrol(store):
+    """定时巡检扫描：触发到期的套件执行；异常只影响当次扫描，不中断执行循环。"""
+    try:
+        from backend.app import build_suite_run
+        from backend.suites import trigger_due
+        return trigger_due(store, create=lambda suite: build_suite_run(store, suite))
+    except Exception:  # noqa: BLE001
+        return []
+
+
 async def run_loop(store, stop_event):
     owner = uuid.uuid4().hex
+    last_patrol = 0.0
     while not stop_event.is_set():
         store.recover_stale(120)
+        if time.monotonic() - last_patrol >= 5:
+            last_patrol = time.monotonic()
+            sweep_patrol(store)
         run = store.claim_run(owner)
         if run:
             await execute_run(store, run, shutdown=stop_event)

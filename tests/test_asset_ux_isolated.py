@@ -40,7 +40,7 @@ def fixture():
                  dict(id='sc3', name='跨系统回归', description='', priority='P2',
                       steps=[dict(caseId='c1', variables={}, extract=[])])]
     return dict(mode='local', enterprise=dict(identity='reserved', authorization='reserved', audit='reserved'),
-                systems=systems, domains=domains, modules=modules, cases=cases, scenarios=scenarios,
+                systems=systems, domains=domains, modules=modules, cases=cases, scenarios=scenarios, suites=[],
                 environments=[], changes=[], runs=[dict(id='r1', name='夹具执行', status='running',
                     environmentId='e1', createdAt='2026-01-01T00:00:00Z', stats=dict(total=1, passed=0, failed=0, blocked=0))],
                 runCounts=dict(total=1, active=1), settings=dict(ai=dict(enabled=False, baseUrl='', model='', hasKey=False)))
@@ -150,6 +150,11 @@ class AssetUX(unittest.TestCase):
         elif path == '/api/calibration-batches' and request.method == 'GET':
             # 用例库每次全局刷新后拉取校准记录以恢复撤销入口；夹具默认无记录。
             body = []
+        elif path == '/api/cases/attention':
+            # 用例库并行拉取过期待校准提醒；夹具默认无过期骨架用例。
+            body = {'staleDays': 14, 'total': 1, 'skeletonTotal': 0, 'calibratedTotal': 1,
+                    'calibrationProgress': 1.0, 'overdueCount': 0, 'overdue': [],
+                    'ownerless': 0, 'maxOverdueDays': 0}
         elif path == '/api/cases/stability':
             query = parse_qs(url.query)
             self.stability_queries.append(url.query)
@@ -174,6 +179,9 @@ class AssetUX(unittest.TestCase):
                 for env in self.data['environments']:
                     if env['id'] == env_id:
                         env['probe'] = {k: body[k] for k in ('ok', 'status', 'latencyMs', 'at')}
+        elif path == '/api/defects' and request.method == 'GET':
+            # 运行详情会按 runId 拉取已建缺陷单；夹具默认没有缺陷单。
+            body = {'limit': 20, 'total': 0, 'items': []}
         elif path == '/api/runs/r1' and request.method == 'GET':
             body = copy.deepcopy(self.data['runs'][0])
         elif path == '/api/runs/r1/retry' and request.method == 'POST':

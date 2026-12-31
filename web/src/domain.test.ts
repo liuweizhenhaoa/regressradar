@@ -50,6 +50,10 @@ import {
   automationLabel,
   assertionLabel,
   assertionSuggestionNotice,
+  suggestionReason,
+  calibrationItemDiff,
+  calibrationRecordMeta,
+  calibrationStatusLabel,
   runDiffSummary,
   assertionChangeLabel,
   stabilityQuery,
@@ -61,12 +65,30 @@ import {
   preflightStatus,
   preflightBlocksSubmit,
   displayResultError,
+  plainAssertionFailure,
+  plainFailureSummary,
+  reproRunCommand,
+  calibrationProgressText,
+  trendWindowStats,
+  overdueCalibrationNotice,
+  flakyLeaderboard,
+  coverageGapLabel,
+  coverageGapBadgeValue,
+  coverageGapSummary,
+  capabilityGapLabel,
+  capabilityGapSummary,
   isDiff,
   diffLineKind,
   runSystemIds,
   environmentsForRun,
   parseRows,
   parseMapRows,
+  suitePurposeLabel,
+  suitePurposeHint,
+  patrolSummary,
+  suiteRunSummary,
+  formatDatasetRows,
+  parseDatasetRows,
 } from './domain.ts';
 import type { CalibrationBatch, CaseStability, Result, RunDiff, RunDiffEntry } from './types.ts';
 
@@ -632,7 +654,7 @@ describe('failure triage', () => {
     ]);
     assert.equal(triage.total, 2);
     assert.deepEqual(triage.drift, [
-      { resultId: 'sc1', stepId: 'st1', caseId: 'c1', name: '步骤一', status: 'failed', hint: '追踪开关切换。', contractHint: '追踪开关切换。' },
+      { resultId: 'sc1', stepId: 'st1', caseId: 'c1', scenarioId: 's1', name: '步骤一', status: 'failed', hint: '追踪开关切换。', contractHint: '追踪开关切换。' },
     ]);
     assert.equal(triage.business[0].resultId, 'sc1');
     assert.equal(triage.business[0].stepId, 'st2');
@@ -1279,5 +1301,329 @@ describe('calibration undo persistence', () => {
       undoOutcomeText(1, [{ title: '创建订单' }, { title: '查询订单' }]),
       '撤销完成：恢复 1 条，2 条跳过（原因见下）',
     );
+  });
+});
+
+describe('schema-aware assertion operators', () => {
+  const base = { title: 'API', systemId: 's', automation: 'http', request: { url: '/health', timeout: 10 } };
+  it('accepts exists / type / in / gte / lte / matches and rejects malformed expectations', () => {
+    const ok = [
+      { type: 'json', path: 'data.id', op: 'exists', expected: true },
+      { type: 'json', path: 'data.amount', op: 'type', expected: 'integer' },
+      { type: 'json', path: 'data.status', op: 'in', expected: ['PAID', 'PENDING'] },
+      { type: 'json', path: 'data.amount', op: 'gte', expected: 0 },
+      { type: 'json', path: 'data.amount', op: 'lte', expected: 100000 },
+      { type: 'json', path: 'data.orderId', op: 'matches', expected: '^ord-\\d+$' },
+    ];
+    assert.deepEqual(validateCase({ ...base, assertions: ok }), []);
+    const bad: [unknown, string][] = [
+      [{ type: 'json', path: 'a', op: 'exists', expected: 'yes' }, 'exists 断言的 expected 必须是 true 或 false。'],
+      [{ type: 'json', path: 'a', op: 'type', expected: 'date' }, 'type 断言的 expected 必须是'],
+      [{ type: 'json', path: 'a', op: 'in', expected: [] }, 'in 断言的 expected 必须是 1-50'],
+      [{ type: 'json', path: 'a', op: 'gte', expected: '0' }, 'gte 断言的 expected 必须是数字'],
+      [{ type: 'json', path: 'a', op: 'lte', expected: null }, 'lte 断言的 expected 必须是数字'],
+      [{ type: 'json', path: 'a', op: 'matches', expected: '(' }, 'matches 断言的 expected 必须是有效的正则表达式'],
+      [{ type: 'status', expected: 200, op: 'exists' }, '只有 JSON 断言支持 ne'],
+    ];
+    for (const [assertion, fragment] of bad) {
+      // assertion 为非法断言样本，fragment 为期望错误片段。
+      const errors = validateCase({ ...base, assertions: [assertion] });
+      assert.ok(errors.some((e) => e.includes(fragment)), `${JSON.stringify(assertion)} => ${errors}`);
+    }
+  });
+  it('renders readable assertion briefs for the new operators', () => {
+    assert.equal(assertionBrief({ type: 'json', path: 'data.id', op: 'exists', expected: true }), 'json data.id 存在');
+    assert.equal(assertionBrief({ type: 'json', path: 'data.id', op: 'exists', expected: false }), 'json data.id 缺失');
+    assert.equal(assertionBrief({ type: 'json', path: 'data.amount', op: 'type', expected: 'integer' }), 'json data.amount 类型 integer');
+    assert.equal(assertionBrief({ type: 'json', path: 'data.status', op: 'in', expected: ['PAID'] }), 'json data.status ∈ ["PAID"]');
+    assert.equal(assertionBrief({ type: 'json', path: 'data.amount', op: 'gte', expected: 0 }), 'json data.amount ≥ 0');
+    assert.equal(assertionBrief({ type: 'json', path: 'data.amount', op: 'lte', expected: 9 }), 'json data.amount ≤ 9');
+    assert.equal(assertionBrief({ type: 'json', path: 'data.orderId', op: 'matches', expected: '^ord' }), 'json data.orderId 匹配 /^ord/');
+    assert.equal(assertionLabel('json存在: data.id'), 'JSON 字段存在: data.id');
+    assert.equal(assertionLabel('json类型: data.amount'), 'JSON 字段类型: data.amount');
+    assert.equal(assertionLabel('json≥: data.amount'), 'JSON 字段下界: data.amount');
+    assert.equal(assertionLabel('json匹配: data.orderId'), 'JSON 字段格式: data.orderId');
+  });
+  it('explains each suggestion reason through groups and summarizes schema evidence', () => {
+    const payload = {
+      caseId: 'c1', runId: 'r1', runName: '夜间回归', executedAt: '', responseStatus: 200, businessCode: 0,
+      samples: 3, schemaSource: 'observed' as const,
+      suggestions: [
+        { type: 'status' as const, expected: 200, op: 'eq' as const, source: 'run:r1' },
+        { type: 'json' as const, path: 'code', expected: 0, op: 'eq' as const, source: 'run:r1' },
+        { type: 'json' as const, path: 'data.id', op: 'exists' as const, expected: true, source: 'run:r1' },
+      ],
+      groups: [
+        { key: 'required' as const, label: '必填字段', items: [{ index: 2, reason: '最近 3 次响应均返回该字段且不为 null' }] },
+      ],
+      note: '',
+    };
+    assert.equal(suggestionReason(payload, 2), '最近 3 次响应均返回该字段且不为 null');
+    assert.equal(suggestionReason(payload, 0), '');
+    assert.match(suggestionBrief(payload), /3 条断言 · 必填字段 1 · 来自「夜间回归」/);
+    const notice = assertionSuggestionNotice(payload);
+    assert.match(notice, /最近 3 次响应/);
+    assert.match(notice, /分组：必填字段 1/);
+  });
+});
+
+describe('calibration history review', () => {
+  const batch: CalibrationBatch = {
+    id: 'b1',
+    createdAt: '2026-12-30T01:00:00+00:00',
+    operator: '本机用户',
+    status: 'active',
+    items: [
+      {
+        caseId: 'c1',
+        title: '创建订单',
+        runId: 'r1',
+        before: { assertions: [{ type: 'status', expected: 200 }, { type: 'contains', expected: '"id"' }], tags: ['断言待校验', 'smoke'] },
+        after: {
+          assertions: [
+            { type: 'status', expected: 200, op: 'eq', source: 'run:r1' },
+            { type: 'json', path: 'data.id', op: 'exists', expected: true, source: 'run:r1' },
+            { type: 'json', path: 'data.id', op: 'type', expected: 'string', source: 'run:r1' },
+          ],
+          tags: ['smoke'],
+        },
+      },
+    ],
+  };
+  it('diffs assertions by content and lists skeleton tags that were removed', () => {
+    const diff = calibrationItemDiff(batch.items[0]);
+    // status 200 与 status 200 op=eq 语义一致（忽略 op 默认值与 source 标记），计为保留。
+    assert.equal(diff.kept, 1);
+    assert.deepEqual(diff.removed.map((a) => a.type), ['contains']);
+    assert.deepEqual(diff.added.map((a) => a.op), ['exists', 'type']);
+    assert.deepEqual(diff.tagsRemoved, ['断言待校验']);
+    assert.deepEqual(diff.tagsAdded, []);
+    // 前后完全一致的断言计为保留，不重复出现在新增/移除里。
+    const same = calibrationItemDiff({
+      ...batch.items[0],
+      after: { assertions: [{ type: 'status', expected: 200 }, { type: 'json', path: 'data.id', op: 'exists', expected: true }], tags: [] },
+    });
+    assert.equal(same.kept, 1);
+    assert.equal(same.added.length, 1);
+    assert.equal(same.removed.length, 1);
+    assert.equal(same.added[0].op, 'exists');
+    assert.equal(same.removed[0].type, 'contains');
+  });
+  it('labels batch status and metadata including undone time', () => {
+    assert.equal(calibrationStatusLabel(batch), '已生效');
+    assert.match(calibrationRecordMeta(batch), /1 条用例 · 本机用户/);
+    const undone: CalibrationBatch = {
+      ...batch,
+      status: 'undone',
+      undoneAt: '2026-12-30T02:00:00+00:00',
+      undoSummary: { restored: 1, skipped: [] },
+    };
+    assert.equal(calibrationStatusLabel(undone), '已撤销');
+    assert.match(calibrationRecordMeta(undone), /撤销于/);
+  });
+});
+
+describe('plain failure summary and repro command', () => {
+  it('translates every assertion operator failure into plain language', () => {
+    assert.match(plainAssertionFailure({ name: 'status', passed: false, expected: 200, actual: 500, message: '期望 200，实际 500' }), /HTTP 状态码不符：期望 200，实际 500/);
+    assert.match(plainAssertionFailure({ name: 'json: data.status', passed: false, expected: 'PAID', actual: 'FAILED' }), /字段 data\.status 的值不符：期望 PAID，实际 FAILED/);
+    assert.match(plainAssertionFailure({ name: 'json≠: code', passed: false, expected: 0, actual: 0 }), /字段 code 不应等于 0/);
+    assert.match(plainAssertionFailure({ name: 'json存在: data.payUrl', passed: false, expected: true, actual: null }), /缺少字段 data\.payUrl/);
+    assert.match(plainAssertionFailure({ name: 'json存在: data.extra', passed: false, expected: false, actual: 'x' }), /不应出现/);
+    assert.match(plainAssertionFailure({ name: 'json类型: data.amount', passed: false, expected: 'integer', actual: '12' }), /类型不符：期望整数，实际字符串（12）/);
+    assert.match(plainAssertionFailure({ name: 'json∈: data.status', passed: false, expected: ['PAID', 'PENDING'], actual: 'CLOSED' }), /不在预期集合/);
+    assert.match(plainAssertionFailure({ name: 'json≥: data.amount', passed: false, expected: 0, actual: -1 }), /低于下界：期望 ≥ 0，实际 -1/);
+    assert.match(plainAssertionFailure({ name: 'json≤: data.amount', passed: false, expected: 100, actual: 120 }), /高于上界：期望 ≤ 100，实际 120/);
+    assert.match(plainAssertionFailure({ name: 'json匹配: data.orderId', passed: false, expected: '^ord-\\d+$', actual: 'x1' }), /格式不符/);
+    assert.match(plainAssertionFailure({ name: 'contains', passed: false, expected: '"id"', actual: '{}' }), /响应内容缺少关键文本 "id"/);
+    assert.match(plainAssertionFailure({ name: 'duration', passed: false, expected: [0, 500], actual: 1200 }), /耗时超出范围/);
+    assert.match(plainAssertionFailure({ name: '默认断言：HTTP 状态码为 2xx', passed: false, expected: '2xx', actual: 503 }), /HTTP 状态码 503 不在 2xx 成功范围/);
+    assert.equal(plainAssertionFailure({ name: '自定义断言', passed: false, message: 'boom' }), 'boom');
+  });
+  it('summarizes failed assertions first and falls back to executor errors', () => {
+    const result = {
+      status: 'failed',
+      assertions: [
+        { name: 'status', passed: true, expected: 200, actual: 200 },
+        { name: 'json存在: data.payUrl', passed: false, expected: true, actual: null },
+        { name: 'json类型: data.amount', passed: false, expected: 'integer', actual: '12' },
+        { name: 'json≥: data.amount', passed: false, expected: 0, actual: -1 },
+      ],
+    };
+    const text = plainFailureSummary(result);
+    assert.match(text, /缺少字段 data\.payUrl.*；.*类型不符/);
+    assert.match(text, /等 3 项断言未通过/);
+    assert.equal(plainFailureSummary({ status: 'error', error: '连接超时' }), '连接超时');
+    assert.equal(plainFailureSummary({ status: 'failed', assertions: [] }), '');
+  });
+  it('builds reproducible radarctl commands for cases and scenarios', () => {
+    const run = { id: 'abcdef1234567890', environmentId: 'env-1' };
+    assert.equal(reproRunCommand(run, { caseId: 'c1' }), 'bin/radarctl run --case c1 --env env-1 --batch REPRO-abcdef12');
+    assert.equal(reproRunCommand(run, { scenarioId: 's1', caseId: 'c1' }), 'bin/radarctl run --scenario s1 --env env-1 --batch REPRO-abcdef12');
+    assert.equal(reproRunCommand({ id: 'r2' }, { caseId: 'c1' }), 'bin/radarctl run --case c1 --batch REPRO-r2');
+    assert.equal(reproRunCommand(run, {}), '');
+  });
+  it('attaches plain summary and repro command to triage items when run context is given', () => {
+    const triage = triageFailures(
+      [
+        {
+          id: 'r1', caseId: 'c1', name: '创建订单', status: 'failed', durationMs: 5, logs: [],
+          assertions: [{ name: 'json类型: data.amount', passed: false, expected: 'integer', actual: '12' }],
+        },
+      ],
+      { id: 'run-9', environmentId: 'env-7' },
+    );
+    assert.match(triage.business[0].plain || '', /字段 data\.amount 类型不符/);
+    assert.equal(triage.business[0].repro, 'bin/radarctl run --case c1 --env env-7 --batch REPRO-run-9');
+  });
+});
+
+describe('metrics: trend, calibration progress and flaky leaderboard', () => {
+  const point = (date: string, total: number, passed: number) => ({
+    date, total, passed, failed: Math.max(0, total - passed), error: 0, blocked: 0,
+    passRate: total ? Math.round((passed / total) * 10000) / 10000 : null, calibratedInWindow: 0,
+  });
+  it('summarizes calibration progress with percent and pending count', () => {
+    assert.equal(calibrationProgressText({ total: 10, skeleton: 3, calibrated: 7, progress: 0.7, batches: 1, batchesInWindow: 1, calibratedInWindow: 5 }),
+      '已校准 7 / 10 条用例（70%），待校准 3 条');
+    assert.equal(calibrationProgressText({ total: 0, skeleton: 0, calibrated: 0, progress: null, batches: 0, batchesInWindow: 0, calibratedInWindow: 0 }),
+      '用例库为空，暂无校准进度');
+  });
+  it('aggregates window pass rate over days with executions only', () => {
+    const stats = trendWindowStats([point('2026-12-28', 3, 2), point('2026-12-29', 0, 0), point('2026-12-30', 1, 1)]);
+    assert.equal(stats.activeDays, 2);
+    assert.equal(stats.total, 4);
+    assert.equal(stats.passed, 3);
+    assert.equal(stats.failed, 1);
+    assert.equal(stats.passRate, 0.75);
+    assert.equal(trendWindowStats([point('2026-12-30', 0, 0)]).passRate, null);
+  });
+  it('explains overdue skeleton calibration with owner accountability', () => {
+    const base = {
+      staleDays: 14, total: 5, skeletonTotal: 3, calibratedTotal: 2, calibrationProgress: 0.4,
+      overdueCount: 2, maxOverdueDays: 30, ownerless: 3,
+      overdue: [
+        { caseId: 'c1', title: '下单', owner: '张三', systemId: 's', ageDays: 30, createdAt: '' },
+        { caseId: 'c2', title: '退款', owner: '', systemId: 's', ageDays: 20, createdAt: '' },
+      ],
+    };
+    const text = overdueCalibrationNotice(base);
+    assert.match(text, /2 条骨架用例超过 14 天未校准/);
+    assert.match(text, /最久 30 天/);
+    assert.match(text, /其中 1 条未指定责任人/);
+    assert.equal(overdueCalibrationNotice({ ...base, overdueCount: 0 }), '');
+    assert.doesNotMatch(
+      overdueCalibrationNotice({ ...base, overdue: [{ ...base.overdue[0], owner: '张三' }, { ...base.overdue[0], owner: '李四' }] }),
+      /未指定责任人/,
+    );
+  });
+  it('ranks flaky cases first, then flips and low pass rate, skipping single executions', () => {
+    const stat = (over: Partial<Record<string, unknown>>) => ({
+      executions: 4, passed: 3, failed: 1, passRate: 0.75, flips: 0, flaky: false,
+      recent: [], lastStatus: 'passed', lastRunId: 'r', ...over,
+    });
+    const board = flakyLeaderboard(
+      {
+        once: stat({ executions: 1, flips: 0 }),
+        stable: stat({ flips: 0 }),
+        flaky1: stat({ flips: 2, flaky: true, passRate: 0.5 }),
+        flaky2: stat({ flips: 3, flaky: true, passRate: 0.25 }),
+        wobbly: stat({ flips: 1, passRate: 0.6 }),
+      } as never,
+      3,
+    );
+    assert.deepEqual(board.map((item) => item.caseId), ['flaky2', 'flaky1', 'wobbly']);
+    assert.equal(flakyLeaderboard({} as never).length, 0);
+  });
+});
+
+describe('coverage gap helpers', () => {
+  const baseSummary = {
+    total: 6, covered: 1, noCase: 1, notExecutable: 1, skeletonOnly: 1, notExecuted: 1, failing: 1,
+    gaps: 5, truncated: false, capabilityTotal: 4, capabilityNoCase: 1, capabilityNoExecutable: 1,
+    capabilitySkeletonOnly: 1,
+  };
+  it('labels every gap category and maps badge tone', () => {
+    assert.equal(coverageGapLabel('no-case'), '至今无用例');
+    assert.equal(coverageGapLabel('skeleton-only'), '仅骨架待校准');
+    assert.equal(coverageGapLabel('unknown'), 'unknown');
+    assert.equal(coverageGapBadgeValue('no-case'), 'failed');
+    assert.equal(coverageGapBadgeValue('failing'), 'failed');
+    assert.equal(coverageGapBadgeValue('skeleton-only'), 'blocked');
+    assert.equal(coverageGapBadgeValue('not-executed'), 'queued');
+    assert.equal(capabilityGapLabel('no-case'), '至今无用例');
+    assert.equal(capabilityGapLabel('no-executable'), '仅手工/待校准用例');
+  });
+  it('summarizes interface gaps and skips zero categories', () => {
+    const text = coverageGapSummary(baseSummary);
+    assert.match(text, /接口 6 个/);
+    assert.match(text, /已覆盖 1/);
+    assert.match(text, /至今无用例 1/);
+    assert.match(text, /仅骨架待校准 1/);
+    assert.match(text, /从未执行 1/);
+    assert.match(text, /最近未通过 1/);
+    const clean = coverageGapSummary({ ...baseSummary, noCase: 0, notExecutable: 0, skeletonOnly: 0, notExecuted: 0, failing: 0, gaps: 0 });
+    assert.equal(clean, '接口 6 个 · 已覆盖 1');
+    assert.match(coverageGapSummary({ ...baseSummary, total: 0 }), /还没有可对照的接口/);
+  });
+  it('summarizes capability gaps', () => {
+    assert.match(capabilityGapSummary(baseSummary), /4 个能力中 3 个有缺口/);
+    assert.match(capabilityGapSummary({ ...baseSummary, capabilityNoCase: 0, capabilityNoExecutable: 0, capabilitySkeletonOnly: 0 }), /都有已校准可执行用例/);
+    assert.equal(capabilityGapSummary({ ...baseSummary, capabilityTotal: 0 }), '还没有能力。');
+  });
+});
+
+describe('suite helpers', () => {
+  const now = Date.parse('2026-12-31T10:00:00Z');
+  it('labels purposes and hints', () => {
+    assert.equal(suitePurposeLabel('smoke'), '冒烟集');
+    assert.equal(suitePurposeLabel('regression'), '回归集');
+    assert.equal(suitePurposeLabel('patrol'), '定时巡检');
+    assert.equal(suitePurposeLabel('other'), 'other');
+    assert.match(suitePurposeHint('patrol'), /自动触发/);
+  });
+  it('summarizes patrol status by interval', () => {
+    assert.equal(patrolSummary({ schedule: { enabled: false, intervalMinutes: 30 } }, now), '未开启定时');
+    assert.equal(patrolSummary({ schedule: { enabled: true, intervalMinutes: 60 }, patrol: {} }, now), '待首次巡检 · 每 60 分钟');
+    const recent = { schedule: { enabled: true, intervalMinutes: 60 }, patrol: { lastTriggeredAt: '2026-12-31T09:25:00Z' } };
+    assert.equal(patrolSummary(recent, now), '约 25 分钟后巡检');
+    const overdue = { schedule: { enabled: true, intervalMinutes: 30 }, patrol: { lastTriggeredAt: '2026-12-31T09:00:00Z' } };
+    assert.equal(patrolSummary(overdue, now), '巡检已到期，等待触发');
+    const far = { schedule: { enabled: true, intervalMinutes: 600 }, patrol: { lastTriggeredAt: '2026-12-31T09:00:00Z' } };
+    assert.equal(patrolSummary(far, now), '约 9 小时后巡检');
+    const failed = { schedule: { enabled: true, intervalMinutes: 30 }, patrol: { lastError: '尚未绑定执行环境' } };
+    assert.equal(patrolSummary(failed, now), '上次巡检触发失败：尚未绑定执行环境');
+    assert.equal(patrolSummary({ schedule: { enabled: true, intervalMinutes: 1 } }, now), '待首次巡检 · 每 5 分钟');
+  });
+  it('picks the latest run for a suite', () => {
+    const runs = [
+      { id: 'r1', name: 'a', status: 'passed', suiteId: 's1', createdAt: '2026-12-31T08:00:00Z' },
+      { id: 'r2', name: 'b', status: 'failed', suiteId: 's1', createdAt: '2026-12-31T09:00:00Z' },
+      { id: 'r3', name: 'c', status: 'passed', createdAt: '2026-12-31T10:00:00Z' },
+    ];
+    assert.equal(suiteRunSummary(runs, 's1')?.id, 'r2');
+    assert.equal(suiteRunSummary(runs, 's2'), undefined);
+  });
+});
+
+describe('dataset rows helpers', () => {
+  it('parses labelled and unlabelled rows', () => {
+    const parsed = parseDatasetRows('正常单 | orderId=1001; amount=99\n# 注释\n\norderId = 1002 ; amount=199.5');
+    assert.equal(parsed.error, '');
+    assert.deepEqual(parsed.rows, [
+      { label: '正常单', values: { orderId: '1001', amount: '99' } },
+      { label: '', values: { orderId: '1002', amount: '199.5' } },
+    ]);
+    assert.equal(formatDatasetRows(parsed.rows), '正常单 | orderId=1001; amount=99\norderId=1002; amount=199.5');
+    assert.equal(parseDatasetRows('   ').rows.length, 0);
+    assert.equal(formatDatasetRows(undefined), '');
+  });
+  it('reports readable errors for malformed rows', () => {
+    assert.match(parseDatasetRows('orderId=1 | x=2 | y=3').error, /第 1 行只能有一个/);
+    assert.match(parseDatasetRows('正常单 |').error, /第 1 行缺少入参/);
+    assert.match(parseDatasetRows('orderId').error, /第 1 行「orderId」缺少等号/);
+    assert.match(parseDatasetRows('order-id=1').error, /列名「order-id」/);
+    assert.match(parseDatasetRows('a=1; a=2').error, /列名「a」重复/);
+    assert.match(parseDatasetRows('a=1\na=1').error, /第 2 行与第 1 行取值完全相同/);
   });
 });

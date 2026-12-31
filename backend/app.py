@@ -3,6 +3,7 @@ import asyncio
 import copy
 import hashlib
 import json
+import time
 import uuid
 import re
 from contextlib import asynccontextmanager
@@ -19,6 +20,7 @@ from sqlalchemy import delete, insert, select, update
 from starlette.staticfiles import StaticFiles
 
 from backend.analysis import AnalysisError, analyze
+from backend.assertion_suggest import build_suggestions, collect_responses, load_declared_schema, parse_body
 from backend.acceptance import annotate as annotate_acceptance, is_skeleton
 from backend.config import Config
 from backend.enterprise import EnterpriseAdapter
@@ -28,10 +30,12 @@ from backend.openapi import (OpenApiError, PENDING_TAG, VARIANT_LABELS, build_pl
 from backend.postman import prepare_import
 from backend.report import is_scope_metadata
 from backend.case_import import CaseImportError, parse_cases
-from backend.schemas import (AnalyzeInput, CalibrationBatchInput, CaseImportInput, CaseInput, CleanupInput, ENTITY_SCHEMAS,
+from backend.schemas import (AnalyzeInput, CalibrationBatchInput, CaseDraftFromFailureInput, CaseImportInput, CaseInput, CiGateInput, CleanupInput, DefectChannelInput, DefectCreateInput, ENTITY_SCHEMAS,
                              EnvironmentBulkUpdateInput, EnvironmentInput, GitDiffInput, OpenApiImportInput,
                              PostmanImportInput, PruneInput, QuickRequestInput, RunInput, ScenarioInput,
-                             SECRET_REFERENCE, SettingsInput, SystemInput, sensitive_browser_step)
+                             SECRET_REFERENCE, SettingsInput, SuiteRunInput, SystemInput, TrafficDraftInput,
+                             sensitive_browser_step)
+from backend.examples import apply_demo_project, create_demo_order, demo_order
 from backend.maintenance import apply_plan, build_plan as plan_cleanup
 from backend.store import Store, timestamp
 from backend.version import RELEASE, VERSION
@@ -43,7 +47,7 @@ DEFAULT_AI = {'enabled': False, 'baseUrl': '', 'model': '', 'apiKey': ''}
 
 MASK = '[REDACTED]'
 IDENTIFIER_FIELDS = {'id', 'systemId', 'domainId', 'moduleId', 'collectionId', 'itemId', 'caseId', 'scenarioId',
-                     'changeId', 'environmentId', 'caseIds', 'scenarioIds', 'dependencies', 'modules',
+                     'changeId', 'environmentId', 'suiteId', 'caseIds', 'scenarioIds', 'dependencies', 'modules',
                      'impactedModuleIds', 'impactedSystemIds', 'secretKeys'}
 DATA_FIELDS = {'request', 'response', 'variables', 'secrets', 'headers', 'body', 'browserSteps', 'auth'}
 AUTH_FIELDS = {
@@ -363,7 +367,7 @@ def _public_list(store, values, kind=None, secrets=None):
     return [_public(store, value, kind, known) for value in values]
 
 
-RUN_SUMMARY_FIELDS = ('id', 'name', 'status', 'environmentId', 'changeId', 'batchNo', 'createdAt',
+RUN_SUMMARY_FIELDS = ('id', 'name', 'status', 'environmentId', 'changeId', 'suiteId', 'batchNo', 'createdAt',
                       'startedAt', 'finishedAt', 'stats', 'acceptanceStats', 'cancelRequested')
 
 
@@ -385,7 +389,9 @@ def _run_summaries(store, runs, secrets=None):
     summaries = []
     for run in runs:
         annotated = annotate_acceptance(run)
-        summary = {key: annotated.get(key) for key in RUN_SUMMARY_FIELDS}
+        # 套件来源 suiteId 只在执行确由套件发起时出现，普通执行摘要字段集合保持不变。
+        summary = {key: annotated.get(key) for key in RUN_SUMMARY_FIELDS
+                   if key != 'suiteId' or annotated.get('suiteId') is not None}
         # Old snapshot credentials may occur in the run name. Redact only the
         # projected summary fields with secrets from the full snapshot instead of
         # deep-copying and redacting the complete results/logs payload.
@@ -533,6 +539,19 @@ def _validate_references(store, kind, data, existing=None):
             _required(store, 'systems', dependency)
     if kind in ('modules', 'cases', 'domains') or (kind == 'scenarios' and data.get('systemId')):
         _required(store, 'systems', data['systemId'])
+    if kind == 'suites':
+        if data.get('systemId'):
+            _required(store, 'systems', data['systemId'])
+        if data.get('environmentId'):
+            _required(store, 'environments', data['environmentId'])
+        for case_id in data['caseIds']:
+            case = _required(store, 'cases', case_id)
+            if data.get('systemId') and case.get('systemId') != data['systemId']:
+                raise HTTPException(400, '套件里的用例必须属于所选系统')
+        for scenario_id in data['scenarioIds']:
+            scenario = _required(store, 'scenarios', scenario_id)
+            if data.get('systemId') and scenario.get('systemId') and scenario['systemId'] != data['systemId']:
+                raise HTTPException(400, '套件里的回归场景必须属于所选系统')
     if kind == 'domains':
         if existing and data['systemId'] != existing['systemId']:
             if any(m.get('domainId') == identifier for m in store.list('modules')):
@@ -552,6 +571,7 @@ def _validate_references(store, kind, data, existing=None):
     if kind == 'environments' and data.get('systemId'):
         _required(store, 'systems', data['systemId'])
     if kind == 'cases':
+        _validate_datasets(data.get('datasets') or [])
         if data.get('moduleId'):
             module = _required(store, 'modules', data['moduleId'])
             if module['systemId'] != data['systemId']:
@@ -570,9 +590,28 @@ def _validate_references(store, kind, data, existing=None):
             _required(store, 'modules', module_id)
 
 
+DATASET_COLUMN = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
+
+
+def _validate_datasets(rows):
+    """数据驱动入参校验：每组至少一列，列名必须是合法变量名。"""
+    seen = set()
+    for index, row in enumerate(rows):
+        values = row.get('values') or {}
+        if not values:
+            raise HTTPException(400, '数据集第 %d 组至少需要一列取值（列名即变量名，如 orderId=1001）。' % (index + 1))
+        for key in values:
+            if not DATASET_COLUMN.fullmatch(str(key)):
+                raise HTTPException(400, '数据集列名「%s」只能使用字母、数字和下划线，且以字母或下划线开头。' % key)
+        labels = tuple(sorted(values.items()))
+        if labels in seen:
+            raise HTTPException(400, '数据集第 %d 组与前面的组取值完全相同，请删除重复组。' % (index + 1))
+        seen.add(labels)
+
+
 def _is_used(store, kind, identifier):
     if kind == 'systems':
-        return (any(x.get('systemId') == identifier for child in ('domains', 'modules', 'cases', 'scenarios') for x in store.list(child))
+        return (any(x.get('systemId') == identifier for child in ('domains', 'modules', 'cases', 'scenarios', 'suites') for x in store.list(child))
                 or any(identifier in x.get('dependencies', []) for x in store.list('systems')))
     if kind == 'domains':
         return any(m.get('domainId') == identifier for m in store.list('modules'))
@@ -581,6 +620,10 @@ def _is_used(store, kind, identifier):
                 or any(identifier in x.get('modules', []) for x in store.list('changes'))
                 or any(identifier in x.get('dependencies', []) for x in store.list('modules')))
     if kind == 'cases' and any(step['caseId'] == identifier for scenario in store.list('scenarios') for step in scenario['steps']):
+        return True
+    if kind == 'cases' and any(identifier in suite.get('caseIds', []) for suite in store.list('suites')):
+        return True
+    if kind == 'scenarios' and any(identifier in suite.get('scenarioIds', []) for suite in store.list('suites')):
         return True
     for run in store.list_runs():
         if kind == 'environments' and run.get('environmentId') == identifier:
@@ -673,10 +716,40 @@ def _copy_label(store, kind, value, field='name'):
     return '%s（副本%d）' % (value, index)
 
 
+def build_suite_run(store, suite, overrides=None, batch_no=None):
+    """为套件创建一次执行（含不可变快照）：手动执行与定时巡检共用同一路径。
+
+    快照里只保存当前仍存在的用例/场景；已被删除的引用会被跳过，全空时报错。
+    """
+    from backend.suites import PURPOSE_LABELS
+    overrides = overrides or {}
+    environment_id = overrides.get('environmentId') or suite.get('environmentId')
+    if not environment_id:
+        raise HTTPException(400, '套件「%s」尚未绑定执行环境，请先在套件设置里选择环境。' % suite.get('name', ''))
+    case_ids = [case_id for case_id in suite.get('caseIds', []) if store.get('cases', case_id)]
+    scenario_ids = [scenario_id for scenario_id in suite.get('scenarioIds', []) if store.get('scenarios', scenario_id)]
+    if not case_ids and not scenario_ids:
+        raise HTTPException(400, '套件「%s」里的用例或场景已被删除，请重新维护套件后再执行。' % suite.get('name', ''))
+    label = PURPOSE_LABELS.get(suite.get('purpose', 'smoke'), '套件')
+    payload = RunInput(
+        name=overrides.get('name') or ('%s · %s' % (label, suite.get('name', ''))),
+        environmentId=environment_id,
+        caseIds=case_ids, scenarioIds=scenario_ids,
+        parallel=overrides.get('parallel') if overrides.get('parallel') is not None else suite.get('parallel', 2),
+        retries=overrides.get('retries') if overrides.get('retries') is not None else suite.get('retries', 0),
+        failFast=overrides.get('failFast') if overrides.get('failFast') is not None else suite.get('failFast', False),
+        batchNo=overrides.get('batchNo') or batch_no,
+        suiteId=suite.get('id'),
+    )
+    return store.create_run(_snapshot_payload(store, payload))
+
+
 def _snapshot_payload(store, payload):
     data = payload.model_dump()
     if data.get('changeId'):
         _required(store, 'changes', data['changeId'])
+    if data.get('suiteId'):
+        _required(store, 'suites', data['suiteId'])
     environment = _required(store, 'environments', data['environmentId'])
     _validate_environment_secrets(environment)
     data['caseIds'] = list(dict.fromkeys(data['caseIds']))
@@ -776,8 +849,17 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
             'UNIT / MANUAL 尚不支持自动执行，请选择手动验证。',
             '代码路径不能是 URL：请填代码文件路径或前缀（如 services/orders/create.py 或 src/orders/），变更分析按代码路径匹配，URL 无法命中。',
             '请提供文档内容（text）或文档 URL 之一，且只能提供一个。',
-            '只有 JSON 断言支持 ne（不等于）比较。',
+            '只有 JSON 断言支持 ne（不等于）比较及 exists/type/in/gte/lte/matches 操作符。',
+            'exists 断言的 expected 必须是 true 或 false。',
+            'type 断言的 expected 必须是 string / integer / number / boolean / array / object / null 之一。',
+            'in 断言的 expected 必须是 1-50 个取值的数组（枚举集合）。',
+            'gte 断言的 expected 必须是数字（边界值）。',
+            'lte 断言的 expected 必须是数字（边界值）。',
+            'matches 断言的 expected 必须是有效的正则表达式字符串（1-500 字符）。',
             '耗时断言的 expected 必须是 [最小毫秒, 最大毫秒] 且最小值不大于最大值。',
+            '请提供 changedFiles（变更文件列表），或同时提供 repoPath 与 baseRef 由服务端读取 git diff。',
+            '套件至少需要选择一条用例或一个回归场景。',
+            '请提供录制内容：text（JSON 文本）或 records（请求/响应数组）。',
         )}
         return JSONResponse(status_code=422, content={'detail': [
             {'loc': list(item['loc']), 'type': item['type'],
@@ -824,9 +906,67 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
     async def health():
         return {'status': 'ok', 'mode': config.mode, 'worker': config.run_worker}
 
+    @application.get('/api/demo/orders/{order_id}')
+    async def demo_order_detail(order_id: str):
+        """内置演示接口：给示例项目提供无需外部依赖的真实执行目标。"""
+        if not re.fullmatch(r'[A-Za-z0-9_-]{1,40}', order_id):
+            raise HTTPException(400, '订单号只能包含字母、数字、下划线或短横线。')
+        status, body = demo_order(order_id)
+        return JSONResponse(status_code=status, content=body)
+
+    @application.post('/api/demo/orders')
+    async def demo_order_create(request: Request):
+        try:
+            payload = await request.json()
+        except Exception:  # noqa: BLE001 - 非 JSON 请求体按空对象处理，由演示校验返回 400
+            payload = None
+        status, body = create_demo_order(payload)
+        return JSONResponse(status_code=status, content=body)
+
+    @application.post('/api/examples/demo')
+    async def load_demo_example(request: Request):
+        """一键载入示例项目（商城订单）：系统/域/能力/环境/用例/场景/套件。"""
+        store = request.app.state.store
+        base_url = 'http://127.0.0.1:%d' % config.port
+        async with request.app.state.mutation_lock:
+            try:
+                return apply_demo_project(store, base_url)
+            except ValueError as error:
+                raise HTTPException(409, str(error))
+
     @application.get('/api/version')
     async def version():
         return {'version': VERSION, 'release': RELEASE, 'mode': config.mode}
+
+    @application.get('/api/selfcheck')
+    async def selfcheck(request: Request):
+        """自监控：数据库读写、执行队列、定时巡检到期与执行器状态的一屏摘要（只读）。"""
+        from backend.suites import patrol_status
+        store = request.app.state.store
+        now = datetime.now(timezone.utc)
+        counts = store.job_counts()
+        suites = store.list('suites')
+        enabled = [suite for suite in suites if patrol_status(suite, now)['enabled']]
+        due = [suite.get('name', suite.get('id')) for suite in enabled if patrol_status(suite, now)['due']]
+        queued = counts.get('queued', 0)
+        running = counts.get('running', 0)
+        completed = sum(counts.get(status, 0) for status in ('passed', 'failed', 'error', 'cancelled'))
+        warnings = []
+        if queued and not config.run_worker:
+            warnings.append('队列里有 %d 个待执行任务，但当前进程未启用执行器（RADAR_WORKER=0），任务不会自动开始。' % queued)
+        if due:
+            warnings.append('有 %d 个定时巡检套件已到期，等待执行器下一轮扫描触发：%s。' % (len(due), '、'.join(due[:3])))
+        return {
+            'status': 'ok',
+            'checkedAt': now.isoformat(),
+            'version': {'version': VERSION, 'release': RELEASE},
+            'mode': config.mode,
+            'worker': config.run_worker,
+            'database': {'kind': config.database_kind, 'ok': True},
+            'queue': {'queued': queued, 'running': running, 'completed': completed, 'total': sum(counts.values())},
+            'patrol': {'suites': len(suites), 'enabled': len(enabled), 'due': len(due), 'dueNames': due[:5]},
+            'warnings': warnings,
+        }
 
     @application.get('/api/bootstrap')
     async def bootstrap(request: Request):
@@ -1009,7 +1149,8 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
                     warnings.append('文档 servers 地址无效，未生成导入环境；请在环境管理中手动配置 baseUrl。')
             store.put('openapiDocs', {'id': plan['fingerprint'][:64], 'name': plan['name'], 'fingerprint': plan['fingerprint'],
                                       'specType': plan['specType'], 'source': plan['source'], 'sourceTag': plan['sourceTag'],
-                                      'operationCount': plan['operationCount'],
+                                      'operationCount': plan['operationCount'], 'schemas': plan.get('schemas', []),
+                                      'operations': plan.get('operations', []),
                                       'systemIds': sorted(set((existing or {}).get('systemIds', []) + [system_id]))})
         return {'systemId': system_id, 'count': len(saved), 'capabilityCount': len(capability_ids),
                 'scenarioIds': scenario_ids, 'environmentId': environment_id, 'sourceTag': plan['sourceTag'],
@@ -1023,6 +1164,115 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
                                            payload.headRef, payload.maxBytes)
         except GitDiffError as error:
             raise HTTPException(400, str(error)) from None
+
+    @application.post('/api/ci/gate')
+    async def ci_gate(payload: CiGateInput, request: Request):
+        """PR 合并门禁：按 git 变更匹配受影响能力与可执行用例，实时执行并返回 pass/fail 结论。"""
+        from backend.gate import changed_files, pick_environment, plan_gate
+        store = request.app.state.store
+        if payload.changedFiles is not None:
+            # 调用方（CLI / CI runner）已在本地算好变更文件：服务端无需 git，也不访问仓库。
+            cleaned = []
+            for file in payload.changedFiles:
+                value = file.strip().replace('\\', '/')
+                while value.startswith('./'):
+                    value = value[2:]
+                if value:
+                    cleaned.append(value)
+            files = sorted(set(cleaned))
+            diff = {'repoPath': payload.repoPath or None, 'fileCount': len(files),
+                    'range': (('%s...%s' % (payload.baseRef, payload.headRef or '工作区')) if payload.baseRef
+                              else '调用方提供的变更文件')}
+        else:
+            try:
+                diff = await asyncio.to_thread(read_diff, payload.repoPath, payload.baseRef, payload.headRef)
+            except GitDiffError as error:
+                raise HTTPException(400, str(error)) from None
+            files = changed_files(diff.get('diff', ''))
+        systems = store.list('systems')
+        modules = store.list('modules')
+        cases = store.list('cases')
+        plan = plan_gate(files, modules, cases, systems)
+        base = {
+            'repoPath': diff.get('repoPath'), 'range': diff.get('range'),
+            'changedFiles': plan['changedFiles'], 'fileCount': diff.get('fileCount', len(files)),
+            'matchedModules': plan['matchedModules'], 'dependentModules': plan['dependentModules'],
+            'caseCount': len(plan['caseIds']), 'caseIds': plan['caseIds'], 'run': None, 'gateId': None,
+        }
+        if not plan['caseIds']:
+            reason = 'no-affected-cases' if plan['changedFiles'] else 'no-changes'
+            message = ('变更文件未匹配到任何可自动执行的用例，门禁放行。' if plan['changedFiles']
+                       else '变更范围内没有文件改动，门禁放行。')
+            return {**base, 'decision': 'pass', 'reason': reason, 'message': message, 'environmentId': None}
+        environment_id = payload.environmentId
+        if environment_id:
+            _required(store, 'environments', environment_id)
+        else:
+            environment_id, candidates = pick_environment(plan['caseIds'], cases, store.list('environments'))
+            if environment_id is None:
+                if not candidates:
+                    raise HTTPException(400, '受影响用例没有匹配的环境，请用 environmentId 指定执行环境。')
+                names = '、'.join(str(item.get('name') or item['id']) for item in candidates[:5])
+                raise HTTPException(400, '受影响用例匹配到多个环境（%s%s），请用 environmentId 指定。'
+                                    % (names, ' 等' if len(candidates) > 5 else ''))
+        if payload.dryRun:
+            return {**base, 'decision': 'planned', 'reason': 'dry-run', 'environmentId': environment_id,
+                    'message': '演练模式：未创建执行，仅返回受影响范围与将使用的环境。'}
+        stamp = datetime.now(timezone.utc)
+        run_input = RunInput(
+            name=(payload.name or ('PR 门禁 · %s...%s' % (payload.baseRef, payload.headRef or '工作区')))[:500],
+            environmentId=environment_id, caseIds=plan['caseIds'], parallel=payload.parallel,
+            retries=payload.retries, failFast=payload.failFast,
+            batchNo=payload.batchNo or ('CI-' + stamp.strftime('%Y%m%d-%H%M%S')))
+        async with request.app.state.mutation_lock:
+            run = store.create_run(_snapshot_payload(store, run_input))
+        run_id = run['id']
+        decision, reason, message = 'pending', 'not-waited', '已创建执行但未等待结果；请用 runId 查询，或调大 waitSeconds 重新发起。'
+        if payload.waitSeconds > 0:
+            deadline = time.monotonic() + payload.waitSeconds
+            while True:
+                current = _run(store, run_id)
+                if current.get('status') in ('passed', 'failed', 'error', 'cancelled'):
+                    break
+                if time.monotonic() >= deadline:
+                    break
+                await asyncio.sleep(0.5)
+            final = _run(store, run_id)
+            status = final.get('status')
+            if status == 'passed':
+                decision, reason, message = 'pass', status, '受影响用例全部通过，门禁放行。'
+            elif status in ('failed', 'error', 'cancelled'):
+                decision, reason, message = 'fail', status, '受影响用例未全部通过，门禁拦截；请查看执行详情定位失败用例。'
+            else:
+                decision, reason, message = 'timeout', 'still-running', '等待执行结束超时，任务仍在后台运行；可用 runId 继续查询结果。'
+        final = _run(store, run_id)
+        status = final.get('status')
+        record = {'id': uuid.uuid4().hex, 'createdAt': timestamp(), 'repoPath': diff.get('repoPath'),
+                  'range': diff.get('range'), 'baseRef': payload.baseRef, 'headRef': payload.headRef,
+                  'changedFiles': plan['changedFiles'], 'matchedModules': plan['matchedModules'],
+                  'dependentModules': plan['dependentModules'], 'caseIds': plan['caseIds'],
+                  'environmentId': environment_id, 'runId': run_id, 'batchNo': run.get('batchNo'),
+                  'decision': decision, 'reason': reason, 'message': message,
+                  'runStatus': status, 'finishedAt': final.get('finishedAt'),
+                  'stats': final.get('stats') or {}}
+        async with request.app.state.mutation_lock:
+            saved = store.put('ciGates', record)
+        public = _public(store, annotate_acceptance(final))
+        return {
+            **base, 'gateId': saved['id'], 'environmentId': environment_id,
+            'decision': decision, 'reason': reason, 'message': message,
+            'run': {'id': public['id'], 'name': public.get('name'), 'status': public.get('status'),
+                    'batchNo': public.get('batchNo'), 'finishedAt': public.get('finishedAt'),
+                    'stats': public.get('stats') or {},
+                    'acceptanceStats': public.get('acceptanceStats')},
+        }
+
+    @application.get('/api/ci/gates')
+    async def ci_gates(request: Request, limit: int = Query(20, ge=1, le=100)):
+        store = request.app.state.store
+        records = store.list('ciGates')
+        records.sort(key=lambda item: str(item.get('createdAt') or ''), reverse=True)
+        return {'limit': limit, 'total': len(records), 'items': records[:limit]}
 
     @application.get('/api/changes/{identifier}/analysis')
     async def get_analysis(identifier: str, request: Request):
@@ -1135,6 +1385,46 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
         return {'days': days, 'environmentId': environmentId, 'since': cutoff.isoformat(),
                 'runCount': len(window), 'capabilities': stats}
 
+    def _case_last_status(store):
+        """每个用例最近一次已结束执行的状态与时间（含阻塞），供接口覆盖缺口判定。"""
+        latest = {}
+        found = {}
+        for run in store.iter_runs(statuses=('passed', 'failed', 'error')):
+            try:
+                when = datetime.fromisoformat(run.get('finishedAt'))
+            except (TypeError, ValueError):
+                continue
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            for result in run.get('results') or []:
+                entries = result.get('steps') if 'steps' in result else [result]
+                for entry in entries or []:
+                    case_id = entry.get('caseId')
+                    status = entry.get('status')
+                    if not case_id or status not in ('passed', 'failed', 'error', 'blocked'):
+                        continue
+                    if case_id not in latest or when >= latest[case_id]:
+                        latest[case_id] = when
+                        found[case_id] = {'status': status, 'at': run.get('finishedAt')}
+        return found
+
+    @application.get('/api/coverage/gaps')
+    async def coverage_gaps(request: Request, systemId: Optional[str] = None):
+        """接口覆盖率缺口：OpenAPI 声明的接口 + 系统现有用例路径对照，列出无用例/仅骨架/未执行/最近未通过。"""
+        from backend.gaps import build_gaps
+        store = request.app.state.store
+        systems = store.list('systems')
+        modules = store.list('modules')
+        cases = store.list('cases')
+        docs = store.list('openapiDocs')
+        if systemId:
+            systems = [system for system in systems if system['id'] == systemId]
+            modules = [module for module in modules if module.get('systemId') == systemId]
+            cases = [case for case in cases if case.get('systemId') == systemId]
+            docs = [doc for doc in docs if systemId in (doc.get('systemIds') or [])]
+        payload = build_gaps(docs, cases, systems, modules, _case_last_status(store))
+        return {'generatedAt': timestamp(), **payload}
+
     @application.get('/api/cases/last-run')
     async def case_last_run(request: Request):
         store = request.app.state.store
@@ -1234,48 +1524,353 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
             return {'limit': window, 'runsConsidered': considered, 'items': items}
         return {'windowDays': window_days, 'runsConsidered': considered, 'items': items}
 
-    @application.get('/api/cases/{identifier}/assertion-suggestions')
-    async def case_assertion_suggestions(identifier: str, request: Request):
-        """按该用例最近一次带响应的执行生成断言建议（状态码 + 信封业务码）。
-
-        建议取自实际响应，代表「当前行为」而非确认契约；每条带 source=run:<runId>
-        来源标记，应用后仍需人工核对，再按需移除「断言待校验」标签。
-        """
+    @application.get('/api/cases/attention')
+    async def case_attention(request: Request, staleDays: int = Query(14, ge=1, le=365)):
+        """用例责任人视角的待办：过期待校准的骨架用例、校准进度与未指定责任人数。"""
         store = request.app.state.store
-        case = _required(store, 'cases', identifier, 404)
-        latest = None
-        for run in store.iter_runs(statuses=('passed', 'failed', 'error')):
+        cases = store.list('cases')
+        now = datetime.now(timezone.utc)
+        overdue = []
+        skeleton_total = 0
+        for case in cases:
+            if not is_skeleton(case):
+                continue
+            skeleton_total += 1
+            created = case.get('createdAt') or case.get('updatedAt')
             try:
-                when = datetime.fromisoformat(run.get('finishedAt'))
+                when = datetime.fromisoformat(created)
             except (TypeError, ValueError):
                 continue
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            age_days = (now - when).days
+            if age_days >= staleDays:
+                overdue.append({'caseId': case['id'], 'title': case.get('title', ''),
+                                'owner': (case.get('owner') or '').strip(),
+                                'systemId': case.get('systemId'), 'moduleId': case.get('moduleId'),
+                                'ageDays': age_days, 'createdAt': created})
+        overdue.sort(key=lambda item: (-item['ageDays'], item['title']))
+        total = len(cases)
+        return {'staleDays': staleDays, 'total': total, 'skeletonTotal': skeleton_total,
+                'calibratedTotal': total - skeleton_total,
+                'calibrationProgress': round((total - skeleton_total) / total, 4) if total else None,
+                'overdueCount': len(overdue), 'overdue': overdue,
+                'ownerless': sum(1 for case in cases if not (case.get('owner') or '').strip()),
+                'maxOverdueDays': overdue[0]['ageDays'] if overdue else 0}
+
+    @application.get('/api/metrics/trends')
+    async def metrics_trends(request: Request, days: int = Query(30, ge=1, le=365)):
+        """按天聚合的通过率趋势与用例校准进度（只读统计，不改验收口径）。"""
+        store = request.app.state.store
+        now = datetime.now(timezone.utc)
+        today = now.date()
+        since_day = today - timedelta(days=days - 1)
+        buckets = {}
+        runs_considered = 0
+        for run in store.iter_runs(statuses=('passed', 'failed', 'error')):
+            try:
+                finished = datetime.fromisoformat(run.get('finishedAt'))
+            except (TypeError, ValueError):
+                continue
+            if finished.tzinfo is None:
+                finished = finished.replace(tzinfo=timezone.utc)
+            day = finished.astimezone(timezone.utc).date()
+            if day < since_day or day > today:
+                continue
+            runs_considered += 1
+            bucket = buckets.setdefault(day, {'total': 0, 'passed': 0, 'failed': 0, 'error': 0, 'blocked': 0})
             for result in run.get('results') or []:
                 entries = result.get('steps') if 'steps' in result else [result]
                 for entry in entries or []:
-                    if entry.get('caseId') != case['id']:
+                    status = entry.get('status')
+                    if status == 'skipped' or status not in ('passed', 'failed', 'error', 'blocked'):
                         continue
-                    response = entry.get('response')
-                    if not isinstance(response, dict) or 'status' not in response:
-                        continue
-                    if latest is None or when > latest[0]:
-                        latest = (when, run, response)
-        if latest is None:
+                    bucket['total'] += 1
+                    bucket[status] += 1
+        points = []
+        for offset in range(days):
+            day = since_day + timedelta(days=offset)
+            bucket = buckets.get(day, {'total': 0, 'passed': 0, 'failed': 0, 'error': 0, 'blocked': 0})
+            points.append({'date': day.isoformat(), **bucket,
+                           'passRate': round(bucket['passed'] / bucket['total'], 4) if bucket['total'] else None})
+        cases = store.list('cases')
+        skeleton_total = sum(1 for case in cases if is_skeleton(case))
+        calibrated_total = len(cases) - skeleton_total
+        batches = _sorted_calibration_batches(store)
+        daily_calibrated = {}
+        batches_in_window = 0
+        for batch in batches:
+            try:
+                created = datetime.fromisoformat(batch.get('createdAt'))
+            except (TypeError, ValueError):
+                continue
+            if created.tzinfo is None:
+                created = created.replace(tzinfo=timezone.utc)
+            day = created.astimezone(timezone.utc).date()
+            if day < since_day or day > today:
+                continue
+            batches_in_window += 1
+            if batch.get('status') == 'active':
+                daily_calibrated[day] = daily_calibrated.get(day, 0) + len(batch.get('items') or [])
+        running = 0
+        for point in points:
+            running += daily_calibrated.get(datetime.fromisoformat(point['date']).date(), 0)
+            point['calibratedInWindow'] = running
+        return {'days': days, 'since': since_day.isoformat(), 'runsConsidered': runs_considered, 'points': points,
+                'calibration': {'total': len(cases), 'skeleton': skeleton_total, 'calibrated': calibrated_total,
+                                'progress': round(calibrated_total / len(cases), 4) if cases else None,
+                                'batches': len(batches), 'batchesInWindow': batches_in_window,
+                                'calibratedInWindow': running}}
+
+    @application.get('/api/cases/{identifier}/assertion-suggestions')
+    async def case_assertion_suggestions(identifier: str, request: Request):
+        """按该用例最近一次带响应的执行 + 响应 schema 生成结构化断言建议。
+
+        建议分五类：状态码、信封业务码、必填字段（exists）、字段类型（type）、
+        枚举取值（in）、边界约束（gte/lte/matches）。schema 优先取 OpenAPI 声明，
+        其次由最近多次响应的实测样本推断。每条带 source=run:<runId> 来源标记，
+        代表「当前行为」而非确认契约；应用后仍需人工核对，再按需移除「断言待校验」标签。
+        """
+        store = request.app.state.store
+        case = _required(store, 'cases', identifier, 404)
+        history = collect_responses(store, case['id'])
+        if not history:
             raise HTTPException(404, '该用例尚无带响应的执行记录，请先执行一次再获取断言建议。')
-        _, run, response = latest
+        _, run, response = history[0]
         source = 'run:{}'.format(run['id'])
         suggestions = [{'type': 'status', 'expected': response['status'], 'op': 'eq', 'source': source}]
+        groups = [{'key': 'status', 'label': '状态码',
+                   'items': [{'index': 0, 'reason': '最近一次执行的实际 HTTP 状态码'}]}]
+        data = parse_body(response.get('body'))
         business_code = None
-        try:
-            data = json.loads(response.get('body') or '')
-        except (TypeError, ValueError):
-            data = None
         if isinstance(data, dict) and 'code' in data:
             business_code = data['code']
             suggestions.append({'type': 'json', 'path': 'code', 'expected': business_code, 'op': 'eq', 'source': source})
+            groups.append({'key': 'businessCode', 'label': '业务码',
+                           'items': [{'index': 1, 'reason': '最近一次执行的实际业务码'}]})
+        samples = [parse_body(entry.get('body')) for _, _, entry in history]
+        declared = load_declared_schema(store, case)
+        extra, extra_groups, meta = build_suggestions(samples, declared, source)
+        offset = len(suggestions)
+        suggestions.extend(extra)
+        for group in extra_groups:
+            groups.append({**group, 'items': [{'index': item['index'] + offset, 'reason': item['reason']}
+                                              for item in group['items']]})
         return {'caseId': case['id'], 'runId': run['id'], 'runName': run.get('name', ''),
                 'executedAt': run.get('finishedAt'), 'responseStatus': response['status'],
-                'businessCode': business_code, 'suggestions': suggestions,
-                'note': '建议取自最近一次执行的实际响应，代表当前行为而非确认契约；请人工核对后保存，并按需移除「断言待校验」标签。'}
+                'businessCode': business_code, 'suggestions': suggestions, 'groups': groups,
+                'schemaSource': meta['schemaSource'], 'samples': meta['samples'],
+                'note': '建议取自最近一次执行的实际响应与响应 schema（OpenAPI 声明优先，否则由最近 '
+                        '%d 次响应推断），代表当前行为而非确认契约；必填/类型/枚举/边界建议同样需人工核对后保存，'
+                        '并按需移除「断言待校验」标签。' % meta['samples']}
+
+    def _find_leaf_result(run, result_id, step_id=None):
+        for result in run.get('results') or []:
+            if result.get('id') != result_id:
+                continue
+            if not step_id:
+                return result
+            for step in result.get('steps') or []:
+                if step.get('id') == step_id:
+                    return step
+        return None
+
+    @application.post('/api/cases/drafts/from-failure')
+    async def draft_case_from_failure(payload: CaseDraftFromFailureInput, request: Request):
+        """从历史失败样本生成骨架用例草稿，直接进入用例库的待校准清单。
+
+        请求复用源用例定义（不复制执行时的已解析地址，避免把环境变量/密钥固化进草稿）；
+        断言取自该失败样本的实际响应并按响应 schema 扩展（必填/类型/枚举/边界），
+        统一打上「断言待校验」+「历史失败样本」标签与 run 来源标记，走既有校准闭环。
+        """
+        store = request.app.state.store
+        run = store.get_run(payload.runId)
+        if not run:
+            raise HTTPException(404, '执行记录不存在：%s' % payload.runId)
+        leaf = _find_leaf_result(run, payload.resultId, payload.stepId)
+        if leaf is None:
+            raise HTTPException(404, '未找到对应的执行结果（resultId=%s）。' % payload.resultId)
+        response = leaf.get('response')
+        if not isinstance(response, dict) or 'status' not in response:
+            raise HTTPException(400, '该执行结果没有响应样本，无法生成用例草稿；请先在可执行环境下跑一轮。')
+        source_case = None
+        if leaf.get('caseId'):
+            source_case = next((c for c in store.list('cases') if c.get('id') == leaf.get('caseId')), None)
+        if source_case is None:
+            raise HTTPException(400, '该执行结果未关联仍存在的源用例（可能已删除），无法复用请求定义生成草稿。')
+        source = 'run:{}'.format(run['id'])
+        suggestions = [{'type': 'status', 'expected': response['status'], 'op': 'eq', 'source': source}]
+        body = parse_body(response.get('body'))
+        if isinstance(body, dict) and 'code' in body:
+            suggestions.append({'type': 'json', 'path': 'code', 'expected': body['code'], 'op': 'eq', 'source': source})
+        extra, _groups, meta = build_suggestions([body], load_declared_schema(store, source_case), source)
+        suggestions.extend(extra)
+        tags = [tag for tag in (source_case.get('tags') or [])
+                if str(tag).strip().casefold() not in {PENDING_TAG.casefold(), '骨架用例', 'skeleton', 'assertions-pending'}]
+        for tag in ('历史失败样本', PENDING_TAG):
+            if tag not in tags:
+                tags.append(tag)
+        title = (payload.title or ('%s · 失败样本草稿' % source_case.get('title', '')))[:500]
+        data = CaseInput(
+            title=title, systemId=source_case['systemId'], moduleId=source_case.get('moduleId'),
+            type=source_case.get('type', 'API'), priority=source_case.get('priority', 'P1'), tags=tags,
+            steps=('来自执行「%s」的失败样本（%s）；请求复用源用例，断言取自该次响应。'
+                   % (run.get('name', ''), leaf.get('name', '')))[:500],
+            expected=('失败样本草稿：请先执行一次再批量校准断言；校准后移除「%s」标签才纳入验收。' % PENDING_TAG),
+            automation=source_case.get('automation', 'http'), request=source_case.get('request') or {},
+            assertions=suggestions, extract=source_case.get('extract') or [],
+            browserSteps=source_case.get('browserSteps') or []).model_dump(exclude_none=True)
+        async with request.app.state.mutation_lock:
+            saved = store.put('cases', data)
+        return {**saved, 'draft': {'sourceRunId': run['id'], 'sourceResultId': payload.resultId,
+                                   **({'sourceStepId': payload.stepId} if payload.stepId else {}),
+                                   'sourceCaseId': source_case['id'], 'schemaSource': meta['schemaSource'],
+                                   'suggestions': len(suggestions)}}
+
+    @application.post('/api/cases/drafts/from-traffic')
+    async def drafts_from_traffic(payload: TrafficDraftInput, request: Request):
+        """从 mock 录制流量生成骨架用例草稿（HAR 或请求/响应数组），直接进入待校准清单。"""
+        from backend.traffic import TrafficError, build_drafts, parse_traffic
+        store = request.app.state.store
+        _required(store, 'systems', payload.systemId)
+        if payload.moduleId:
+            module = _required(store, 'modules', payload.moduleId)
+            if module['systemId'] != payload.systemId:
+                raise HTTPException(400, 'Module must belong to the selected system')
+        try:
+            exchanges, skipped, total = parse_traffic(text=payload.text, records=payload.records)
+            drafts = build_drafts(exchanges)
+        except TrafficError as error:
+            raise HTTPException(400, str(error))
+        created = []
+        async with request.app.state.mutation_lock:
+            for draft in drafts:
+                data = CaseInput(
+                    title=draft['title'], systemId=payload.systemId, moduleId=payload.moduleId,
+                    type='API', priority='P1', tags=draft['tags'], steps=draft['steps'],
+                    expected=draft['expected'], automation='http', request=draft['request'],
+                    assertions=draft['assertions'], extract=[], browserSteps=[],
+                ).model_dump(exclude_none=True)
+                created.append(store.put('cases', data))
+        return {
+            'created': len(created), 'recordings': len(exchanges), 'totalRecordings': total,
+            'skipped': skipped,
+            'items': [{'id': case['id'], 'title': case['title'], 'method': draft['method'],
+                       'url': draft['request']['url'], 'assertions': len(case['assertions']),
+                       'recordings': draft['recordings']}
+                      for case, draft in zip(created, drafts)],
+            'message': '已从 %d 条录制生成 %d 条骨架用例草稿，请先执行一次再批量校准断言。'
+                       % (len(exchanges), len(created)),
+        }
+
+    # 缺陷单：失败一键建单（本地缺陷单 + 可配置推送通道与回执）。
+    @application.get('/api/defects/channel')
+    async def get_defect_channel(request: Request):
+        from backend.defects import public_channel
+        store = request.app.state.store
+        return public_channel(store.get('defectChannels', 'default'))
+
+    @application.put('/api/defects/channel')
+    async def update_defect_channel(payload: DefectChannelInput, request: Request):
+        from backend.defects import PROVIDER_LABELS, public_channel, validate_webhook_url
+        store = request.app.state.store
+        existing = store.get('defectChannels', 'default') or {}
+        try:
+            url = validate_webhook_url(payload.webhookUrl)
+        except ValueError as error:
+            raise HTTPException(400, str(error)) from None
+        if payload.enabled and not url:
+            raise HTTPException(400, '启用推送通道前请填写推送地址（Jira/禅道 Webhook 或公司中转服务地址）。')
+        token = existing.get('token') if payload.token is None else (payload.token or '')
+        record = {'id': 'default', 'provider': payload.provider,
+                  'name': payload.name or PROVIDER_LABELS.get(payload.provider, '推送通道'),
+                  'webhookUrl': url, 'projectKey': payload.projectKey, 'issueType': payload.issueType,
+                  'token': token or '', 'enabled': payload.enabled}
+        async with request.app.state.mutation_lock:
+            saved = store.put('defectChannels', record)
+        return public_channel(saved)
+
+    @application.post('/api/defects')
+    async def create_defect(payload: DefectCreateInput, request: Request):
+        from backend.defects import default_repro, push_defect
+        store = request.app.state.store
+        run = store.get_run(payload.runId)
+        if not run:
+            raise HTTPException(404, '执行记录不存在：%s' % payload.runId)
+        leaf = _find_leaf_result(run, payload.resultId, payload.stepId)
+        if not leaf:
+            raise HTTPException(404, '执行结果不存在，或不属于本次任务：%s' % payload.resultId)
+        status = leaf.get('status')
+        if status not in ('failed', 'error', 'blocked'):
+            raise HTTPException(400, '只有失败/错误/阻塞的执行结果才能建缺陷单；该结果状态为 %s。' % (status or '未知'))
+        case_id = leaf.get('caseId')
+        case = store.get('cases', case_id) if case_id else None
+        secrets = _known_secrets(store) | _run_snapshot_secrets(run)
+        fallback_name = leaf.get('name') or (case or {}).get('title') or case_id or '未命名用例'
+        title = payload.title or ('【执行失败】' + fallback_name)[:300]
+        failure = next((assertion for assertion in leaf.get('assertions') or [] if not assertion.get('passed')), None)
+        reason = (leaf.get('contractHint') or leaf.get('error')
+                  or ((failure.get('error') or failure.get('message')) if failure else '')
+                  or '执行器未返回具体原因。')
+        repro = payload.repro or default_repro({'caseId': case_id, 'environmentId': run.get('environmentId'),
+                                                'runId': run['id']})
+        description = payload.description or '\n'.join([
+            '任务：%s（%s）' % (run.get('name', ''), run.get('id')),
+            '批次：%s' % (run.get('batchNo') or '未指定'),
+            '用例：%s（%s）' % (((case or {}).get('title') or fallback_name), case_id or '未关联'),
+            '失败原因：%s' % reason,
+            '复现命令：%s' % repro,
+        ])
+        defect = {
+            'id': uuid.uuid4().hex, 'runId': run['id'], 'resultId': payload.resultId,
+            **({'stepId': payload.stepId} if payload.stepId else {}),
+            'caseId': case_id, 'caseTitle': (case or {}).get('title') or leaf.get('name') or '',
+            'title': _redact(title, secrets)[:300], 'description': _redact(description, secrets)[:10000],
+            'severity': payload.severity, 'assignee': payload.assignee,
+            'repro': _redact(repro, secrets)[:1000],
+            'batchNo': run.get('batchNo'), 'environmentId': run.get('environmentId'),
+            'status': 'open', 'provider': None, 'projectKey': '', 'externalKey': None, 'receipt': None,
+            'operator': _operator(request), 'createdAt': timestamp(),
+        }
+        channel = store.get('defectChannels', 'default') or {}
+        if channel.get('enabled') and channel.get('webhookUrl'):
+            receipt = await push_defect(channel, defect)
+            defect.update({'provider': channel.get('provider') or 'webhook',
+                           'projectKey': channel.get('projectKey') or '',
+                           'externalKey': receipt.get('externalKey'),
+                           'status': 'pushed' if receipt.get('ok') else 'push-failed',
+                           'receipt': receipt})
+        async with request.app.state.mutation_lock:
+            saved = store.put('defects', defect)
+        return _public(store, saved)
+
+    @application.get('/api/defects')
+    async def list_defects(request: Request, runId: Optional[str] = None, limit: int = Query(50, ge=1, le=200)):
+        store = request.app.state.store
+        records = store.list('defects')
+        if runId:
+            records = [record for record in records if record.get('runId') == runId]
+        records.sort(key=lambda item: str(item.get('createdAt') or ''), reverse=True)
+        return {'limit': limit, 'total': len(records), 'items': [_public(store, item) for item in records[:limit]]}
+
+    @application.post('/api/defects/{identifier}/retry-push')
+    async def retry_defect_push(identifier: str, request: Request):
+        from backend.defects import push_defect
+        store = request.app.state.store
+        defect = store.get('defects', identifier)
+        if not defect:
+            raise HTTPException(404, '缺陷单不存在：%s' % identifier)
+        channel = store.get('defectChannels', 'default') or {}
+        if not (channel.get('enabled') and channel.get('webhookUrl')):
+            raise HTTPException(400, '尚未配置并启用缺陷单推送通道，无法重推；请先到工作区设置里配置推送地址。')
+        receipt = await push_defect(channel, defect)
+        defect.update({'provider': channel.get('provider') or 'webhook',
+                       'projectKey': channel.get('projectKey') or '',
+                       'externalKey': receipt.get('externalKey') or defect.get('externalKey'),
+                       'status': 'pushed' if receipt.get('ok') else 'push-failed', 'receipt': receipt})
+        async with request.app.state.mutation_lock:
+            saved = store.put('defects', defect)
+        return _public(store, saved)
 
     # 批量校准记录：落库持久化撤销快照（刷新后仍可一键回滚）。保留最近 20 条，
     # 只允许撤销最近一次；更早记录仅供查看。撤销逐条做冲突检测，校准后被改过的用例跳过不覆盖。
@@ -1340,6 +1935,15 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
             batch['undoSummary'] = {'restored': restored, 'skipped': skipped}
             store.put('calibrationBatches', batch)
             return {'id': identifier, 'restored': restored, 'skipped': skipped, 'undoneAt': batch['undoneAt']}
+
+    @application.post('/api/suites/{identifier}/run')
+    async def run_suite(identifier: str, request: Request, payload: Optional[SuiteRunInput] = None):
+        store = request.app.state.store
+        async with request.app.state.mutation_lock:
+            suite = _required(store, 'suites', identifier, 404)
+            overrides = payload.model_dump(exclude_none=True) if payload else {}
+            run = build_suite_run(store, suite, overrides)
+        return _public(store, run)
 
     @application.post('/api/runs')
     async def create_run(payload: RunInput, request: Request):
@@ -1718,6 +2322,9 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
                         data[field] = copy.deepcopy(existing[field])
                 data = _restore_masks(data, existing, _redact(existing, _known_secrets(store)))
                 data.update(id=identifier, createdAt=existing['createdAt'])
+                if kind == 'suites' and existing.get('patrol'):
+                    # 巡检运行痕迹属于服务端维护字段，编辑套件内容不能把它清掉。
+                    data['patrol'] = copy.deepcopy(existing['patrol'])
                 if kind == 'modules' and not data.get('domainId'):
                     data['domainId'] = existing.get('domainId') or _default_domain(store, data['systemId'])['id']
                 _validate_references(store, kind, data, existing)

@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import { Building2, DatabaseBackup, KeyRound, Save, ShieldCheck, Trash2, UserRound } from 'lucide-react';
 import { api } from './api';
+import { DefectChannelSettings } from './DefectChannelSettings';
 import { editSnapshot } from './editingSafety';
 import type { Settings } from './types';
 import { useAction, useData, useStore } from './store';
 import { Alert, Badge, Button, Code, CopyButton, Modal, PageHeader, Panel, TextField, useUnsavedChanges } from './ui';
+import { DemoProjectPanel } from './DemoProject';
 interface CleanupItem {
   id: string;
   name: string;
@@ -84,6 +86,7 @@ export function SettingsPage() {
     <>
       <PageHeader eyebrow="工作区配置" title="工作区设置" description="日常配置模型分析；健康检查、历史清理与企业集成位于运维分组。" />
       <div className="stack">
+        <DemoProjectPanel />
         <Panel title="日常 AI 配置" extra={<Badge value={data.settings.ai.enabled ? 'llm' : 'rules'} />}>
           <form
             onSubmit={(e) => {
@@ -185,6 +188,7 @@ export function SettingsPage() {
             </fieldset>
           </form>
         </Panel>
+        <DefectChannelSettings />
         <details className="details">
           <summary>运维与企业集成</summary>
           <div className="details-content stack">

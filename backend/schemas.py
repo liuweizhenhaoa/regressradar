@@ -9,6 +9,7 @@ Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max
 Identifier = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 OptionalIdentifier = Annotated[Optional[Identifier], BeforeValidator(lambda value: None if isinstance(value, str) and not value.strip() else value)]
 Priority = Literal['P0', 'P1', 'P2']
+JSON_ASSERTION_TYPES = ('string', 'integer', 'number', 'boolean', 'array', 'object', 'null')
 
 
 class Input(BaseModel):
@@ -104,7 +105,10 @@ class AssertionInput(Input):
     type: Literal['status', 'json', 'contains', 'duration']
     path: Optional[str] = None
     expected: Any = None
-    op: Literal['eq', 'ne'] = 'eq'
+    # eq/ne：等于 / 不等于（原语义）；exists / type / in / gte / lte / matches：
+    # 存在且非空、JSON 类型、枚举集合、数值边界（≥ / ≤）、正则匹配。新算子让断言
+    # 从「值快照」升级为「契约约束」，仍是当前行为的建议，需人工确认后保存。
+    op: Literal['eq', 'ne', 'exists', 'type', 'in', 'gte', 'lte', 'matches'] = 'eq'
     # 断言来源标记（如 run:<runId>）：按最近执行响应生成的建议断言保留出处，
     # 供人工确认契约时追溯；不影响断言执行语义。
     source: Optional[Text] = None
@@ -112,7 +116,30 @@ class AssertionInput(Input):
     @model_validator(mode='after')
     def op_only_for_json(self):
         if self.op != 'eq' and self.type != 'json':
-            raise ValueError('只有 JSON 断言支持 ne（不等于）比较。')
+            raise ValueError('只有 JSON 断言支持 ne（不等于）比较及 exists/type/in/gte/lte/matches 操作符。')
+        return self
+
+    @model_validator(mode='after')
+    def op_expected_shape(self):
+        if self.type != 'json':
+            return self
+        expected = self.expected
+        if self.op == 'exists' and not isinstance(expected, bool):
+            raise ValueError('exists 断言的 expected 必须是 true 或 false。')
+        if self.op == 'type' and expected not in JSON_ASSERTION_TYPES:
+            raise ValueError('type 断言的 expected 必须是 string / integer / number / boolean / array / object / null 之一。')
+        if self.op == 'in':
+            if not isinstance(expected, list) or not expected or len(expected) > 50:
+                raise ValueError('in 断言的 expected 必须是 1-50 个取值的数组（枚举集合）。')
+        if self.op in ('gte', 'lte') and (isinstance(expected, bool) or not isinstance(expected, (int, float))):
+            raise ValueError(('gte' if self.op == 'gte' else 'lte') + ' 断言的 expected 必须是数字（边界值）。')
+        if self.op == 'matches':
+            if not isinstance(expected, str) or not expected or len(expected) > 500:
+                raise ValueError('matches 断言的 expected 必须是有效的正则表达式字符串（1-500 字符）。')
+            try:
+                re.compile(expected)
+            except re.error:
+                raise ValueError('matches 断言的 expected 必须是有效的正则表达式字符串（1-500 字符）。') from None
         return self
 
     @model_validator(mode='after')
@@ -165,12 +192,20 @@ class SkipWhenInput(Input):
         default_factory=list, max_length=20)
 
 
+class DatasetRowInput(Input):
+    """数据驱动的一组入参：values 的键是变量名，执行时注入 {{变量名}}。"""
+    label: Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)] = ''
+    values: Dict[str, Annotated[str, StringConstraints(max_length=2000)]] = Field(default_factory=dict)
+
+
 class CaseInput(Entity):
     title: Text
     systemId: Identifier
     moduleId: OptionalIdentifier = None
     type: Literal['API', 'UI', 'UNIT', 'E2E', 'MANUAL'] = 'API'
     priority: Priority = 'P1'
+    # 用例责任人（工号 / 姓名，非鉴权身份）：用于过期未校准提醒与后续分派追踪。
+    owner: Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)] = ''
     tags: List[str] = Field(default_factory=list)
     steps: str = ''
     expected: str = ''
@@ -182,6 +217,7 @@ class CaseInput(Entity):
     collectionId: OptionalIdentifier = None
     itemId: OptionalIdentifier = None
     skipWhen: Optional[SkipWhenInput] = None
+    datasets: List[DatasetRowInput] = Field(default_factory=list, max_length=50)
 
     @model_validator(mode='after')
     def supported_executor(self):
@@ -276,6 +312,7 @@ class PruneInput(Input):
 class RunInput(Input):
     name: Text
     changeId: OptionalIdentifier = None
+    suiteId: OptionalIdentifier = None
     environmentId: Identifier
     # 跨系统 E2E 的逻辑批次号；执行时注入 X-Trade-Batch，并提供 {{run.batchNo}} 变量。
     batchNo: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)]] = None
@@ -284,6 +321,111 @@ class RunInput(Input):
     parallel: int = Field(default=1, ge=1, le=8, strict=True)
     retries: int = Field(default=0, ge=0, le=2, strict=True)
     failFast: bool = False
+
+
+class SuiteScheduleInput(Input):
+    enabled: bool = False
+    intervalMinutes: int = Field(default=60, ge=5, le=1440, strict=True)
+
+
+class SuiteInput(Entity):
+    name: Text
+    systemId: OptionalIdentifier = None
+    description: Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)] = ''
+    purpose: Literal['smoke', 'regression', 'patrol'] = 'smoke'
+    caseIds: List[Identifier] = Field(default_factory=list, max_length=1000)
+    scenarioIds: List[Identifier] = Field(default_factory=list, max_length=200)
+    environmentId: OptionalIdentifier = None
+    parallel: int = Field(default=2, ge=1, le=8, strict=True)
+    retries: int = Field(default=0, ge=0, le=2, strict=True)
+    failFast: bool = False
+    schedule: SuiteScheduleInput = Field(default_factory=SuiteScheduleInput)
+
+    @model_validator(mode='after')
+    def has_cases(self):
+        if not self.caseIds and not self.scenarioIds:
+            raise ValueError('套件至少需要选择一条用例或一个回归场景。')
+        return self
+
+
+class SuiteRunInput(Input):
+    environmentId: OptionalIdentifier = None
+    parallel: Optional[int] = Field(default=None, ge=1, le=8, strict=True)
+    retries: Optional[int] = Field(default=None, ge=0, le=2, strict=True)
+    failFast: Optional[bool] = None
+    batchNo: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)]] = None
+    name: Optional[Text] = None
+
+
+class TrafficDraftInput(Input):
+    systemId: Identifier
+    moduleId: OptionalIdentifier = None
+    text: Optional[Annotated[str, StringConstraints(max_length=2_000_000)]] = None
+    records: Optional[Any] = None
+
+    @model_validator(mode='after')
+    def has_source(self):
+        if (self.text is None or not self.text.strip()) and self.records is None:
+            raise ValueError('请提供录制内容：text（JSON 文本）或 records（请求/响应数组）。')
+        return self
+
+
+class CaseDraftFromFailureInput(Input):
+    """从一次失败执行的结果生成骨架用例草稿（请求复用源用例，断言取自失败样本响应）。"""
+    runId: Identifier
+    resultId: Identifier
+    stepId: OptionalIdentifier = None
+    title: Optional[Text] = None
+
+
+class CiGateInput(Input):
+    """PR 合并门禁：按 git 变更范围找受影响用例，实时跑一轮并给出是否放行。
+
+    变更来源二选一：
+    - changedFiles：调用方（CLI / CI runner）已在本地算好的变更文件列表（推荐，服务端无需 git 与仓库访问）；
+    - repoPath + baseRef（+ headRef）：由服务端执行只读 git diff（需服务端环境可访问仓库且装有 git）。
+    """
+    changedFiles: Optional[List[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]]] = Field(default=None, max_length=5000)
+    repoPath: Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)] = ''
+    baseRef: Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)] = ''
+    headRef: Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)] = 'HEAD'
+    environmentId: OptionalIdentifier = None
+    parallel: int = Field(default=2, ge=1, le=8, strict=True)
+    retries: int = Field(default=0, ge=0, le=2, strict=True)
+    failFast: bool = False
+    dryRun: bool = False
+    waitSeconds: int = Field(default=120, ge=0, le=600, strict=True)
+    name: Optional[Text] = None
+    batchNo: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)]] = None
+
+    @model_validator(mode='after')
+    def has_change_source(self):
+        if self.changedFiles is None and not (self.repoPath and self.baseRef):
+            raise ValueError('请提供 changedFiles（变更文件列表），或同时提供 repoPath 与 baseRef 由服务端读取 git diff。')
+        return self
+
+
+class DefectChannelInput(Input):
+    """缺陷单推送通道（Jira / 禅道 / 通用 Webhook）；token 为 None 表示沿用已存令牌。"""
+    provider: Literal['jira', 'zentao', 'webhook'] = 'webhook'
+    name: Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)] = ''
+    webhookUrl: Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)] = ''
+    projectKey: Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)] = ''
+    issueType: Annotated[str, StringConstraints(strip_whitespace=True, max_length=50)] = ''
+    token: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]] = None
+    enabled: bool = True
+
+
+class DefectCreateInput(Input):
+    """失败一键建缺陷单：复用失败分流定位到的叶子结果，默认标题/描述/复现命令由后端补齐。"""
+    runId: Identifier
+    resultId: Identifier
+    stepId: OptionalIdentifier = None
+    title: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)]] = None
+    description: Annotated[str, StringConstraints(max_length=10000)] = ''
+    severity: Literal['high', 'medium', 'low'] = 'medium'
+    assignee: Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)] = ''
+    repro: Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)] = ''
 
 
 class CaseImportInput(Input):
@@ -370,4 +512,4 @@ class CleanupInput(Input):
 
 
 ENTITY_SCHEMAS = {'systems': SystemInput, 'domains': DomainInput, 'modules': ModuleInput, 'environments': EnvironmentInput,
-                  'cases': CaseInput, 'scenarios': ScenarioInput, 'changes': ChangeInput}
+                  'cases': CaseInput, 'scenarios': ScenarioInput, 'changes': ChangeInput, 'suites': SuiteInput}

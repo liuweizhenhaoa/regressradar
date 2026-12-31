@@ -4,6 +4,7 @@ import { ArrowRight, Boxes, CheckCircle2, Play, ShieldCheck, TrendingUp } from '
 import { api } from './api';
 import { canExecuteCase, errorMessage, nextStep, p0OutsideScenarios, runTrend, uncoveredModules } from './domain';
 import { useData, useStore } from './store';
+import { DemoProjectLoader } from './DemoProject';
 import { RunTable } from './Runs';
 import type { RunSummary } from './types';
 import { Alert, Badge, Button, Empty, PageHeader, Panel, SelectField } from './ui';
@@ -138,7 +139,10 @@ export function OverviewPage() {
           </Link>
         </div>
         {doneCount < 4 && (
-          <Panel title={`准备工作 · ${doneCount}/4`}>
+          <Panel
+            title={`准备工作 · ${doneCount}/4`}
+            extra={<DemoProjectLoader redirectTo="/suites" small />}
+          >
             <ol className="setup-checklist">
               {setup.map((item) => (
                 <li key={item.title}>

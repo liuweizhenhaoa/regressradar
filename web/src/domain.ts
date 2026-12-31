@@ -1,5 +1,6 @@
 import type { CrossPlatformContext } from './crossPlatform.ts';
-import type { Assertion, AssertionSuggestionPayload, CalibrationBatch, CaseStability, EnvironmentProbe, Result, RunDiff, RunDiffAssertionChange, RunInput, StringMap, TestCase } from './types.ts';
+import type { DatasetRow } from './types.ts';
+import type { Assertion, AssertionSuggestionPayload, CalibrationBatch, CalibrationBatchItem, CaseAttention, CaseStability, CoverageGapSummary, EnvironmentProbe, MetricsTrendPoint, MetricsTrends, Result, RunDiff, RunDiffAssertionChange, RunInput, StringMap, TestCase } from './types.ts';
 export const pretty = (value: unknown) => JSON.stringify(value, null, 2);
 export const splitList = (value: string) => [
   ...new Set(
@@ -119,6 +120,16 @@ export function previewPostman(collection: unknown): PostmanPreview[] {
   return rows;
 }
 // 骨架用例判定：Swagger 生成的「断言待校验」用例不计入验收通过率；标签容错首尾空白与大小写。
+const JSON_ASSERTION_OPS = ['eq', 'ne', 'exists', 'type', 'in', 'gte', 'lte', 'matches'];
+const JSON_ASSERTION_TYPES = ['string', 'integer', 'number', 'boolean', 'array', 'object', 'null'];
+function validRegexPattern(pattern: string): boolean {
+  try {
+    new RegExp(pattern);
+    return true;
+  } catch {
+    return false;
+  }
+}
 const SKELETON_MARKERS = new Set(['断言待校验', '骨架用例', 'skeleton', 'assertions-pending']);
 function isSkeletonTag(tag: string): boolean {
   return SKELETON_MARKERS.has(tag.trim().toLowerCase()) || SKELETON_MARKERS.has(tag.trim());
@@ -140,12 +151,33 @@ export function calibrationPayload(item: TestCase, suggestions: Assertion[]): Om
 export function suggestionBrief(payload: AssertionSuggestionPayload): string {
   const code =
     payload.businessCode === null || payload.businessCode === undefined ? '' : ` · 业务码 ${JSON.stringify(payload.businessCode)}`;
-  return `状态码 ${payload.responseStatus}${code} · ${payload.suggestions.length} 条断言 · 来自「${payload.runName || payload.runId}」`;
+  const groups = (payload.groups || [])
+    .filter((group) => group.key !== 'status' && group.key !== 'businessCode')
+    .map((group) => `${group.label} ${group.items.length}`);
+  const extra = groups.length ? ` · ${groups.join(' / ')}` : '';
+  return `状态码 ${payload.responseStatus}${code} · ${payload.suggestions.length} 条断言${extra} · 来自「${payload.runName || payload.runId}」`;
+}
+// 单条建议的生成理由（来自后端 groups 分组），用于芯片悬停解释「为什么建议这条」。
+export function suggestionReason(payload: AssertionSuggestionPayload, index: number): string {
+  for (const group of payload.groups || []) {
+    const hit = group.items.find((item) => item.index === index);
+    if (hit) return hit.reason;
+  }
+  return '';
 }
 export function assertionBrief(assertion: Assertion): string {
-  const op = assertion.op === 'ne' ? '≠' : '=';
   const path = assertion.path ? ` ${assertion.path}` : '';
-  return `${assertion.type}${path} ${op} ${JSON.stringify(assertion.expected)}`;
+  const op = assertion.op || 'eq';
+  if (assertion.type === 'json') {
+    if (op === 'exists') return `json${path} ${assertion.expected ? '存在' : '缺失'}`;
+    if (op === 'type') return `json${path} 类型 ${String(assertion.expected)}`;
+    if (op === 'in') return `json${path} ∈ ${JSON.stringify(assertion.expected)}`;
+    if (op === 'gte') return `json${path} ≥ ${JSON.stringify(assertion.expected)}`;
+    if (op === 'lte') return `json${path} ≤ ${JSON.stringify(assertion.expected)}`;
+    if (op === 'matches') return `json${path} 匹配 /${String(assertion.expected)}/`;
+  }
+  const symbol = op === 'ne' ? '≠' : '=';
+  return `${assertion.type}${path} ${symbol} ${JSON.stringify(assertion.expected)}`;
 }
 // 批量校准记录落库载荷：before/after 断言与标签快照 + 来源 run，供刷新后一键回滚最近一次。
 export interface CalibrationAppliedEntry {
@@ -167,6 +199,61 @@ export function calibrationBatchPayload(applied: CalibrationAppliedEntry[]) {
       after: { assertions: entry.afterAssertions, tags: entry.afterTags },
     })),
   };
+}
+// 单条用例的校准前后差异：按断言内容配对，拆出新增/移除/保留，并列出标签变化。
+export interface CalibrationItemDiff {
+  added: Assertion[];
+  removed: Assertion[];
+  kept: number;
+  tagsRemoved: string[];
+  tagsAdded: string[];
+}
+function assertionSignature(assertion: Assertion): string {
+  return JSON.stringify([assertion.type, assertion.path || '', assertion.op || 'eq', assertion.expected]);
+}
+export function calibrationItemDiff(item: CalibrationBatchItem): CalibrationItemDiff {
+  const before = item.before.assertions || [];
+  const after = item.after.assertions || [];
+  const remaining = new Map<string, number>();
+  for (const assertion of before) {
+    const key = assertionSignature(assertion);
+    remaining.set(key, (remaining.get(key) || 0) + 1);
+  }
+  const added: Assertion[] = [];
+  let kept = 0;
+  for (const assertion of after) {
+    const key = assertionSignature(assertion);
+    const count = remaining.get(key) || 0;
+    if (count > 0) {
+      remaining.set(key, count - 1);
+      kept += 1;
+    } else added.push(assertion);
+  }
+  const removed: Assertion[] = [];
+  for (const assertion of before) {
+    const key = assertionSignature(assertion);
+    const count = remaining.get(key) || 0;
+    if (count > 0) {
+      remaining.set(key, count - 1);
+      removed.push(assertion);
+    }
+  }
+  const beforeTags = item.before.tags || [];
+  const afterTags = item.after.tags || [];
+  return {
+    added,
+    removed,
+    kept,
+    tagsRemoved: beforeTags.filter((tag) => !afterTags.includes(tag)),
+    tagsAdded: afterTags.filter((tag) => !beforeTags.includes(tag)),
+  };
+}
+export function calibrationStatusLabel(batch: CalibrationBatch): string {
+  return batch.status === 'active' ? '已生效' : '已撤销';
+}
+export function calibrationRecordMeta(batch: CalibrationBatch): string {
+  const undone = batch.status === 'undone' && batch.undoneAt ? ` · 撤销于 ${formatDate(batch.undoneAt)}` : '';
+  return `${batch.items.length} 条用例 · ${batch.operator} · ${formatDate(batch.createdAt)}${undone}`;
 }
 export function calibrationBatchBrief(batch: CalibrationBatch, now = Date.now()): string {
   return `最近批量校准：${batch.items.length} 条用例 · ${relativeTime(batch.createdAt, now)} · ${batch.operator}`;
@@ -393,8 +480,21 @@ export function validateCase(value: unknown): string[] {
             a.expected[0] > a.expected[1])
         )
           errors.push('耗时断言 expected 必须是 [最小毫秒, 最大毫秒] 且最小值不大于最大值。');
-        else if (a.op !== undefined && !['eq', 'ne'].includes(String(a.op))) errors.push('断言 op 仅支持 eq / ne。');
-        else if (a.op === 'ne' && a.type !== 'json') errors.push('只有 JSON 断言支持 ne（不等于）比较。');
+        else if (a.op !== undefined && !JSON_ASSERTION_OPS.includes(String(a.op)))
+          errors.push('断言 op 仅支持 eq / ne / exists / type / in / gte / lte / matches。');
+        else if (a.op && a.op !== 'eq' && a.type !== 'json')
+          errors.push('只有 JSON 断言支持 ne（不等于）比较及 exists/type/in/gte/lte/matches 操作符。');
+        else if (a.type === 'json' && a.op === 'exists' && typeof a.expected !== 'boolean')
+          errors.push('exists 断言的 expected 必须是 true 或 false。');
+        else if (a.type === 'json' && a.op === 'type' && !JSON_ASSERTION_TYPES.includes(String(a.expected)))
+          errors.push('type 断言的 expected 必须是 string / integer / number / boolean / array / object / null 之一。');
+        else if (a.type === 'json' && a.op === 'in' && (!Array.isArray(a.expected) || a.expected.length === 0 || a.expected.length > 50))
+          errors.push('in 断言的 expected 必须是 1-50 个取值的数组（枚举集合）。');
+        else if (a.type === 'json' && (a.op === 'gte' || a.op === 'lte') && (typeof a.expected !== 'number' || !Number.isFinite(a.expected)))
+          errors.push(`${a.op} 断言的 expected 必须是数字（边界值）。`);
+        else if (a.type === 'json' && a.op === 'matches' &&
+          (typeof a.expected !== 'string' || !a.expected || a.expected.length > 500 || !validRegexPattern(a.expected)))
+          errors.push('matches 断言的 expected 必须是有效的正则表达式字符串（1-500 字符）。');
       }
   }
   if (value.extract !== undefined && (!Array.isArray(value.extract) || !value.extract.every(validExtract)))
@@ -492,10 +592,29 @@ export interface FailureTriageItem {
   resultId: string;
   stepId?: string;
   caseId?: string;
+  scenarioId?: string;
   name: string;
   status: string;
   hint: string;
+  /** 人话失败摘要：把断言失败翻译成「哪个字段、期望什么、实际什么、属于哪类问题」。 */
+  plain?: string;
+  /** 一键复现命令（radarctl）：按原用例/场景与环境重跑同一条失败项。 */
+  repro?: string;
   contractHint?: string;
+}
+export interface ReproRunContext {
+  id: string;
+  environmentId?: string | null;
+}
+// 复现命令：直接复制到终端即可重跑同一用例（场景步骤按所属场景复跑），带独立复现批次号。
+export function reproRunCommand(run: ReproRunContext, target: { caseId?: string; scenarioId?: string }): string {
+  const args = ['bin/radarctl run'];
+  if (target.scenarioId) args.push(`--scenario ${target.scenarioId}`);
+  else if (target.caseId) args.push(`--case ${target.caseId}`);
+  else return '';
+  if (run.environmentId) args.push(`--env ${run.environmentId}`);
+  args.push(`--batch REPRO-${run.id.slice(0, 8)}`);
+  return args.join(' ');
 }
 export interface FailureTriage {
   drift: FailureTriageItem[];
@@ -503,17 +622,22 @@ export interface FailureTriage {
   execution: FailureTriageItem[];
   total: number;
 }
-export function triageFailures(results: Result[]): FailureTriage {
+export function triageFailures(results: Result[], run?: ReproRunContext): FailureTriage {
   const triage: FailureTriage = { drift: [], business: [], execution: [], total: 0 };
-  const push = (result: Result, resultId: string, stepId?: string) => {
+  const push = (result: Result, resultId: string, stepId?: string, scenarioId?: string) => {
     if (result.status !== 'failed' && result.status !== 'error' && result.status !== 'blocked') return;
+    const plain = plainFailureSummary(result);
+    const repro = run ? reproRunCommand(run, { ...(scenarioId ? { scenarioId } : {}), ...(result.caseId ? { caseId: result.caseId } : {}) }) : '';
     const item: FailureTriageItem = {
       resultId,
       ...(stepId ? { stepId } : {}),
       ...(result.caseId ? { caseId: result.caseId } : {}),
+      ...(scenarioId ? { scenarioId } : {}),
       name: result.name,
       status: result.status,
       hint: resultHint(result),
+      ...(plain ? { plain } : {}),
+      ...(repro ? { repro } : {}),
       ...(result.contractHint ? { contractHint: result.contractHint } : {}),
     };
     if (result.status === 'failed' && result.contractHint) triage.drift.push(item);
@@ -524,11 +648,11 @@ export function triageFailures(results: Result[]): FailureTriage {
   for (const result of results) {
     const steps = result.steps || [];
     if (steps.length) {
-      for (const step of steps) push(step, result.id, step.id);
+      for (const step of steps) push(step, result.id, step.id, result.scenarioId || result.id);
       // 兜底：父行异常但叶子全部正常（如执行器在汇总阶段报错），仍要能被看到。
       if (!steps.some((s) => s.status === 'failed' || s.status === 'error' || s.status === 'blocked')) push(result, result.id);
     } else {
-      push(result, result.id);
+      push(result, result.id, undefined, result.scenarioId);
     }
   }
   return triage;
@@ -614,7 +738,9 @@ const AUTOMATION_LABELS: Record<string, string> = { http: 'HTTP', browser: '浏�
 export function automationLabel(value: string): string {
   return AUTOMATION_LABELS[value] || value;
 }
-const ASSERTION_LABELS: Record<string, string> = { status: '状态码', json: 'JSON 字段', 'json≠': 'JSON 字段≠', contains: '内容包含', duration: '耗时' };
+const ASSERTION_LABELS: Record<string, string> = { status: '状态码', json: 'JSON 字段', 'json≠': 'JSON 字段≠',
+  json存在: 'JSON 字段存在', json类型: 'JSON 字段类型', 'json∈': 'JSON 字段枚举', 'json≥': 'JSON 字段下界',
+  'json≤': 'JSON 字段上界', json匹配: 'JSON 字段格式', contains: '内容包含', duration: '耗时' };
 export function assertionLabel(value: string): string {
   if (ASSERTION_LABELS[value]) return ASSERTION_LABELS[value];
   const split = value.indexOf(': ');
@@ -627,7 +753,99 @@ export function assertionSuggestionNotice(payload: AssertionSuggestionPayload): 
     payload.businessCode === null || payload.businessCode === undefined
       ? ''
       : `，业务码 ${JSON.stringify(payload.businessCode)}`;
-  return `已按最近执行「${payload.runName || payload.runId}」（${payload.executedAt}）的实际响应填入 ${payload.suggestions.length} 条断言建议：状态码 ${payload.responseStatus}${code}，均带来源标记 run:${payload.runId}。建议代表当前行为而非确认契约，请人工核对后保存，并按需移除「断言待校验」标签。`;
+  const schema =
+    payload.samples !== undefined && payload.samples > 0
+      ? `（响应 schema：${payload.schemaSource === 'openapi+observed' ? 'OpenAPI 声明 + ' : ''}最近 ${payload.samples} 次响应）`
+      : '';
+  const groups = (payload.groups || [])
+    .map((group) => `${group.label} ${group.items.length}`)
+    .join('、');
+  const groupText = groups ? `；分组：${groups}` : '';
+  return `已按最近执行「${payload.runName || payload.runId}」（${payload.executedAt}）的实际响应填入 ${payload.suggestions.length} 条断言建议${schema}：状态码 ${payload.responseStatus}${code}${groupText}，均带来源标记 run:${payload.runId}。建议代表当前行为而非确认契约，请人工核对后保存，并按需移除「断言待校验」标签。`;
+}
+// 断言实际值的可读展示：字符串不带引号，其余 JSON 化。
+export function formatAssertionValue(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (value === null || typeof value === 'number' || typeof value === 'boolean') return String(value);
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+const JSON_KIND_NAMES: Record<string, string> = {
+  string: '字符串', integer: '整数', number: '数字', boolean: '布尔值', array: '数组', object: '对象', null: 'null',
+};
+function jsonKindName(value: unknown): string {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return '数组';
+  if (typeof value === 'number') return Number.isInteger(value) ? '整数' : '数字';
+  if (typeof value === 'boolean') return '布尔值';
+  if (typeof value === 'string') return '字符串';
+  return typeof value === 'object' ? '对象' : typeof value;
+}
+// 单条断言失败的人话翻译：按执行器断言名（status / json / json≠ / json存在 / json类型 / json∈ /
+// json≥ / json≤ / json匹配 / contains / duration）归一成「哪类问题 + 哪个字段 + 期望与实际」。
+export function plainAssertionFailure(assertion: {
+  name: string;
+  passed?: boolean;
+  expected?: unknown;
+  actual?: unknown;
+  message?: string;
+  error?: string;
+}): string {
+  const name = assertion.name || '';
+  const raw = assertion.message || assertion.error || '';
+  const [head, ...tail] = name.split(': ');
+  const path = tail.join(': ');
+  const exp = formatAssertionValue(assertion.expected);
+  const hasActual = assertion.actual !== undefined;
+  const act = hasActual ? formatAssertionValue(assertion.actual) : '无';
+  switch (head) {
+    case 'status':
+      return `HTTP 状态码不符：期望 ${exp}，实际 ${hasActual ? act : '无响应'}`;
+    case 'json':
+      if (path) return `字段 ${path} 的值不符：期望 ${exp}，实际 ${hasActual ? act : '字段不存在'}`;
+      break;
+    case 'json≠':
+      return `字段 ${path} 不应等于 ${exp}，但响应返回了这个值`;
+    case 'json存在':
+      return assertion.expected === true
+        ? `缺少字段 ${path}：响应里没有该字段或值为 null`
+        : `字段 ${path} 不应出现，实际返回了 ${act}`;
+    case 'json类型':
+      return `字段 ${path} 类型不符：期望${JSON_KIND_NAMES[String(assertion.expected)] || exp}，实际${jsonKindName(assertion.actual)}（${act}）`;
+    case 'json∈':
+      return `字段 ${path} 取值不在预期集合：期望属于 ${exp}，实际 ${act}`;
+    case 'json≥':
+      return `字段 ${path} 低于下界：期望 ≥ ${exp}，实际 ${act}`;
+    case 'json≤':
+      return `字段 ${path} 高于上界：期望 ≤ ${exp}，实际 ${act}`;
+    case 'json匹配':
+      return `字段 ${path} 格式不符：应匹配 /${exp}/，实际 ${act}`;
+    case 'contains':
+      return `响应内容缺少关键文本 ${exp}`;
+    case 'duration':
+      return `耗时超出范围：期望在 ${exp} 毫秒内，实际 ${formatMs(assertion.actual as number)}`;
+    default:
+      break;
+  }
+  if (name.startsWith('默认断言')) return `HTTP 状态码 ${act} 不在 2xx 成功范围`;
+  return raw ? displayResultError(raw) : '断言未通过';
+}
+// 失败摘要（人话）：优先逐条翻译未通过断言；没有断言失败时退回执行错误文本。
+export function plainFailureSummary(result: {
+  status?: string;
+  error?: string;
+  assertions?: { name: string; passed: boolean; expected?: unknown; actual?: unknown; message?: string; error?: string }[];
+}): string {
+  const failed = (result.assertions || []).filter((assertion) => !assertion.passed);
+  const reasons = failed.map((assertion) => plainAssertionFailure(assertion));
+  if (reasons.length) {
+    const head = reasons.slice(0, 2).join('；');
+    return reasons.length > 2 ? `${head}；等 ${reasons.length} 项断言未通过` : head;
+  }
+  return result.error ? displayResultError(result.error) : '';
 }
 export function displayResultError(text: string): string {
   if (text === 'Manual, UNIT, or unconfigured automation cannot execute')
@@ -892,6 +1110,7 @@ const ENTITY_LABELS: Record<string, string> = {
   systems: '系统',
   domains: '域',
   modules: '能力',
+  suites: '套件',
 };
 export function entityLabel(entity: string): string {
   return ENTITY_LABELS[entity] || entity;
@@ -964,4 +1183,202 @@ export function variableSources(
     .filter((s) => (s.steps || []).some((step) => (step.extract || []).some((e) => e.name === name)))
     .map((s) => `场景「${s.name}」的步骤`);
   return [...fromCases, ...fromScenarios];
+}
+
+// 校准进度文案：已校准 / 总数、百分比与待校准条数一眼可见。
+export function calibrationProgressText(calibration: MetricsTrends['calibration']): string {
+  if (!calibration.total) return '用例库为空，暂无校准进度';
+  const percent = calibration.progress === null ? 0 : Math.round(calibration.progress * 100);
+  return `已校准 ${calibration.calibrated} / ${calibration.total} 条用例（${percent}%），待校准 ${calibration.skeleton} 条`;
+}
+// 趋势窗口汇总：把逐日点折算成窗口总计与整体通过率（无执行项时为 null）。
+export function trendWindowStats(points: MetricsTrendPoint[]): {
+  activeDays: number;
+  total: number;
+  passed: number;
+  failed: number;
+  passRate: number | null;
+} {
+  const total = points.reduce((sum, p) => sum + p.total, 0);
+  const passed = points.reduce((sum, p) => sum + p.passed, 0);
+  const failed = points.reduce((sum, p) => sum + p.failed + p.error + p.blocked, 0);
+  return {
+    activeDays: points.filter((p) => p.total > 0).length,
+    total,
+    passed,
+    failed,
+    passRate: total ? Math.round((passed / total) * 1000) / 1000 : null,
+  };
+}
+// 过期待校准提醒文案：说清有多少条、最久多久、多少条没写责任人；无过期时返回空串。
+export function overdueCalibrationNotice(attention: CaseAttention): string {
+  if (!attention.overdueCount) return '';
+  const unowned = attention.overdue.filter((item) => !item.owner).length;
+  return `有 ${attention.overdueCount} 条骨架用例超过 ${attention.staleDays} 天未校准（最久 ${attention.maxOverdueDays} 天${
+    unowned ? `，其中 ${unowned} 条未指定责任人` : ''
+  }）。建议尽快执行并校准断言，校准后才计入验收通过率。`;
+}
+// 不稳定用例榜：先按 flaky，再按翻转次数与通过率排序；执行不足 2 次的用例不参与排名。
+export function flakyLeaderboard(
+  items: Record<string, CaseStability>,
+  limit = 8,
+): { caseId: string; stat: CaseStability }[] {
+  return Object.entries(items)
+    .filter(([, stat]) => stat.executions >= 2)
+    .sort((a, b) => Number(b[1].flaky) - Number(a[1].flaky) || b[1].flips - a[1].flips || a[1].passRate - b[1].passRate)
+    .slice(0, limit)
+    .map(([caseId, stat]) => ({ caseId, stat }));
+}
+
+// 接口覆盖率缺口文案与汇总（与后端 backend/gaps.py 的缺口分级一致）。
+export const GAP_LABELS: Record<string, string> = {
+  'no-case': '至今无用例',
+  'not-executable': '仅手工/不可执行用例',
+  'skeleton-only': '仅骨架待校准',
+  'not-executed': '从未执行',
+  'failing': '最近未通过',
+  ok: '已覆盖',
+};
+export function coverageGapLabel(gap: string): string {
+  return GAP_LABELS[gap] || gap || '未知';
+}
+export function coverageGapBadgeValue(gap: string): string {
+  if (gap === 'no-case' || gap === 'failing') return 'failed';
+  if (gap === 'skeleton-only' || gap === 'not-executable') return 'blocked';
+  return 'queued';
+}
+export function coverageGapSummary(summary: CoverageGapSummary): string {
+  if (!summary.total) return '当前范围还没有可对照的接口：导入 OpenAPI 文档或创建带请求的用例后即可看到缺口。';
+  const parts = [`接口 ${summary.total} 个`, `已覆盖 ${summary.covered}`];
+  if (summary.noCase) parts.push(`至今无用例 ${summary.noCase}`);
+  if (summary.notExecutable) parts.push(`仅手工/不可执行用例 ${summary.notExecutable}`);
+  if (summary.skeletonOnly) parts.push(`仅骨架待校准 ${summary.skeletonOnly}`);
+  if (summary.notExecuted) parts.push(`从未执行 ${summary.notExecuted}`);
+  if (summary.failing) parts.push(`最近未通过 ${summary.failing}`);
+  return parts.join(' · ');
+}
+export function capabilityGapLabel(gap: string): string {
+  if (gap === 'no-case') return '至今无用例';
+  if (gap === 'no-executable') return '仅手工/待校准用例';
+  if (gap === 'skeleton-only') return '仅骨架待校准';
+  return gap || '未知';
+}
+export function capabilityGapSummary(summary: CoverageGapSummary): string {
+  const flagged = summary.capabilityNoCase + summary.capabilityNoExecutable + summary.capabilitySkeletonOnly;
+  if (!summary.capabilityTotal) return '还没有能力。';
+  if (!flagged) return `${summary.capabilityTotal} 个能力都有已校准可执行用例。`;
+  const parts = [];
+  if (summary.capabilityNoCase) parts.push(`无用例 ${summary.capabilityNoCase}`);
+  if (summary.capabilityNoExecutable) parts.push(`仅手工用例 ${summary.capabilityNoExecutable}`);
+  if (summary.capabilitySkeletonOnly) parts.push(`仅骨架待校准 ${summary.capabilitySkeletonOnly}`);
+  return `${summary.capabilityTotal} 个能力中 ${flagged} 个有缺口：${parts.join(' · ')}。`;
+}
+
+// 测试套件：用途标签与定时巡检摘要（纯前端推导，分钟级向上取整）。
+export const SUITE_PURPOSE_LABELS: Record<string, string> = {
+  smoke: '冒烟集',
+  regression: '回归集',
+  patrol: '定时巡检',
+};
+export function suitePurposeLabel(purpose: string): string {
+  return SUITE_PURPOSE_LABELS[purpose] || purpose || '套件';
+}
+export function suitePurposeHint(purpose: string): string {
+  if (purpose === 'smoke') return '合并前必跑的少量核心用例，要求分钟级反馈。';
+  if (purpose === 'regression') return '发版前的完整回归集合，允许更长执行时间。';
+  if (purpose === 'patrol') return '按固定间隔自动触发的巡检集合；关闭定时时等同手动套件。';
+  return '';
+}
+export interface SuitePatrolLike {
+  schedule?: { enabled?: boolean; intervalMinutes?: number } | null;
+  patrol?: { lastTriggeredAt?: string | null; lastRunId?: string | null; lastError?: string | null } | null;
+}
+export function patrolSummary(suite: SuitePatrolLike, now: number = Date.now()): string {
+  const schedule = suite.schedule || {};
+  if (!schedule.enabled) return '未开启定时';
+  const interval = Math.max(5, Math.min(1440, Number(schedule.intervalMinutes) || 60));
+  const patrol = suite.patrol || {};
+  if (patrol.lastError) return `上次巡检触发失败：${patrol.lastError}`;
+  if (!patrol.lastTriggeredAt) return `待首次巡检 · 每 ${interval} 分钟`;
+  const last = Date.parse(patrol.lastTriggeredAt);
+  if (Number.isNaN(last)) return `每 ${interval} 分钟`;
+  const remaining = last + interval * 60000 - now;
+  if (remaining <= 0) return '巡检已到期，等待触发';
+  const minutes = Math.ceil(remaining / 60000);
+  if (minutes >= 60) {
+    const hours = Math.floor(minutes / 60);
+    const rest = minutes % 60;
+    return rest ? `约 ${hours} 小时 ${rest} 分钟后巡检` : `约 ${hours} 小时后巡检`;
+  }
+  return `约 ${minutes} 分钟后巡检`;
+}
+export function suiteRunSummary(runs: Array<{ id: string; name: string; status: string; suiteId?: string; finishedAt?: string; createdAt?: string }>, suiteId: string) {
+  let latest: (typeof runs)[number] | undefined;
+  for (const run of runs) {
+    if (run.suiteId !== suiteId) continue;
+    if (!latest || (run.createdAt || '') > (latest.createdAt || '')) latest = run;
+  }
+  return latest;
+}
+
+// 数据驱动入参表：每行一组，格式「标签 | 变量=值; 变量2=值2」，标签与分号列均可省略。
+export const DATASET_COLUMN_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+export function formatDatasetRows(rows: DatasetRow[] | undefined): string {
+  return (rows || [])
+    .map((row) => {
+      const pairs = Object.entries(row.values || {})
+        .map(([key, value]) => `${key}=${value}`)
+        .join('; ');
+      const label = (row.label || '').trim();
+      return label ? `${label} | ${pairs}` : pairs;
+    })
+    .join('\n');
+}
+export function parseDatasetRows(text: string): { rows: DatasetRow[]; error: string } {
+  const rows: DatasetRow[] = [];
+  const seen = new Map<string, number>();
+  const lines = (text || '').split(/\r?\n/);
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index].trim();
+    if (!line || line.startsWith('#')) continue;
+    const number = index + 1;
+    const segments = line.split('|');
+    if (segments.length > 2) {
+      return { rows: [], error: `第 ${number} 行只能有一个「标签 | 入参」分隔符 |。` };
+    }
+    const hasLabel = segments.length === 2;
+    const label = hasLabel ? segments[0].trim() : '';
+    const pairText = (hasLabel ? segments[1] : segments[0]).trim();
+    if (!pairText) {
+      return { rows: [], error: `第 ${number} 行缺少入参，请写成 变量名=值（多列用分号分隔）。` };
+    }
+    const values: Record<string, string> = {};
+    for (const part of pairText.split(';')) {
+      const pair = part.trim();
+      if (!pair) continue;
+      const eq = pair.indexOf('=');
+      if (eq <= 0) {
+        return { rows: [], error: `第 ${number} 行「${pair}」缺少等号，请写成 变量名=值。` };
+      }
+      const key = pair.slice(0, eq).trim();
+      const value = pair.slice(eq + 1).trim();
+      if (!DATASET_COLUMN_PATTERN.test(key)) {
+        return { rows: [], error: `第 ${number} 行列名「${key}」只能使用字母、数字和下划线，且以字母或下划线开头。` };
+      }
+      if (key in values) {
+        return { rows: [], error: `第 ${number} 行列名「${key}」重复。` };
+      }
+      values[key] = value;
+    }
+    if (!Object.keys(values).length) {
+      return { rows: [], error: `第 ${number} 行至少需要一列入参。` };
+    }
+    const signature = JSON.stringify(Object.entries(values).sort(([a], [b]) => a.localeCompare(b)));
+    if (seen.has(signature)) {
+      return { rows: [], error: `第 ${number} 行与第 ${seen.get(signature)} 行取值完全相同，请删除重复组。` };
+    }
+    seen.set(signature, number);
+    rows.push({ label, values });
+  }
+  return { rows, error: '' };
 }

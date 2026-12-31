@@ -216,6 +216,58 @@ def _contract_drift_hint(result):
     return None
 
 
+OP_SYMBOLS = {'ne': '≠', 'exists': '存在', 'type': '类型', 'in': '∈', 'gte': '≥', 'lte': '≤', 'matches': '匹配'}
+TYPE_LABELS = {'string': '字符串', 'integer': '整数', 'number': '数字', 'boolean': '布尔', 'array': '数组', 'object': '对象', 'null': 'null'}
+
+
+def _json_kind(value):
+    if value is None:
+        return 'null'
+    if isinstance(value, bool):
+        return 'boolean'
+    if isinstance(value, int):
+        return 'integer'
+    if isinstance(value, float):
+        return 'number'
+    if isinstance(value, str):
+        return 'string'
+    if isinstance(value, list):
+        return 'array'
+    if isinstance(value, dict):
+        return 'object'
+    return type(value).__name__
+
+
+def _json_type_match(actual, expected):
+    kind = _json_kind(actual)
+    if expected == 'number':
+        return kind in ('integer', 'number')
+    if expected == 'integer':
+        return kind == 'integer'
+    return kind == expected
+
+
+def _json_member(actual, expected):
+    """Strict JSON equality for `in` (True must not match 1)."""
+    for item in expected:
+        if isinstance(actual, bool) != isinstance(item, bool):
+            continue
+        if isinstance(actual, (int, float)) and isinstance(item, (int, float)):
+            if actual == item:
+                return True
+            continue
+        if isinstance(actual, (list, dict)):
+            try:
+                if json.loads(json.dumps(actual)) == item:
+                    return True
+            except (TypeError, ValueError):
+                continue
+            continue
+        if type(actual) is type(item) and actual == item:
+            return True
+    return False
+
+
 def _assert_response(result, assertions, scope, default=True):
     response = result.get('response')
     if not response:
@@ -233,7 +285,12 @@ def _assert_response(result, assertions, scope, default=True):
     for assertion in assertions or []:
         kind = assertion.get('type', '')
         operator = assertion.get('op', 'eq')
-        name = kind + ('≠' if kind == 'json' and operator == 'ne' else '') + (': ' + str(assertion['path']) if assertion.get('path') else '')
+        if operator == 'eq':
+            name = kind + ': ' + str(assertion['path']) if kind == 'json' and assertion.get('path') else kind
+        elif kind == 'json':
+            name = 'json' + OP_SYMBOLS.get(operator, '') + (': ' + str(assertion['path']) if assertion.get('path') else '')
+        else:
+            name = kind + ': ' + str(assertion['path']) if assertion.get('path') else kind
         entry = {'name': name, 'passed': False}
         try:
             expected = _resolve(assertion.get('expected'), scope)
@@ -247,20 +304,49 @@ def _assert_response(result, assertions, scope, default=True):
                 # 完整响应体可能很大，结构化 actual 只保留可展示的片段。
                 entry['actual'] = actual if len(actual) <= 500 else actual[:500] + '…'
             elif kind == 'json':
-                actual = _json_path(json.loads(response['body']), assertion.get('path', '$'))
-                passed = actual != expected if operator == 'ne' else actual == expected
+                data = json.loads(response['body'])
+                if operator == 'exists':
+                    try:
+                        actual = _json_path(data, assertion.get('path', '$'))
+                        present = actual is not None
+                    except (KeyError, IndexError, TypeError, ValueError):
+                        actual = None
+                        present = False
+                    passed = present == bool(expected)
+                    entry['actual'] = actual
+                else:
+                    actual = _json_path(data, assertion.get('path', '$'))
+                    if operator == 'eq':
+                        passed = actual == expected
+                    elif operator == 'ne':
+                        passed = actual != expected
+                    elif operator == 'type':
+                        passed = _json_type_match(actual, expected)
+                    elif operator == 'in':
+                        passed = _json_member(actual, expected)
+                    elif operator == 'gte':
+                        passed = (isinstance(actual, (int, float)) and not isinstance(actual, bool)
+                                  and actual >= expected)
+                    elif operator == 'lte':
+                        passed = (isinstance(actual, (int, float)) and not isinstance(actual, bool)
+                                  and actual <= expected)
+                    elif operator == 'matches':
+                        passed = isinstance(actual, str) and re.search(expected, actual) is not None
+                    else:
+                        raise ValueError('不支持的断言操作符：' + str(operator))
+                    entry['actual'] = actual
             elif kind == 'duration':
                 actual = response.get('elapsedMs')
                 low, high = expected
                 passed = actual is not None and low <= actual <= high
             else:
                 raise ValueError('不支持的断言类型：' + str(kind))
-            if kind in ('status', 'json', 'duration'):
+            if kind in ('status', 'duration'):
                 entry['actual'] = actual
             entry['passed'] = passed
             if not passed:
-                template = '期望不等于 %r，实际 %r' if kind == 'json' and operator == 'ne' else '期望 %r，实际 %r'
-                message = (template % (expected, actual))[:MAX_LOG_LENGTH]
+                message = _assertion_failure_message(kind, operator, expected, actual, entry)
+                message = message[:MAX_LOG_LENGTH]
                 entry['message'] = message
                 entry['error'] = message
         except Exception as exc:
@@ -273,6 +359,29 @@ def _assert_response(result, assertions, scope, default=True):
         hint = _contract_drift_hint(result)
         if hint:
             result['contractHint'] = hint
+
+
+def _assertion_failure_message(kind, operator, expected, actual, entry):
+    if kind == 'json':
+        path = entry['name'].split(': ', 1)[1] if ': ' in entry['name'] else ''
+        if operator == 'exists':
+            if expected:
+                return '期望字段 %s 存在且不为 null，实际缺失或为 null' % path
+            return '期望字段 %s 缺失或为 null，实际存在 %r' % (path, actual)
+        if operator == 'type':
+            return '期望字段 %s 类型为 %s（%s），实际为 %s（%r）' % (
+                path, expected, TYPE_LABELS.get(expected, expected), _json_kind(actual), actual)
+        if operator == 'in':
+            return '期望字段 %s 取值属于 %r，实际 %r' % (path, expected, actual)
+        if operator == 'gte':
+            return '期望字段 %s ≥ %r，实际 %r' % (path, expected, actual)
+        if operator == 'lte':
+            return '期望字段 %s ≤ %r，实际 %r' % (path, expected, actual)
+        if operator == 'matches':
+            return '期望字段 %s 匹配 /%s/，实际 %r' % (path, expected, actual)
+        template = '期望不等于 %r，实际 %r' if operator == 'ne' else '期望 %r，实际 %r'
+        return template % (expected, actual)
+    return '期望 %r，实际 %r' % (expected, actual)
 
 
 def _extract(result, extracts):

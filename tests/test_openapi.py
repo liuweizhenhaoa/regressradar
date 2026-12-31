@@ -531,3 +531,27 @@ def test_assertion_op_validation(client):
     assert null_expected.status_code == 200, null_expected.text
     assert 'expected' in null_expected.json()['assertions'][0]
     assert null_expected.json()['assertions'][0]['expected'] is None
+
+def test_assertion_operator_shape_validation_messages_are_safe(client):
+    system = client.post('/api/systems', json={'name': '断言算子', 'code': 'op-shape'}).json()
+    def post(assertion):
+        return client.post('/api/cases', json={'title': '算子校验', 'systemId': system['id'],
+                                               'assertions': [assertion]})
+    cases = [
+        ({'type': 'json', 'path': 'a', 'op': 'exists', 'expected': 'yes'}, 'exists 断言的 expected 必须是 true 或 false。'),
+        ({'type': 'json', 'path': 'a', 'op': 'type', 'expected': 'date'}, 'type 断言的 expected 必须是 string / integer / number / boolean / array / object / null 之一。'),
+        ({'type': 'json', 'path': 'a', 'op': 'in', 'expected': []}, 'in 断言的 expected 必须是 1-50 个取值的数组（枚举集合）。'),
+        ({'type': 'json', 'path': 'a', 'op': 'gte', 'expected': '0'}, 'gte 断言的 expected 必须是数字（边界值）。'),
+        ({'type': 'json', 'path': 'a', 'op': 'lte', 'expected': True}, 'lte 断言的 expected 必须是数字（边界值）。'),
+        ({'type': 'json', 'path': 'a', 'op': 'matches', 'expected': '('}, 'matches 断言的 expected 必须是有效的正则表达式字符串（1-500 字符）。'),
+        ({'type': 'json', 'path': 'a', 'op': 'eq', 'expected': 1}, None),
+        ({'type': 'json', 'path': 'a', 'op': 'exists', 'expected': True}, None),
+        ({'type': 'json', 'path': 'a', 'op': 'matches', 'expected': '^ord-'}, None),
+    ]
+    for assertion, message in cases:
+        response = post(assertion)
+        if message is None:
+            assert response.status_code == 200, response.text
+        else:
+            assert response.status_code == 422, (assertion, response.text)
+            assert message in response.text, response.text

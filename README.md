@@ -95,6 +95,8 @@ docker compose exec -T db pg_restore -U radar -d radar --clean --if-exists < bac
 
 `scripts/backup.py` 只服务已弃用的本地 SQLite 入口，不再作为日常备份方式。
 
+定期演练备份可恢复性：`bash scripts/backup_drill.sh`（导出当前库到临时文件 → 恢复到临时库 → 对比各资产与任务数量 → 清理临时库，不触碰业务库；加 `--keep-dump` 保留导出文件）。自监控摘要：`curl http://127.0.0.1:8767/api/selfcheck`。
+
 ## 测试与验收
 
 ```bash

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from './api';
-import { assertionBrief, calibrationBatchPayload, calibrationPayload, errorMessage, suggestionBrief, withoutSkeletonTags } from './domain';
+import { assertionBrief, calibrationBatchPayload, calibrationPayload, errorMessage, suggestionBrief, suggestionReason, withoutSkeletonTags } from './domain';
 import { useStore } from './store';
 import { Alert, Badge, Button, Modal } from './ui';
 import type { Assertion, AssertionSuggestionPayload, TestCase } from './types';
@@ -117,7 +117,8 @@ export function BatchCalibrate({
   return (
     <Modal title="批量校准骨架用例" onClose={onClose} busy={applying}>
       <Alert type="warning">
-        建议取自每条用例最近一次执行的实际响应，代表当前行为而非确认契约。勾选即确认：断言替换为建议（带 run
+        建议取自每条用例最近一次执行的实际响应与响应 schema（状态码、业务码、必填字段、字段类型、枚举取值、边界约束），代表当前行为而非确认契约。
+        勾选即确认：断言替换为建议（带 run
         来源标记），并移除「断言待校验」等骨架标签、其余标签保留；应用后可在页面一键撤销本次校准（记录落库，刷新后仍可用；仅最近一次可撤销，保留最近 20 条）。
       </Alert>
       <div className="stack" aria-label="批量校准清单">
@@ -139,9 +140,14 @@ export function BatchCalibrate({
                 <>
                   <span className="muted text-sm">{suggestionBrief(row.payload)}</span>
                   <span className="inline" style={{ gap: 4, flexWrap: 'wrap' }}>
-                    {row.payload.suggestions.map((assertion, index) => (
-                      <Badge key={index}>{assertionBrief(assertion)}</Badge>
-                    ))}
+                    {row.payload.suggestions.map((assertion, index) => {
+                      const reason = suggestionReason(row.payload!, index);
+                      return (
+                        <span key={index} title={reason || undefined}>
+                          <Badge>{assertionBrief(assertion)}</Badge>
+                        </span>
+                      );
+                    })}
                   </span>
                 </>
               )}

@@ -19,6 +19,7 @@
   bin/radarctl report <runId> --format md --out /tmp/report.md
   bin/radarctl quick --env <envId> --url http://host.docker.internal:18080/actuator/health
   bin/radarctl retry <runId> / cancel <runId>
+  bin/radarctl gate --repo /path/to/repo --base main --head HEAD --env <envId>
 """
 from __future__ import annotations
 
@@ -276,6 +277,67 @@ def cmd_coverage(args):
     return 0
 
 
+def local_changed_files(repo, base, head):
+    """调用端用本机 git 算变更文件（base...head 或 base 对工作区）；git 不可用返回 None 交服务端处理。"""
+    import subprocess
+    if not base or base.startswith('-') or (head and head.startswith('-')):
+        return None
+    args = ['git', '-C', repo, 'diff', '--no-renames', '--name-only']
+    args.append('%s...%s' % (base, head) if head else base)
+    args.append('--')
+    try:
+        completed = subprocess.run(args, capture_output=True, text=True, timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if completed.returncode != 0:
+        return None
+    return sorted({line.strip().replace('\\', '/') for line in completed.stdout.splitlines() if line.strip()})
+
+
+def cmd_gate(args):
+    payload = {'repoPath': args.repo, 'baseRef': args.base, 'headRef': args.head,
+               'parallel': args.parallel, 'retries': args.retries, 'failFast': args.fail_fast,
+               'dryRun': args.dry_run, 'waitSeconds': 0 if args.no_wait else args.wait_seconds}
+    # 优先在调用端算好变更文件：compose 里的 API 容器无需装 git，也不要求挂载待测仓库。
+    local_files = local_changed_files(args.repo, args.base, args.head)
+    if local_files is not None:
+        payload['changedFiles'] = local_files
+    if args.env:
+        payload['environmentId'] = args.env
+    if args.name:
+        payload['name'] = args.name
+    if args.batch:
+        payload['batchNo'] = args.batch
+    # 服务端会等待执行结束，HTTP 超时需覆盖 waitSeconds + 余量。
+    args.timeout = max(args.timeout, payload['waitSeconds'] + 30)
+    data = api(args, '/api/ci/gate', 'POST', payload)
+
+    def human():
+        lines = ['gate %s · %s' % (data.get('decision'), data.get('range') or ''),
+                 '变更文件 %s 个，命中能力 %s 个，受影响用例 %s 条' % (
+                     len(data.get('changedFiles') or []),
+                     len(data.get('matchedModules') or []), data.get('caseCount') or 0)]
+        for module in data.get('matchedModules') or []:
+            lines.append('  直接命中 %s（%s）' % (module.get('moduleName'), ', '.join(module.get('paths') or [])))
+        for module in data.get('dependentModules') or []:
+            lines.append('  下游影响 %s' % module.get('moduleName'))
+        if data.get('run'):
+            run = data['run']
+            lines.append('执行 %s status=%s batch=%s' % (
+                run.get('id'), run.get('status'), run.get('batchNo') or '—'))
+        if data.get('message'):
+            lines.append(data['message'])
+        return '\n'.join(lines)
+
+    emit(args, data, human)
+    decision = data.get('decision')
+    if decision in ('pass', 'planned'):
+        return 0
+    if decision == 'fail':
+        return 1
+    return 2
+
+
 def cmd_create(args):
     payload = json.loads(Path(args.file).read_text())
     data = api(args, '/api/' + args.kind, 'POST', payload)
@@ -354,6 +416,20 @@ def build_parser():
     p.add_argument('--days', type=int, default=7, choices=range(1, 91), metavar='1-90')
     p.add_argument('--env', help='环境 id 过滤')
 
+    p = sub.add_parser('gate', help='PR 合并门禁：按 git 变更找受影响用例，跑一轮并给出 pass/fail 退出码')
+    p.add_argument('--repo', required=True, help='代码仓库路径（本地或 CI 检出目录）')
+    p.add_argument('--base', required=True, help='基线分支/提交（如 main）')
+    p.add_argument('--head', default='HEAD', help='待合并分支/提交（默认 HEAD；传空字符串对比工作区）')
+    p.add_argument('--env', help='环境 id（缺省按受影响用例系统自动匹配唯一环境）')
+    p.add_argument('--parallel', type=int, default=2, choices=range(1, 9), metavar='1-8')
+    p.add_argument('--retries', type=int, default=0, choices=range(0, 3), metavar='0-2')
+    p.add_argument('--fail-fast', action='store_true')
+    p.add_argument('--dry-run', action='store_true', help='只返回受影响范围，不创建执行')
+    p.add_argument('--no-wait', action='store_true', help='创建执行后立即返回（退出码 2，需另行查询结果）')
+    p.add_argument('--wait-seconds', type=int, default=120, help='等待执行结束秒数（0-600，默认 120）')
+    p.add_argument('--name', help='执行名称')
+    p.add_argument('--batch', help='逻辑批次（缺省 CI-<时间>）')
+
     p = sub.add_parser('create', help='创建实体（JSON 文件载荷，extra=forbid 严格校验）')
     p.add_argument('kind', choices=ENTITY_KINDS)
     p.add_argument('--file', required=True, help='JSON 载荷文件')
@@ -370,7 +446,8 @@ def main():
     args.base_url = args.base_url.rstrip('/')
     handlers = {'status': cmd_status, 'list': cmd_list, 'get': cmd_get, 'run': cmd_run,
                 'report': cmd_report, 'retry': cmd_retry, 'cancel': cmd_cancel,
-                'quick': cmd_quick, 'coverage': cmd_coverage, 'create': cmd_create, 'update': cmd_update}
+                'quick': cmd_quick, 'coverage': cmd_coverage, 'gate': cmd_gate,
+                'create': cmd_create, 'update': cmd_update}
     try:
         return handlers[args.command](args)
     except radar_suite.RadarError as exc:

@@ -509,10 +509,20 @@ def build_plan(doc, source='file', error_mode='auto', error_code=40000, path_err
         warnings.append('检测到签名字段（%s）：有效签名须按服务端算法计算。可在环境变量存签名原文'
                         '（可引用 {{$timestamp}}/{{$uuid}}），请求中用 {{$sha256(变量名)}} 按次生成签名。' % '、'.join(signed_ops[:4]))
     warnings.append('所有断言均为生成骨架（标记「%s」），请执行后按真实响应人工校验。' % PENDING_TAG)
+    # 存档每个接口的成功响应 schema：断言建议优先按声明契约给出必填/类型/枚举/边界。
+    schemas = [{'method': op['method'], 'path': op['path'], 'schema': _success_schema(op)}
+               for op in operations if isinstance(_success_schema(op).get('properties'), dict)]
+    # 存档全部声明接口（含未生成用例的）：覆盖看板据此对照「哪些接口至今没有用例」。
+    operation_index = [{'method': op['method'], 'path': op['path'], 'summary': op.get('summary') or '',
+                        'capability': (op['tags'][0] if op['tags'] else
+                                       next((seg for seg in op['path'].split('/')
+                                             if seg and not seg.startswith('{')), '默认能力'))[:100]}
+                       for op in operations]
     return {'name': name, 'specType': kind, 'source': source, 'sourceTag': source_tag,
             'fingerprint': hashlib.sha256(json.dumps(doc, sort_keys=True, ensure_ascii=False).encode()).hexdigest(),
             'system': {'name': name[:500], 'code': slug[:100]},
             'operationCount': len(operations), 'caseCount': len(cases),
             'capabilities': sorted(capabilities.values(), key=lambda c: c['name']),
-            'cases': cases, 'environment': {'name': (name + ' · 导入环境')[:500], 'baseUrl': base_url} if base_url else None,
+            'cases': cases, 'schemas': schemas, 'operations': operation_index,
+            'environment': {'name': (name + ' · 导入环境')[:500], 'baseUrl': base_url} if base_url else None,
             'warnings': warnings}

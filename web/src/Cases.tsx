@@ -3,12 +3,14 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, Copy, Pencil, Play, Plus, Trash2, Upload, Zap } from 'lucide-react';
 import { api } from './api';
 import { BatchCalibrate, type CalibrationApplied, type CalibrationFailure } from './BatchCalibrate';
+import { CalibrationHistory } from './CalibrationHistory';
 import { CaseEditor } from './CaseEditor';
 import { QuickRun } from './QuickRun';
 import {
   automationLabel,
   assertionLabel,
   calibrationBatchBrief,
+  overdueCalibrationNotice,
   canExecuteCase,
   errorMessage,
   filterCases,
@@ -45,7 +47,7 @@ import {
   useBackToList,
   useSelection,
 } from './ui';
-import type { CalibrationBatch, CalibrationUndoResult, CaseStability, CaseStabilityMeta, TestCase } from './types';
+import type { CalibrationBatch, CalibrationUndoResult, CaseAttention, CaseStability, CaseStabilityMeta, TestCase } from './types';
 type LastRun = { runId: string; runName: string; status: string; at: string };
 export function CasesPage() {
   const data = useData();
@@ -67,6 +69,24 @@ export function CasesPage() {
     recordError?: string;
   } | null>(null);
   const [latestBatch, setLatestBatch] = useState<CalibrationBatch | null>(null);
+  // 校准记录回看：最近 20 条批量校准（含已撤销）全量保留，供弹窗按时间倒序查看前后断言差异。
+  const [calibrationBatches, setCalibrationBatches] = useState<CalibrationBatch[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  // 责任人视角待办：超过 14 天仍未校准的骨架用例（过期待校准提醒）。
+  const [attention, setAttention] = useState<CaseAttention | null>(null);
+  useEffect(() => {
+    let active = true;
+    api<CaseAttention>('/cases/attention')
+      .then((payload) => {
+        if (active) setAttention(payload);
+      })
+      .catch(() => {
+        if (active) setAttention(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [data]);
   const [undoReport, setUndoReport] = useState<CalibrationUndoResult | null>(null);
   const [undoing, setUndoing] = useState(false);
   const noticeRef = useRef<HTMLDivElement>(null);
@@ -82,11 +102,15 @@ export function CasesPage() {
     api<CalibrationBatch[]>('/calibration-batches')
       .then((batches) => {
         if (!active) return;
+        setCalibrationBatches(batches);
         const latest = batches[0];
         setLatestBatch(latest && latest.status === 'active' ? latest : null);
       })
       .catch(() => {
-        if (active) setLatestBatch(null);
+        if (active) {
+          setLatestBatch(null);
+          setCalibrationBatches([]);
+        }
       });
     return () => {
       active = false;
@@ -289,6 +313,17 @@ export function CasesPage() {
           </Button>
         </div>
       )}
+      {calibrationBatches.length > 0 && (
+        <div className="toolbar">
+          <Button
+            variant="ghost small"
+            onClick={() => setHistoryOpen(true)}
+            title="回看历次批量校准的前后断言差异与撤销记录（只读，保留最近 20 条）"
+          >
+            校准记录（{calibrationBatches.length}）
+          </Button>
+        </div>
+      )}
       {pendingTotal > 0 && (
         <div className="toolbar">
           {filter.calibration === 'pending' ? (
@@ -347,8 +382,34 @@ export function CasesPage() {
           </Alert>
         </div>
       )}
-      {(cloneError || bulkResult || calibrationResult || undoReport || (latestBatch && latestBatch.status === 'active')) && (
+      {(cloneError ||
+        bulkResult ||
+        calibrationResult ||
+        undoReport ||
+        (latestBatch && latestBatch.status === 'active') ||
+        (attention && attention.overdueCount > 0)) && (
         <div className="banner" ref={noticeRef} tabIndex={-1} aria-label="用例操作反馈">
+          {attention && attention.overdueCount > 0 && (
+            <Alert
+              type="warning"
+              action={
+                <Button variant="small" onClick={() => update('calibration', 'pending')}>
+                  筛选待校准用例
+                </Button>
+              }
+            >
+              {overdueCalibrationNotice(attention)}
+              <span className="muted text-sm">
+                {' '}
+                最久未校准：
+                {attention.overdue
+                  .slice(0, 3)
+                  .map((item) => `${item.title}（${item.owner || '未指定责任人'} · ${item.ageDays} 天）`)
+                  .join('、')}
+                {attention.overdueCount > 3 ? ` 等 ${attention.overdueCount} 条` : ''}
+              </span>
+            </Alert>
+          )}
           {calibrationResult && (
             <Alert
               type={calibrationResult.failed.length || calibrationResult.recordError ? 'warning' : 'success'}
@@ -743,6 +804,9 @@ export function CasesPage() {
           onApplied={onCalibrationApplied}
         />
       )}
+      {historyOpen && (
+        <CalibrationHistory batches={calibrationBatches} onClose={() => setHistoryOpen(false)} />
+      )}
       {bulkDelete && (
         <Modal title="批量删除用例" onClose={() => setBulkDelete(false)} busy={bulk.busy}>
           <Alert type="warning">
@@ -873,6 +937,7 @@ function CaseSide({
         <RailFacts
           items={[
             ['优先级', <Badge value={item.priority} />],
+            ['责任人', item.owner ? item.owner : <span className="muted">未指定</span>],
             ['类型', <Badge>{item.type}</Badge>],
             ['执行方式', <Badge>{automationLabel(item.automation)}</Badge>],
             ['断言 / 提取', `${item.assertions.length} / ${item.extract.length}`],
@@ -1213,6 +1278,10 @@ export function CaseDetail() {
                 <dd>
                   <Badge value={item.priority} />
                 </dd>
+              </div>
+              <div>
+                <dt>责任人</dt>
+                <dd>{item.owner ? item.owner : <span className="muted">未指定</span>}</dd>
               </div>
               <div>
                 <dt>类型</dt>

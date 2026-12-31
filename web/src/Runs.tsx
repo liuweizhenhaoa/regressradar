@@ -8,6 +8,7 @@ import {
   crossPlatformParamsForRun,
   hasCrossPlatformContext,
 } from './crossPlatform.ts';
+import { DefectDialog } from './DefectDialog';
 import { QuickRun } from './QuickRun';
 import { PreflightNotice, usePreflight } from './preflight';
 import {
@@ -29,6 +30,7 @@ import {
   assertionLabel,
   assertionChangeLabel,
   displayResultError,
+  plainFailureSummary,
   RUN_PAGE_SIZES,
 } from './domain';
 import { useAction, useData, useStore } from './store';
@@ -51,7 +53,8 @@ import {
   useBackToList,
   useSelection,
 } from './ui';
-import type { Result, ResultAssertion, Run, RunDiff, RunDiffAssertionChange, RunPage, RunSummary } from './types';
+import type { FailureTriageItem } from './domain';
+import type { DefectRecord, Result, ResultAssertion, Run, RunDiff, RunDiffAssertionChange, RunPage, RunSummary } from './types';
 
 function assertionValue(value: unknown): string {
   if (typeof value === 'string') return value;
@@ -944,6 +947,8 @@ function ResultView({
   const assertions = result.assertions || [];
   const passedCount = assertions.filter((a) => a.passed).length;
   const hint = resultHint(result);
+  // 失败摘要人话化：把断言失败翻译成哪类问题、哪个字段、期望与实际；契约漂移仍以漂移诊断为主。
+  const plainSummary = result.status === 'failed' && !result.contractHint ? plainFailureSummary(result) : '';
   // 默认全部收起：失败步骤只在用户点击（或从「首个失败」定位）时展开，列表保持可扫。
   const [openStep, setOpenStep] = useState<string | null>(null);
   const toggleStep = (id: string, isOpen: boolean) => setOpenStep((prev) => (isOpen ? id : prev === id ? null : prev));
@@ -986,6 +991,12 @@ function ResultView({
       <div className="details-content result-body stack">
         {result.error && <Alert>{displayResultError(result.error)}</Alert>}
         {result.contractHint && <Alert type="warning">{result.contractHint}</Alert>}
+        {plainSummary && (
+          <p className="text-sm wrap" aria-label="失败摘要">
+            <strong>失败摘要：</strong>
+            {plainSummary}
+          </p>
+        )}
         {result.skipReason && <p className="text-sm muted wrap">{result.skipReason}</p>}
         <div className="inline text-sm result-source">
           {result.caseId ? (
@@ -1086,6 +1097,9 @@ export function RunDetail() {
   const [diff, setDiff] = useState<RunDiff | null>(null);
   const [diffError, setDiffError] = useState('');
   const [diffBusy, setDiffBusy] = useState(false);
+  const [drafting, setDrafting] = useState('');
+  const [defects, setDefects] = useState<DefectRecord[]>([]);
+  const [defectTarget, setDefectTarget] = useState<FailureTriageItem | null>(null);
   // 重试继承原环境快照：预检必须对准快照地址而非当前环境配置（覆盖探测不写环境摘要）。
   // 环境记录已删或快照无地址时跳过预检，仅提示不阻断重试。
   const retrySnapshotBaseUrl = run?.retryEnvironment?.baseUrl || '';
@@ -1180,6 +1194,21 @@ export function RunDetail() {
       clearTimeout(timer);
     };
   }, [id, reload, refresh]);
+  useEffect(() => {
+    const runId = run?.id;
+    if (!runId) return;
+    let active = true;
+    api<{ items: DefectRecord[] }>(`/defects?runId=${encodeURIComponent(runId)}`)
+      .then((next) => {
+        if (active) setDefects(next.items || []);
+      })
+      .catch(() => {
+        if (active) setDefects([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [run?.id]);
   if (!run)
     return error ? (
       <div className="stack">
@@ -1205,7 +1234,39 @@ export function RunDetail() {
   const change = run.changeId ? data.changes.find((c) => c.id === run.changeId) : undefined;
   const runEnv = data.environments.find((e) => e.id === run.environmentId);
   const failure = firstFailure(run.results);
-  const triage = triageFailures(run.results);
+  const triage = triageFailures(run.results, run);
+  const runId = run.id;
+  // 从历史失败样本生成用例草稿：请求复用源用例，断言取自该次响应并入待校准清单。
+  async function draftFromFailure(item: { resultId: string; stepId?: string }) {
+    const key = item.resultId + (item.stepId || '');
+    if (drafting) return;
+    setDrafting(key);
+    try {
+      const created = await mutate<{ id: string; title: string }>('/cases/drafts/from-failure', {
+        runId,
+        resultId: item.resultId,
+        ...(item.stepId ? { stepId: item.stepId } : {}),
+      });
+      notify(`已生成用例草稿「${created.title}」，可在用例库筛选「待校准」查看并校准`);
+    } catch (e) {
+      notify(errorMessage(e), 'error');
+    } finally {
+      setDrafting('');
+    }
+  }
+  const defectFor = (item: { resultId: string; stepId?: string }) =>
+    defects.find((defect) => defect.resultId === item.resultId && (defect.stepId || '') === (item.stepId || ''));
+  function defectCreated(defect: DefectRecord) {
+    setDefects((previous) => [defect, ...previous.filter((entry) => entry.id !== defect.id)]);
+    setDefectTarget(null);
+    if (defect.status === 'pushed') {
+      notify(`已建缺陷单${defect.externalKey ? ' ' + defect.externalKey : ''}（回执 HTTP ${defect.receipt?.statusCode ?? '—'}）`);
+    } else if (defect.status === 'push-failed') {
+      notify(`缺陷单已保存，但推送失败：${defect.receipt?.message || '请稍后重推'}`, 'error');
+    } else {
+      notify('缺陷单已保存到本地；配置推送通道后可重推。');
+    }
+  }
   const driftCaseIds = [...new Set(triage.drift.map((item) => item.caseId).filter((v): v is string => !!v))];
   const failureReason = failure
     ? displayResultError(
@@ -1620,16 +1681,19 @@ export function RunDetail() {
                       {driftCaseIds[0] && <Link to={`/cases/${driftCaseIds[0]}`}>去用例库校准 →</Link>}
                     </div>
                     {triage.drift.map((item, i) => (
-                      <div key={i} className="inline text-sm">
-                        {item.caseId ? <Link to={`/cases/${item.caseId}`}>{item.name}</Link> : <span className="wrap">{item.name}</span>}
+                      <div key={i} className="stack" style={{ gap: 2 }}>
+                        <div className="inline text-sm">
+                          {item.caseId ? <Link to={`/cases/${item.caseId}`}>{item.name}</Link> : <span className="wrap">{item.name}</span>}
+                          <Button variant="small" onClick={() => jumpToResult(item.resultId, item.stepId)}>
+                            定位结果
+                          </Button>
+                          {item.repro && <CopyButton small label="复制复现命令" text={item.repro} />}
+                        </div>
                         {item.hint && (
-                          <span className="result-hint" title={item.hint}>
+                          <span className="result-hint text-sm" title={item.hint}>
                             {item.hint}
                           </span>
                         )}
-                        <Button variant="small" onClick={() => jumpToResult(item.resultId, item.stepId)}>
-                          定位结果
-                        </Button>
                       </div>
                     ))}
                   </div>
@@ -1649,16 +1713,41 @@ export function RunDetail() {
                       没有契约漂移诊断的失败按真实回归处理：定位断言差异 → 检查本次变更与源用例，修复后重跑验证。
                     </p>
                     {triage.business.map((item, i) => (
-                      <div key={i} className="inline text-sm">
-                        {item.caseId ? <Link to={`/cases/${item.caseId}`}>{item.name}</Link> : <span className="wrap">{item.name}</span>}
-                        {item.hint && (
-                          <span className="result-hint" title={item.hint}>
-                            {item.hint}
+                      <div key={i} className="stack" style={{ gap: 2 }}>
+                        <div className="inline text-sm">
+                          {item.caseId ? <Link to={`/cases/${item.caseId}`}>{item.name}</Link> : <span className="wrap">{item.name}</span>}
+                          <Button variant="small" onClick={() => jumpToResult(item.resultId, item.stepId)}>
+                            定位结果
+                          </Button>
+                          <Button
+                            variant="small"
+                            busy={drafting === item.resultId + (item.stepId || '')}
+                            title="复用源用例请求，断言取自本次失败响应并标为待校准，进入用例库待校准清单"
+                            onClick={() => void draftFromFailure(item)}
+                          >
+                            存为用例草稿
+                          </Button>
+                          <Button
+                            variant="small"
+                            title="按本次失败生成缺陷单；配置推送通道后推送到 Jira/禅道 并回显外部单号与回执"
+                            onClick={() => setDefectTarget(item)}
+                          >
+                            建缺陷单
+                          </Button>
+                          {item.repro && <CopyButton small label="复制复现命令" text={item.repro} />}
+                        </div>
+                        {(item.plain || item.hint) && (
+                          <span className="result-hint text-sm" title={item.hint || item.plain}>
+                            {item.plain || item.hint}
                           </span>
                         )}
-                        <Button variant="small" onClick={() => jumpToResult(item.resultId, item.stepId)}>
-                          定位结果
-                        </Button>
+                        {defectFor(item) && (
+                          <span className="result-hint text-sm">
+                            缺陷单：
+                            {defectFor(item)!.externalKey || (defectFor(item)!.status === 'push-failed' ? '已保存 · 推送失败' : '已保存（本地）')}
+                            {defectFor(item)!.receipt?.message ? ` · ${defectFor(item)!.receipt!.message}` : ''}
+                          </span>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -1684,16 +1773,19 @@ export function RunDetail() {
                       <Link to="/environments">核对执行环境 →</Link>
                     </div>
                     {triage.execution.map((item, i) => (
-                      <div key={i} className="inline text-sm">
-                        {item.caseId ? <Link to={`/cases/${item.caseId}`}>{item.name}</Link> : <span className="wrap">{item.name}</span>}
-                        {item.hint && (
-                          <span className="result-hint" title={item.hint}>
-                            {item.hint}
+                      <div key={i} className="stack" style={{ gap: 2 }}>
+                        <div className="inline text-sm">
+                          {item.caseId ? <Link to={`/cases/${item.caseId}`}>{item.name}</Link> : <span className="wrap">{item.name}</span>}
+                          <Button variant="small" onClick={() => jumpToResult(item.resultId, item.stepId)}>
+                            定位结果
+                          </Button>
+                          {item.repro && <CopyButton small label="复制复现命令" text={item.repro} />}
+                        </div>
+                        {(item.plain || item.hint) && (
+                          <span className="result-hint text-sm" title={item.hint || item.plain}>
+                            {item.plain || item.hint}
                           </span>
                         )}
-                        <Button variant="small" onClick={() => jumpToResult(item.resultId, item.stepId)}>
-                          定位结果
-                        </Button>
                       </div>
                     ))}
                   </div>
@@ -1865,6 +1957,18 @@ export function RunDetail() {
             </Button>
           </div>
         </Modal>
+      )}
+      {defectTarget && (
+        <DefectDialog
+          runId={run.id}
+          runName={run.name}
+          batchNo={run.batchNo}
+          environmentId={run.environmentId}
+          environmentName={runEnv?.name}
+          item={defectTarget}
+          onClose={() => setDefectTarget(null)}
+          onCreated={defectCreated}
+        />
       )}
       {rerun && (
         <QuickRun
