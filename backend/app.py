@@ -33,8 +33,8 @@ from backend.case_import import CaseImportError, parse_cases
 from backend.schemas import (AnalyzeInput, CalibrationBatchInput, CaseDraftFromFailureInput, CaseImportInput, CaseInput, CiGateInput, CleanupInput, DefectChannelInput, DefectCreateInput, ENTITY_SCHEMAS,
                              EnvironmentBulkUpdateInput, EnvironmentInput, GitDiffInput, OpenApiImportInput,
                              PostmanImportInput, PruneInput, QuickRequestInput, RunInput, ScenarioInput,
-                             SECRET_REFERENCE, SettingsInput, SuiteRunInput, SystemInput, TrafficDraftInput,
-                             sensitive_browser_step)
+                             QuarantineInput, SECRET_REFERENCE, SettingsInput, SuiteRunInput, SystemInput,
+                             TrafficDraftInput, sensitive_browser_step)
 from backend.examples import apply_demo_project, create_demo_order, demo_order
 from backend.maintenance import apply_plan, build_plan as plan_cleanup
 from backend.store import Store, timestamp
@@ -1197,9 +1197,24 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
             'repoPath': diff.get('repoPath'), 'range': diff.get('range'),
             'changedFiles': plan['changedFiles'], 'fileCount': diff.get('fileCount', len(files)),
             'matchedModules': plan['matchedModules'], 'dependentModules': plan['dependentModules'],
-            'caseCount': len(plan['caseIds']), 'caseIds': plan['caseIds'], 'run': None, 'gateId': None,
+            'caseCount': len(plan['caseIds']), 'caseIds': plan['caseIds'],
+            'quarantinedCount': len(plan['quarantinedCaseIds']),
+            'quarantinedCaseIds': plan['quarantinedCaseIds'],
+            'run': None, 'gateId': None,
         }
+        quarantine_note = ''
+        if plan['quarantinedCaseIds']:
+            names = [next((c.get('title') or c['id'] for c in cases if c['id'] == q), q)
+                     for q in plan['quarantinedCaseIds'][:3]]
+            quarantine_note = ('另有 %d 条已隔离（flaky）用例未纳入本次门禁：%s%s。'
+                               % (len(plan['quarantinedCaseIds']), '、'.join(names),
+                                  ' 等' if len(plan['quarantinedCaseIds']) > 3 else ''))
         if not plan['caseIds']:
+            if plan['quarantinedCaseIds']:
+                return {**base, 'decision': 'pass', 'reason': 'quarantined-only',
+                        'message': ('受影响的 %d 条用例均已隔离（flaky），未执行即放行；建议先解除隔离或复跑确认后再合并。'
+                                    % len(plan['quarantinedCaseIds'])),
+                        'environmentId': None}
             reason = 'no-affected-cases' if plan['changedFiles'] else 'no-changes'
             message = ('变更文件未匹配到任何可自动执行的用例，门禁放行。' if plan['changedFiles']
                        else '变更范围内没有文件改动，门禁放行。')
@@ -1217,7 +1232,7 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
                                     % (names, ' 等' if len(candidates) > 5 else ''))
         if payload.dryRun:
             return {**base, 'decision': 'planned', 'reason': 'dry-run', 'environmentId': environment_id,
-                    'message': '演练模式：未创建执行，仅返回受影响范围与将使用的环境。'}
+                    'message': ('演练模式：未创建执行，仅返回受影响范围与将使用的环境。' + quarantine_note)}
         stamp = datetime.now(timezone.utc)
         run_input = RunInput(
             name=(payload.name or ('PR 门禁 · %s...%s' % (payload.baseRef, payload.headRef or '工作区')))[:500],
@@ -1247,10 +1262,12 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
                 decision, reason, message = 'timeout', 'still-running', '等待执行结束超时，任务仍在后台运行；可用 runId 继续查询结果。'
         final = _run(store, run_id)
         status = final.get('status')
+        message = message + (quarantine_note if decision == 'pass' else '')
         record = {'id': uuid.uuid4().hex, 'createdAt': timestamp(), 'repoPath': diff.get('repoPath'),
                   'range': diff.get('range'), 'baseRef': payload.baseRef, 'headRef': payload.headRef,
                   'changedFiles': plan['changedFiles'], 'matchedModules': plan['matchedModules'],
                   'dependentModules': plan['dependentModules'], 'caseIds': plan['caseIds'],
+                  'quarantinedCaseIds': plan['quarantinedCaseIds'],
                   'environmentId': environment_id, 'runId': run_id, 'batchNo': run.get('batchNo'),
                   'decision': decision, 'reason': reason, 'message': message,
                   'runStatus': status, 'finishedAt': final.get('finishedAt'),
@@ -1468,7 +1485,7 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
         window = max(2, min(50, limit))
         window_days = max(1, min(365, days)) if days is not None else None
         cutoff = datetime.now(timezone.utc) - timedelta(days=window_days) if window_days is not None else None
-        cases = {c['id'] for c in store.list('cases')}
+        cases = {c['id']: c for c in store.list('cases')}
         history = {}
         considered = 0
         for run in store.iter_runs(statuses=('passed', 'failed', 'error')):
@@ -1519,10 +1536,32 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
                     'lastRunId': records[-1][2]}
             if contract_flips:
                 item['contractFlips'] = contract_flips
+            item['quarantined'] = bool(cases.get(case_id, {}).get('quarantined'))
             items[case_id] = item
         if window_days is None:
             return {'limit': window, 'runsConsidered': considered, 'items': items}
         return {'windowDays': window_days, 'runsConsidered': considered, 'items': items}
+
+    @application.post('/api/cases/{identifier}/quarantine')
+    async def quarantine_case(identifier: str, payload: QuarantineInput, request: Request):
+        """flaky 隔离开关：隔离后用例不再进入 PR 门禁（套件与手动执行不受影响）。
+
+        隔离记录 quarantinedAt 与可选原因 quarantineNote；解除时一并清除，
+        便于 UI 区分「从未隔离」与「已解除隔离」。
+        """
+        store = request.app.state.store
+        case = _required(store, 'cases', identifier, 404)
+        async with request.app.state.mutation_lock:
+            record = {**case, 'quarantined': payload.quarantined}
+            if payload.quarantined:
+                record['quarantinedAt'] = timestamp()
+                if payload.note:
+                    record['quarantineNote'] = payload.note
+            else:
+                record.pop('quarantinedAt', None)
+                record.pop('quarantineNote', None)
+            saved = store.put('cases', record)
+        return _public(store, saved)
 
     @application.get('/api/cases/attention')
     async def case_attention(request: Request, staleDays: int = Query(14, ge=1, le=365)):

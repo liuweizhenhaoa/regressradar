@@ -189,7 +189,7 @@ def test_days_window_filters_old_runs_and_ignores_limit(tmp_path):
         assert payload == {'windowDays': 7, 'runsConsidered': 2,
                            'items': {'a': dict(executions=2, passed=1, failed=1, passRate=0.5, flips=1,
                                                flaky=False, recent=['passed', 'failed'],
-                                               lastStatus='passed', lastRunId='r4')}}
+                                               lastStatus='passed', lastRunId='r4', quarantined=False)}}
         assert client.get('/api/cases/stability?days=7&limit=2').json()['runsConsidered'] == 2
         wide = client.get('/api/cases/stability?days=30').json()
         assert wide['windowDays'] == 30 and wide['runsConsidered'] == 4

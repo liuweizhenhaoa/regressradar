@@ -17,7 +17,7 @@ import {
 } from './domain';
 import type { CoverageStat } from './domain';
 import type { CaseStability, CoverageGaps, MetricsTrends } from './types';
-import { useData } from './store';
+import { useData, useStore } from './store';
 import { CapabilitySide } from './Systems';
 import { Alert, Badge, Button, DetailSide, Empty, Loading, PageHeader, Panel, RailFacts, SelectField, useSelection } from './ui';
 
@@ -31,6 +31,8 @@ interface CoverageResponse {
 
 export function CoveragePage() {
   const data = useData();
+  const { mutate, notify } = useStore();
+  const [quarantineBusy, setQuarantineBusy] = useState('');
   const [params, setParams] = useSearchParams();
   const [capSel, selectCap] = useSelection();
   const capFocus = capSel ? data.modules.find((m) => m.id === capSel) : undefined;
@@ -38,6 +40,18 @@ export function CoveragePage() {
   const systemId = params.get('system') || '';
   const domainId = params.get('domain') || '';
   const environmentId = params.get('environment') || '';
+  async function toggleQuarantine(caseId: string, quarantined: boolean, title: string) {
+    if (quarantineBusy) return;
+    setQuarantineBusy(caseId);
+    try {
+      await mutate(`/cases/${caseId}/quarantine`, { quarantined: !quarantined });
+      notify(quarantined ? `已解除隔离：${title}` : `已隔离：${title}（不再进入 PR 门禁）`);
+    } catch (err) {
+      notify(errorMessage(err));
+    } finally {
+      setQuarantineBusy('');
+    }
+  }
   const gapsOnly = params.get('view') !== 'all';
   const update = (values: Record<string, string>) =>
     setParams(
@@ -692,16 +706,23 @@ export function CoveragePage() {
                               <th>通过率</th>
                               <th>通过/失败切换</th>
                               <th>最近状态</th>
+                              <th>操作</th>
                             </tr>
                           </thead>
                           <tbody>
                             {board.map(({ caseId, stat }) => {
                               const item = data.cases.find((c) => c.id === caseId);
+                              const quarantined = item?.quarantined ?? stat.quarantined ?? false;
                               return (
                                 <tr key={caseId}>
                                   <td>
                                     {item ? <Link to={`/cases/${caseId}`}>{item.title}</Link> : <span className="mono">{caseId}</span>}
                                     {stat.flaky && <Badge value="failed">不稳定 · 失败先复跑</Badge>}
+                                    {quarantined && (
+                                      <span className="tag" title={item?.quarantineNote || '已隔离：不进入 PR 门禁，避免不稳定用例拦合并'}>
+                                        已隔离
+                                      </span>
+                                    )}
                                   </td>
                                   <td>{stat.executions}</td>
                                   <td>{Math.round(stat.passRate * 100)}%</td>
@@ -713,6 +734,15 @@ export function CoveragePage() {
                                   </td>
                                   <td>
                                     <Badge value={stat.lastStatus} />
+                                  </td>
+                                  <td>
+                                    <Button
+                                      variant="small"
+                                      busy={quarantineBusy === caseId}
+                                      onClick={() => void toggleQuarantine(caseId, quarantined, item?.title || caseId)}
+                                    >
+                                      {quarantined ? '解除隔离' : '隔离'}
+                                    </Button>
                                   </td>
                                 </tr>
                               );

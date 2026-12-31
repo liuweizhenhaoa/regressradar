@@ -6,6 +6,7 @@
 - 依赖受影响能力的下游能力（`module.dependencies` 指向上游，传递闭包）一并受影响；
 - 只选在用系统（未归档）里可自动执行的用例（http/postman/browser，且非 MANUAL/UNIT）；
 - 归档系统、用例与变更无关时不进入门禁范围。
+- 已隔离（flaky，`quarantined=True`）的用例不进入门禁执行，单独计入 `quarantinedCaseIds`。
 """
 from __future__ import annotations
 
@@ -98,14 +99,17 @@ def plan_gate(files, modules, cases, systems):
                 'via': sorted({dep for dep in module.get('dependencies') or [] if dep in affected_ids}),
             })
     dependents.sort(key=lambda item: (item['moduleName'], item['moduleId']))
-    case_ids = [case['id'] for case in cases
-                if case.get('systemId') in active_ids
-                and case.get('moduleId') in affected_ids
-                and case_executable(case)]
+    executable = [case for case in cases
+                  if case.get('systemId') in active_ids
+                  and case.get('moduleId') in affected_ids
+                  and case_executable(case)]
+    # flaky 隔离：已隔离用例不进入门禁执行，单独回报，避免不稳定用例拦合并。
+    quarantined = [case for case in executable if case.get('quarantined')]
     return {
         'changedFiles': list(files), 'matchedModules': direct,
         'dependentModules': dependents, 'moduleIds': sorted(affected_ids),
-        'caseIds': case_ids,
+        'caseIds': [case['id'] for case in executable if not case.get('quarantined')],
+        'quarantinedCaseIds': [case['id'] for case in quarantined],
     }
 
 

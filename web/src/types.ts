@@ -142,6 +142,10 @@ export interface TestCase {
   itemId?: string;
   /** 数据驱动：同一用例按数据集展开成多次执行，每组入参覆盖同名环境变量。 */
   datasets?: DatasetRow[];
+  /** flaky 隔离：隔离后不再进入 PR 门禁（套件与手动执行不受影响）。 */
+  quarantined?: boolean;
+  quarantinedAt?: string;
+  quarantineNote?: string;
 }
 export interface ScenarioStep {
   caseId: string;
@@ -388,6 +392,8 @@ export interface CaseStability {
   recent: string[];
   lastStatus: string;
   lastRunId: string;
+  /** 该用例当前是否处于 flaky 隔离状态（不在榜单也能对照）。 */
+  quarantined?: boolean;
 }
 // 稳定性聚合口径回显：默认 limit 模式；days 时间窗模式带 windowDays（忽略 limit）。
 export interface CaseStabilityMeta {

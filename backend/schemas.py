@@ -218,6 +218,8 @@ class CaseInput(Entity):
     itemId: OptionalIdentifier = None
     skipWhen: Optional[SkipWhenInput] = None
     datasets: List[DatasetRowInput] = Field(default_factory=list, max_length=50)
+    # flaky 隔离：置为 True 后不再进入 PR 门禁（避免不稳定用例拦合并）；执行与套件不受影响。
+    quarantined: bool = False
 
     @model_validator(mode='after')
     def supported_executor(self):
@@ -355,6 +357,12 @@ class SuiteRunInput(Input):
     failFast: Optional[bool] = None
     batchNo: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)]] = None
     name: Optional[Text] = None
+
+
+class QuarantineInput(Input):
+    """flaky 隔离开关：quarantined=True 隔离（可附原因），False 解除并清掉痕迹。"""
+    quarantined: bool
+    note: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)]] = None
 
 
 class TrafficDraftInput(Input):

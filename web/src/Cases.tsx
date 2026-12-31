@@ -609,6 +609,11 @@ export function CasesPage() {
                                 不稳定 · 失败先复跑
                               </span>
                             )}
+                            {c.quarantined && (
+                              <span className="tag" title={c.quarantineNote || '已隔离：不进入 PR 门禁，避免不稳定用例拦合并'}>
+                                已隔离
+                              </span>
+                            )}
                             {c.tags.map((t) => (
                               <span className="tag" key={t}>
                                 {t}

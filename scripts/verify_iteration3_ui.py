@@ -319,6 +319,51 @@ def main():
                         report['screenshots'].append(str(ROOT / 'artifacts' / 'iteration3-demo-project-overview-1440-light.png'))
                         fresh.close()
                 probe('overview_onboarding_loads_demo_and_opens_suites')
+
+                # 11) flaky 隔离：覆盖看板不稳定榜出现翻转用例，隔离后带标记且门禁排除，解除后恢复。
+                from sqlalchemy import insert as _insert
+                now_stamp = datetime.now(timezone.utc).isoformat()
+                flip_target = cases[0]
+                flip_other = cases[1]
+                for seq, (status_a, status_b, run_status) in enumerate(
+                        [('passed', 'passed', 'passed'), ('failed', 'passed', 'failed'),
+                         ('passed', 'passed', 'passed'), ('passed', 'failed', 'failed'),
+                         ('failed', 'passed', 'failed'), ('passed', 'passed', 'passed')], start=1):
+                    run_id = 'flip-%d' % seq
+                    results = [
+                        {'id': run_id + '-a', 'caseId': flip_target['id'], 'name': flip_target['title'],
+                         'status': status_a, 'assertions': []},
+                        {'id': run_id + '-b', 'caseId': flip_other['id'], 'name': flip_other['title'],
+                         'status': status_b, 'assertions': []},
+                    ]
+                    run = {'id': run_id, 'name': '翻转历史 %d' % seq, 'status': run_status,
+                           'environmentId': environment['id'], 'createdAt': now_stamp, 'startedAt': now_stamp,
+                           'finishedAt': now_stamp, 'cancelRequested': False,
+                           'stats': {'total': 2, 'passed': sum(r['status'] == 'passed' for r in results),
+                                     'failed': sum(r['status'] == 'failed' for r in results),
+                                     'blocked': 0, 'skipped': 0},
+                           'caseIds': [flip_target['id'], flip_other['id']], 'scenarioIds': [],
+                           'snapshot': {}, 'logs': [], 'results': results}
+                    with store.engine.begin() as conn:
+                        conn.execute(_insert(store.jobs).values(id=run_id, status=run_status,
+                                                                payload=store._encode(run), created=seq, cancel=0))
+                goto('/coverage')
+                flaky_panel = page.locator('.panel', has_text='不稳定用例榜')
+                flip_row = flaky_panel.locator('tbody tr', has_text='查询订单列表')
+                expect(flip_row).to_be_visible()
+                expect(flip_row).to_contain_text('不稳定 · 失败先复跑')
+                flip_row.get_by_role('button', name='隔离', exact=True).click()
+                expect(flip_row).to_contain_text('已隔离')
+                expect(flip_row.get_by_role('button', name='解除隔离', exact=True)).to_be_visible()
+                quarantined_case = next(c for c in client.get('/api/cases').json() if c['id'] == flip_target['id'])
+                assert quarantined_case['quarantined'] is True and quarantined_case['quarantinedAt']
+                shot('iteration3-flaky-quarantine-1440-light.png')
+                flip_row.get_by_role('button', name='解除隔离', exact=True).click()
+                expect(flip_row.get_by_role('button', name='隔离', exact=True)).to_be_visible()
+                expect(flip_row.locator('.tag', has_text='已隔离')).to_have_count(0)
+                cleared_case = next(c for c in client.get('/api/cases').json() if c['id'] == flip_target['id'])
+                assert cleared_case['quarantined'] is False
+                probe('flaky_quarantine_toggle_from_coverage_board')
                 browser.close()
     report['ok'] = (all(report['probes'].values()) and not report['pageErrors']
                     and not report['consoleErrors'] and not report['httpErrors'])
