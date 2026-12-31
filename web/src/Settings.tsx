@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Building2, DatabaseBackup, KeyRound, Save, ShieldCheck, Trash2, UserRound } from 'lucide-react';
 import { api } from './api';
 import { DefectChannelSettings } from './DefectChannelSettings';
+import { SelfCheckPanel } from './SelfCheck';
 import { editSnapshot } from './editingSafety';
 import type { Settings } from './types';
 import { useAction, useData, useStore } from './store';
@@ -188,6 +189,7 @@ export function SettingsPage() {
             </fieldset>
           </form>
         </Panel>
+        <SelfCheckPanel />
         <DefectChannelSettings />
         <details className="details">
           <summary>运维与企业集成</summary>

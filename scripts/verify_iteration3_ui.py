@@ -364,6 +364,18 @@ def main():
                 cleared_case = next(c for c in client.get('/api/cases').json() if c['id'] == flip_target['id'])
                 assert cleared_case['quarantined'] is False
                 probe('flaky_quarantine_toggle_from_coverage_board')
+
+                # 12) 自监控面板：设置页显示队列与巡检摘要，套件到期与未启用执行器给出中文告警。
+                goto('/settings')
+                selfcheck = page.locator('.panel', has_text='自监控')
+                expect(selfcheck).to_be_visible()
+                expect(selfcheck).to_contain_text('服务正常')
+                expect(selfcheck).to_contain_text('执行队列')
+                expect(selfcheck).to_contain_text('定时巡检')
+                expect(selfcheck.get_by_role('button', name='刷新')).to_be_visible()
+                expect(selfcheck.get_by_text('检查时间：', exact=False)).to_be_visible()
+                shot('iteration3-selfcheck-settings-1440-light.png')
+                probe('selfcheck_panel_visible_in_settings')
                 browser.close()
     report['ok'] = (all(report['probes'].values()) and not report['pageErrors']
                     and not report['consoleErrors'] and not report['httpErrors'])
