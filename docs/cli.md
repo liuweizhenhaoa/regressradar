@@ -55,6 +55,10 @@ bin/radarctl cancel <runId>
 bin/radarctl quick --env 4e9f674e7e1552918d57c94dbe20fe8b \
     --url http://host.docker.internal:18080/actuator/health
 bin/radarctl coverage --days 7
+
+# mock 录制流量 → 「断言待校验」骨架用例草稿（HAR 或录制数组，敏感请求头自动剔除）
+bin/radarctl import-traffic --system <systemId> --module <moduleId> --file capture.har
+bin/radarctl import-traffic --system <systemId> --text '{"log":{"entries":[...]}}'
 ```
 
 ## 域语义备忘
@@ -67,7 +71,7 @@ bin/radarctl coverage --days 7
 
 ## 范围裁剪（v1 决策）
 
-覆盖闭环核心域：健康/版本、7 类实体列表/详情/创建/全量更新、runs 执行/等待/报告（json/md/html）/重试/取消、quick 即席请求、coverage 统计。
+覆盖闭环核心域：健康/版本、7 类实体列表/详情/创建/全量更新、runs 执行/等待/报告（json/md/html）/重试/取消、quick 即席请求、coverage 统计、gate 合并门禁（调用端算 changedFiles）、import-traffic 录制流量草稿。
 **未包装**（留待后续）：导入（cases/postman/openapi，含 preview）、git/diff、analyze、settings PUT（AI 配置）、environments/bulk-update、cases/last-run、bootstrap 全量快照、clone。
 理由：日常自动化只需"跑批 + 查报告 + 管运行 + 即席探测"；导入/分析/AI 配置属低频作者操作，前端与既有脚本（run_regression.py、provision_*）成熟，先不硬凑。
 与既有脚本关系：`scripts/closedloop.sh`（统一闭环编排）与 `run_regression.py`（回归入口）保持不变；radarctl 是平台级通用 CLI，闭环编排内部仍走 radar_suite，二者共享同一封装不重复造轮子。

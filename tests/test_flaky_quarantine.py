@@ -1,4 +1,6 @@
 """flaky 隔离：隔离端点、门禁排除已隔离用例、stability 榜带隔离标记。"""
+from pathlib import Path
+
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
@@ -126,3 +128,84 @@ def test_stability_reports_quarantined_flag(tmp_path):
         report = client.get('/api/cases/stability').json()
         assert report['items'][item['id']]['quarantined'] is True
         assert report['items'][other['id']]['quarantined'] is False
+
+
+def test_cli_import_traffic_posts_and_reports(tmp_path):
+    """import-traffic 子命令：--file 读取后 POST 草稿端点，人类输出含跳过与明细；缺来源报用法错误。"""
+    import importlib.machinery
+    import importlib.util
+    import json as json_module
+    import socket
+    import threading
+    import time
+
+    import uvicorn
+
+    script = Path(__file__).resolve().parents[1] / 'bin' / 'radarctl'
+    loader = importlib.machinery.SourceFileLoader('radarctl_traffic_cli', str(script))
+    spec = importlib.util.spec_from_loader('radarctl_traffic_cli', loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+
+    app = create_app(Config(data_dir=tmp_path / 'data', run_worker=False))
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=port, log_level='error'))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    for _ in range(100):
+        if server.started:
+            break
+        time.sleep(0.05)
+    assert server.started
+    try:
+        client = TestClient(app, base_url='http://127.0.0.1:%d' % port)
+        with client:
+            system = client.post('/api/systems', json={'name': '订单系统', 'code': 'cli-traffic'}).json()
+            har = tmp_path / 'capture.har'
+            har.write_text(json_module.dumps({'log': {'entries': [
+                {'request': {'method': 'GET', 'url': 'https://mock.local/api/orders/1',
+                             'headers': {'Authorization': 'Bearer cli-secret'}},
+                 'response': {'status': 200, 'body': json_module.dumps({'code': 0, 'data': {'id': '1'}})}},
+                {'request': {'method': 'GET', 'url': ''}, 'response': {'status': 200}},
+            ]}}, ensure_ascii=False), encoding='utf-8')
+
+            class Args:
+                base_url = 'http://127.0.0.1:%d' % port
+                json = False
+                timeout = 10
+                module = None
+                file = str(har)
+                text = None
+
+            args = Args()
+            args.system = system['id']
+
+            import io
+            import contextlib
+            buffer = io.StringIO()
+            with contextlib.redirect_stdout(buffer):
+                code = module.cmd_import_traffic(args)
+            assert code == 0
+            out = buffer.getvalue()
+            assert '已从 1 条录制生成 1 条骨架用例草稿' in out
+            assert '跳过：第 2 条录制缺少请求地址' in out
+            assert 'cli-secret' not in out
+            stored = client.get('/api/cases').json()
+            assert len(stored) == 1 and stored[0]['tags'] == ['录制流量', '断言待校验']
+
+            # 缺少来源：argparse 层拦截（退出码 2），这里直接校验 die 路径。
+            class NoSource(Args):
+                file = None
+            no_source = NoSource()
+            no_source.system = system['id']
+            try:
+                module.cmd_import_traffic(no_source)
+                raised = False
+            except SystemExit as exc:
+                raised = exc.code == 2
+            assert raised
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)

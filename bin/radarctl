@@ -20,6 +20,7 @@
   bin/radarctl quick --env <envId> --url http://host.docker.internal:18080/actuator/health
   bin/radarctl retry <runId> / cancel <runId>
   bin/radarctl gate --repo /path/to/repo --base main --head HEAD --env <envId>
+  bin/radarctl import-traffic --system <systemId> --file capture.har
 """
 from __future__ import annotations
 
@@ -338,6 +339,41 @@ def cmd_gate(args):
     return 2
 
 
+def cmd_import_traffic(args):
+    """把 HAR / mock 录制数组转成「断言待校验」骨架用例草稿（POST /api/cases/drafts/from-traffic）。"""
+    text = None
+    if args.file:
+        try:
+            text = Path(args.file).read_text(encoding='utf-8')
+        except OSError as exc:
+            die('无法读取录制文件 %s: %s' % (args.file, exc), 2)
+        if len(text.encode('utf-8')) > 2_000_000:
+            die('录制文件超过 2MB 上限，请拆分后导入', 1)
+    elif args.text:
+        text = args.text
+    else:
+        die('请提供 --file <录制文件> 或 --text <JSON 文本>', 2)
+    payload = {'systemId': args.system, 'text': text}
+    if args.module:
+        payload['moduleId'] = args.module
+    result = api(args, '/api/cases/drafts/from-traffic', method='POST', payload=payload)
+
+    def human():
+        lines = ['已从 %d 条录制生成 %d 条骨架用例草稿（%s）'
+                 % (result.get('recordings', 0), result.get('created', 0), result.get('message', ''))]
+        for skipped in result.get('skipped') or []:
+            lines.append('  跳过：%s' % skipped)
+        for item in result.get('items') or []:
+            lines.append('  %s  %s %s  断言 %d 条 · 录制 %d 条'
+                         % (item.get('id'), item.get('method'), item.get('url'),
+                            item.get('assertions', 0), item.get('recordings', 0)))
+        lines.append('请先执行一次再在用例库批量校准（移除「断言待校验」标签后才计入验收）。')
+        return '\n'.join(lines)
+
+    emit(args, result, human)
+    return 0
+
+
 def cmd_create(args):
     payload = json.loads(Path(args.file).read_text())
     data = api(args, '/api/' + args.kind, 'POST', payload)
@@ -430,6 +466,13 @@ def build_parser():
     p.add_argument('--name', help='执行名称')
     p.add_argument('--batch', help='逻辑批次（缺省 CI-<时间>）')
 
+    p = sub.add_parser('import-traffic', help='把 HAR / mock 录制数组转成「断言待校验」骨架用例草稿')
+    p.add_argument('--system', required=True, help='目标系统 id')
+    p.add_argument('--module', help='目标能力 id（可选）')
+    group = p.add_mutually_exclusive_group(required=True)
+    group.add_argument('--file', help='录制文件（HAR .har / .json，最大 2MB）')
+    group.add_argument('--text', help='录制内容 JSON 文本（与 --file 二选一）')
+
     p = sub.add_parser('create', help='创建实体（JSON 文件载荷，extra=forbid 严格校验）')
     p.add_argument('kind', choices=ENTITY_KINDS)
     p.add_argument('--file', required=True, help='JSON 载荷文件')
@@ -447,6 +490,7 @@ def main():
     handlers = {'status': cmd_status, 'list': cmd_list, 'get': cmd_get, 'run': cmd_run,
                 'report': cmd_report, 'retry': cmd_retry, 'cancel': cmd_cancel,
                 'quick': cmd_quick, 'coverage': cmd_coverage, 'gate': cmd_gate,
+                'import-traffic': cmd_import_traffic,
                 'create': cmd_create, 'update': cmd_update}
     try:
         return handlers[args.command](args)
