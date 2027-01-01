@@ -231,3 +231,34 @@ def test_cli_local_changed_files_uses_worktree_git(tmp_path):
     assert module.local_changed_files(str(repo), 'main', 'feature/docs') == ['README.md']
     assert module.local_changed_files(str(tmp_path / 'missing'), 'main', 'HEAD') is None
     assert module.local_changed_files(str(repo), '-bad', 'HEAD') is None
+
+
+def test_ci_gates_history_ordering_limit_and_record_shape(tmp_path):
+    """门禁历史页数据契约：倒序、limit 钳制、记录字段完整（前端 /ci/gate 只读消费）。"""
+    app = create_app(Config(data_dir=tmp_path / 'data', run_worker=False))
+    client = TestClient(app, base_url='http://127.0.0.1')
+    with client:
+        _, env, order, _, order_case, _ = _setup(client)
+        for index in range(3):
+            response = client.post('/api/ci/gate', json={
+                'changedFiles': ['orders/app.py'], 'baseRef': 'main', 'headRef': 'feature/%d' % index,
+                'environmentId': env['id'], 'waitSeconds': 0, 'batchNo': 'CI-HIST-%d' % index})
+            assert response.status_code == 200, response.text
+        history = client.get('/api/ci/gates').json()
+        assert history['total'] == 3 and history['limit'] == 20
+        items = history['items']
+        # 倒序：最新一条在前。
+        assert items[0]['batchNo'] == 'CI-HIST-2' and items[2]['batchNo'] == 'CI-HIST-0'
+        record = items[0]
+        # 前端页面消费的字段全部在场。
+        for key in ('id', 'createdAt', 'range', 'changedFiles', 'matchedModules', 'dependentModules',
+                    'caseIds', 'quarantinedCaseIds', 'decision', 'reason', 'message',
+                    'runId', 'batchNo', 'runStatus', 'stats'):
+            assert key in record, key
+        assert record['decision'] == 'pending' and record['runStatus'] == 'queued'
+        assert record['matchedModules'][0]['moduleId'] == order['id']
+        assert record['caseIds'] and order_case['id'] in record['caseIds']
+        limited = client.get('/api/ci/gates?limit=1').json()
+        assert limited['total'] == 3 and len(limited['items']) == 1
+        assert client.get('/api/ci/gates?limit=0').status_code == 422
+        assert client.get('/api/ci/gates?limit=101').status_code == 422

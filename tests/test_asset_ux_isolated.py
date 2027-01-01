@@ -107,6 +107,25 @@ class AssetUX(unittest.TestCase):
         self.stability_queries = []
         self.stability_window_runs = 0
         self.stability_window_items = {}
+        self.gate_requests = []
+        self.gates_failed = False
+        self.gate_items = [
+            dict(id='g1', createdAt='2027-01-01T02:00:00Z', repoPath='/srv/orders', range='main...feature/order',
+                 baseRef='main', headRef='feature/order', changedFiles=['orders/app.py'],
+                 matchedModules=[dict(moduleId='m1', moduleName='查询', systemId='s1',
+                                      paths=['orders/app.py'], files=['orders/app.py'])],
+                 dependentModules=[], caseIds=['c1'], quarantinedCaseIds=[], environmentId='e1',
+                 runId='r1', batchNo='CI-TEST-001', decision='fail', reason='failed',
+                 message='受影响用例未全部通过，门禁拦截；请查看执行详情定位失败用例。',
+                 runStatus='failed', finishedAt='2027-01-01T02:01:00Z',
+                 stats=dict(total=1, passed=0, failed=1, blocked=0)),
+            dict(id='g2', createdAt='2027-01-01T01:00:00Z', repoPath='/srv/orders', range='main...feature/docs',
+                 baseRef='main', headRef='feature/docs', changedFiles=[], matchedModules=[],
+                 dependentModules=[], caseIds=[], quarantinedCaseIds=[], environmentId=None,
+                 runId=None, batchNo=None, decision='pass', reason='no-affected-cases',
+                 message='变更文件未匹配到任何可自动执行的用例，门禁放行。',
+                 runStatus=None, finishedAt=None, stats={}),
+        ]
         self.probes = []
         self.probe_failed = False
         self.probe_ok = True
@@ -214,6 +233,12 @@ class AssetUX(unittest.TestCase):
             if self.hold_imports:
                 self.pending_imports.append((route, body))
                 return
+        elif path == '/api/ci/gates' and request.method == 'GET':
+            self.gate_requests.append(url.query)
+            if self.gates_failed:
+                status, body = 503, {'detail': '夹具暂不可用'}
+            else:
+                body = {'limit': 100, 'total': len(self.gate_items), 'items': self.gate_items}
         elif path.startswith('/api/') or request.method not in ('GET', 'HEAD'):
             self.unexpected.append(request.method + ' ' + path)
             route.abort()
@@ -464,6 +489,51 @@ class AssetUX(unittest.TestCase):
         expect(self.main.get_by_text('期望 200，实际 500', exact=True).first).to_be_visible()
         self.main.get_by_text('断言变化 1', exact=True).click()
         expect(self.main.get_by_text('status：失败 → 通过', exact=True)).to_be_visible()
+
+    def test_gate_history_page_lists_filters_and_details(self):
+        self.go('/ci/gate')
+        expect(self.main.get_by_role('heading', name='门禁记录', exact=True)).to_be_visible()
+        rows = self.main.locator('tbody tr')
+        expect(rows).to_have_count(2)
+        expect(rows.first.get_by_text('main...feature/order', exact=True)).to_be_visible()
+        expect(rows.first.get_by_text('拦截', exact=True)).to_be_visible()
+        expect(rows.first.get_by_text('失败 · 通过 0 / 失败 1 / 共 1', exact=True)).to_be_visible()
+        expect(rows.nth(1).get_by_text('放行', exact=True)).to_be_visible()
+        expect(rows.nth(1).get_by_text('未创建执行', exact=True)).to_be_visible()
+        # 结论筛选：只看拦截。
+        self.main.get_by_role('combobox', name='结论').select_option('fail')
+        expect(rows).to_have_count(1)
+        self.main.get_by_role('button', name='清除筛选', exact=True).click()
+        expect(rows).to_have_count(2)
+        # 关键词按变更文件命中。
+        self.main.get_by_role('textbox', name='搜索').fill('orders/app.py')
+        expect(rows).to_have_count(1)
+        self.main.get_by_role('button', name='清除筛选', exact=True).click()
+        # 行点击 → 右侧详情：结论原因、命中能力、执行入口与变更文件。
+        rows.first.get_by_role('button', name='main...feature/order', exact=True).click()
+        side = self.main.locator('.md-side')
+        expect(side.get_by_text('存在失败用例', exact=True)).to_be_visible()
+        expect(side.get_by_role('link', name='查看执行详情与失败定位')).to_have_attribute('href', '/runs/r1')
+        expect(side.get_by_role('link', name='订单查询成功', exact=True)).to_be_visible()
+        expect(side.get_by_text('orders/app.py', exact=True).first).to_be_visible()
+        self.assertIn('limit=100', self.gate_requests[0])
+
+    def test_gate_history_empty_and_load_failure_recovery(self):
+        self.gate_items = []
+        self.go('/ci/gate')
+        expect(self.main.get_by_role('heading', name='还没有门禁记录')).to_be_visible()
+        self.gates_failed = True
+        self.main.get_by_role('button', name='刷新', exact=True).click()
+        expect(self.main.get_by_text('门禁记录加载失败：夹具暂不可用', exact=False)).to_be_visible()
+        self.gates_failed = False
+        self.gate_items = [dict(id='g3', createdAt='2027-01-01T03:00:00Z', repoPath=None,
+                                range='调用方提供的变更文件', changedFiles=['a.py'], matchedModules=[],
+                                dependentModules=[], caseIds=[], quarantinedCaseIds=[], environmentId=None,
+                                runId=None, batchNo=None, decision='pass', reason='no-changes',
+                                message='变更范围内没有文件改动，门禁放行。', runStatus=None, stats={})]
+        self.main.get_by_role('button', name='重试', exact=True).click()
+        expect(self.main.locator('tbody tr')).to_have_count(1)
+        expect(self.main.get_by_text('范围内没有文件改动', exact=True)).to_be_visible()
 
     def test_cases_progressive_columns_and_actions(self):
         self.go('/cases')

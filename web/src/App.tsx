@@ -23,6 +23,7 @@ import {
   Search,
   Send,
   Settings,
+  ShieldCheck,
   Sun,
   Upload,
 } from 'lucide-react';
@@ -32,6 +33,7 @@ import { CasesPage, CaseDetail } from './Cases';
 import { ChangeDetail, ChangesPage } from './Changes';
 import { CoveragePage } from './Coverage';
 import { EnvironmentsPage } from './Environments';
+import { GatePage } from './GateHistory';
 import { ImpactPage } from './Impact';
 import { ImportPostmanPage } from './ImportPostman';
 import { OverviewPage } from './Overview';
@@ -72,6 +74,7 @@ const nav = [
   { to: '/regression', label: '发起回归', icon: Play },
   { to: '/quick', label: '接口快速测', icon: Send },
   { to: '/runs', label: '执行记录', icon: Activity, count: 'runs' },
+  { to: '/ci/gate', label: '门禁记录', icon: ShieldCheck },
   { to: '/coverage', label: '覆盖看板', icon: Gauge },
   { to: '/systems', label: '系统 · 域 · 能力', icon: Boxes, group: '测试资产' },
   { to: '/cases', label: '测试用例', icon: FileCheck2, count: 'cases' },
@@ -559,6 +562,7 @@ export function App() {
                   <Route path="/quick" element={<QuickRequestPage />} />
                   <Route path="/runs" element={<RunsPage />} />
                   <Route path="/runs/:id" element={<RunDetail />} />
+                  <Route path="/ci/gate" element={<GatePage />} />
                   <Route path="/settings" element={<SettingsPage />} />
                   <Route path="/import" element={<ImportPostmanPage />} />
                   <Route

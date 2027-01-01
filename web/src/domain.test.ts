@@ -56,6 +56,10 @@ import {
   calibrationStatusLabel,
   runDiffSummary,
   assertionChangeLabel,
+  gateDecisionBadge,
+  gateDecisionLabel,
+  gateReasonLabel,
+  gateRunSummary,
   stabilityQuery,
   stabilitySummary,
   stabilityWindowNote,
@@ -217,6 +221,38 @@ describe('case stability window', () => {
   it('describes coverage and empty windows in plain language', () => {
     assert.equal(stabilityWindowNote('7d', 12), '近 7 天窗口 · 覆盖 12 次已完成执行。');
     assert.equal(stabilityWindowNote('30d', 0), '近 30 天内没有已完成执行，换个窗口或先跑一轮回归。');
+  });
+});
+
+describe('ci gate labels', () => {
+  it('maps all five decisions to labels and badge tones', () => {
+    assert.equal(gateDecisionLabel('pass'), '放行');
+    assert.equal(gateDecisionLabel('fail'), '拦截');
+    assert.equal(gateDecisionLabel('timeout'), '等待超时');
+    assert.equal(gateDecisionLabel('pending'), '未等待结果');
+    assert.equal(gateDecisionLabel('planned'), '演练计划');
+    assert.equal(gateDecisionLabel('unknown'), 'unknown');
+    assert.equal(gateDecisionBadge('pass'), 'passed');
+    assert.equal(gateDecisionBadge('fail'), 'failed');
+    assert.equal(gateDecisionBadge('timeout'), 'blocked');
+    assert.equal(gateDecisionBadge('pending'), 'queued');
+    assert.equal(gateDecisionBadge('planned'), 'skipped');
+    assert.equal(gateDecisionBadge('unknown'), '');
+  });
+  it('explains gate reasons in plain Chinese, falling back to raw value', () => {
+    assert.equal(gateReasonLabel('no-affected-cases'), '无可自动执行的受影响用例');
+    assert.equal(gateReasonLabel('quarantined-only'), '受影响用例均已隔离');
+    assert.equal(gateReasonLabel('still-running'), '等待结束时仍在执行');
+    assert.equal(gateReasonLabel('mystery'), 'mystery');
+  });
+  it('summarizes run outcome with stats, status only, or dash', () => {
+    assert.equal(
+      gateRunSummary({ runStatus: 'failed', stats: { total: 4, passed: 3, failed: 1, blocked: 0 } }),
+      '失败 · 通过 3 / 失败 1 / 共 4',
+    );
+    assert.equal(gateRunSummary({ runStatus: 'running', stats: { total: 0, passed: 0, failed: 0, blocked: 0 } }), '执行中');
+    assert.equal(gateRunSummary({ runStatus: 'queued' }), '排队中');
+    assert.equal(gateRunSummary({}), '—');
   });
 });
 

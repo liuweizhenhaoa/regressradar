@@ -237,6 +237,41 @@ export interface TestSuite {
   createdAt?: string;
   updatedAt?: string;
 }
+// PR 门禁历史记录（GET /api/ci/gates）：范围、结论与执行投影；只读回看。
+export interface CiGateModuleHit {
+  moduleId: string;
+  moduleName: string;
+  systemId?: string;
+  paths?: string[];
+  files: string[];
+}
+export interface CiGateDependentModule {
+  moduleId: string;
+  moduleName: string;
+  via: string[];
+}
+export interface CiGateRecord {
+  id: string;
+  createdAt: string;
+  repoPath?: string | null;
+  range?: string | null;
+  baseRef?: string;
+  headRef?: string;
+  changedFiles: string[];
+  matchedModules: CiGateModuleHit[];
+  dependentModules: CiGateDependentModule[];
+  caseIds: string[];
+  quarantinedCaseIds: string[];
+  environmentId?: string | null;
+  runId?: string | null;
+  batchNo?: string | null;
+  decision: 'pass' | 'fail' | 'timeout' | 'pending' | 'planned';
+  reason: string;
+  message: string;
+  runStatus?: string | null;
+  finishedAt?: string | null;
+  stats?: RunStats;
+}
 export interface ChangeValidation {
   status: 'unanalysed' | 'stale' | 'unrun' | 'running' | 'failed' | 'passed';
   lastRunId?: string;

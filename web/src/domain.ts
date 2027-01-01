@@ -759,6 +759,56 @@ export function stabilityWindowNote(window: string, runsConsidered: number): str
   if (!runsConsidered) return `${label}内没有已完成执行，换个窗口或先跑一轮回归。`;
   return `${label}窗口 · 覆盖 ${runsConsidered} 次已完成执行。`;
 }
+// PR 门禁结论：pass/fail/timeout/pending/planned 五态；徽标复用运行状态色系。
+const gateDecisionLabels: Record<string, string> = {
+  pass: '放行',
+  fail: '拦截',
+  timeout: '等待超时',
+  pending: '未等待结果',
+  planned: '演练计划',
+};
+const gateDecisionBadges: Record<string, string> = {
+  pass: 'passed',
+  fail: 'failed',
+  timeout: 'blocked',
+  pending: 'queued',
+  planned: 'skipped',
+};
+export function gateDecisionLabel(decision: string): string {
+  return gateDecisionLabels[decision] || decision;
+}
+export function gateDecisionBadge(decision: string): string {
+  return gateDecisionBadges[decision] || '';
+}
+const gateReasonLabels: Record<string, string> = {
+  passed: '受影响用例全部通过',
+  failed: '存在失败用例',
+  error: '执行异常',
+  cancelled: '执行被取消',
+  'still-running': '等待结束时仍在执行',
+  'not-waited': '创建后未等待结果',
+  'dry-run': '演练模式未执行',
+  'no-affected-cases': '无可自动执行的受影响用例',
+  'no-changes': '范围内没有文件改动',
+  'quarantined-only': '受影响用例均已隔离',
+};
+export function gateReasonLabel(reason: string): string {
+  return gateReasonLabels[reason] || reason;
+}
+// 门禁记录里的执行结果摘要：优先执行终态统计；无统计时退回运行状态文案。
+export function gateRunSummary(record: { runStatus?: string | null; stats?: { total?: number; passed?: number; failed?: number; blocked?: number } }): string {
+  if (!record.runStatus) return '—';
+  const stats = record.stats;
+  if (!stats || !stats.total) return statusText(record.runStatus);
+  return `${statusText(record.runStatus)} · 通过 ${stats.passed ?? 0} / 失败 ${stats.failed ?? 0} / 共 ${stats.total}`;
+}
+function statusText(status: string): string {
+  const labels: Record<string, string> = {
+    queued: '排队中', running: '执行中', passed: '通过', failed: '失败',
+    error: '错误', cancelled: '已取消',
+  };
+  return labels[status] || status;
+}
 // 环境连通性徽标：未配置 / 未验证 / 已验证 / 失败四态，失败原因在详情里给全文。
 export function probeBadge(baseUrl: string, probe?: EnvironmentProbe): string {
   if (!baseUrl) return '缺少基础地址';
