@@ -166,6 +166,12 @@ class AssetUX(unittest.TestCase):
         self.probes = []
         self.probe_failed = False
         self.probe_ok = True
+        # 主动复跑探测（G4-1）：实体列表 + 各探测报告 + 发起/隔离请求记录。
+        self.flaky_probes = []
+        self.probe_reports = {}
+        self.probe_report_failed = False
+        self.probe_starts = []
+        self.quarantine_requests = []
         self.runs_created = []
         self.retries_created = []
         self.last_retry_run = None
@@ -290,6 +296,59 @@ class AssetUX(unittest.TestCase):
             body = copy.deepcopy(self.requirements_body)
         elif path == '/api/metrics/trends' and request.method == 'GET':
             body = copy.deepcopy(self.trends_body)
+        elif path == '/api/flakyProbes' and request.method == 'GET':
+            body = copy.deepcopy(self.flaky_probes)
+        elif path == '/api/flakyProbes' and request.method == 'POST':
+            payload = request.post_data_json
+            probe = dict(payload, id='fp-new', createdAt='2027-01-01T05:00:00Z', updatedAt='2027-01-01T05:00:00Z')
+            self.flaky_probes.append(probe)
+            self.data.setdefault('flakyProbes', []).append(copy.deepcopy(probe))
+            self.probe_reports[probe['id']] = {
+                'probeId': probe['id'], 'name': probe['name'], 'caseId': probe['caseId'],
+                'environmentId': probe['environmentId'], 'roundsPlanned': probe['rounds'],
+                'roundsFinished': 0, 'pendingRounds': 0, 'samples': 0, 'passed': 0, 'failed': 0,
+                'blocked': 0, 'skipped': 0, 'passRate': None, 'verdict': 'inconclusive',
+                'message': '没有可用样本（取消 / 跳过 / 无结果）：请重新发起探测。', 'rounds': []}
+            body = copy.deepcopy(probe)
+        elif path.startswith('/api/flakyProbes/') and path.endswith('/report') and request.method == 'GET':
+            probe_id = path.split('/')[3]
+            if self.probe_report_failed:
+                status, body = 503, {'detail': '夹具暂不可用'}
+            else:
+                body = copy.deepcopy(self.probe_reports.get(probe_id))
+                if body is None:
+                    status, body = 404, {'detail': '探测不存在'}
+        elif path.startswith('/api/flakyProbes/') and path.endswith('/run') and request.method == 'POST':
+            probe_id = path.split('/')[3]
+            self.probe_starts.append(probe_id)
+            probe = next((p for p in self.flaky_probes if p['id'] == probe_id), None)
+            rounds = probe['rounds'] if probe else 3
+            body = {'probeId': probe_id, 'rounds': rounds,
+                    'runs': [{'id': 'r-probe-%d' % (i + 1), 'name': '复跑探测 · 第 %d/%d 轮' % (i + 1, rounds),
+                              'status': 'queued'} for i in range(rounds)]}
+        elif path.startswith('/api/flakyProbes/') and request.method == 'DELETE':
+            probe_id = path.split('/')[3]
+            self.flaky_probes = [p for p in self.flaky_probes if p['id'] != probe_id]
+            self.data['flakyProbes'] = [p for p in self.data.get('flakyProbes', []) if p['id'] != probe_id]
+            self.probe_reports.pop(probe_id, None)
+            body = {'ok': True}
+        elif path.startswith('/api/cases/') and path.endswith('/quarantine') and request.method == 'POST':
+            case_id = path.split('/')[3]
+            payload = request.post_data_json
+            self.quarantine_requests.append((case_id, payload))
+            case = next((c for c in self.data['cases'] if c['id'] == case_id), None)
+            if case is None:
+                status, body = 404, {'detail': '用例不存在'}
+            else:
+                case['quarantined'] = payload['quarantined']
+                if payload['quarantined']:
+                    case['quarantinedAt'] = '2027-01-01T05:01:00Z'
+                    if payload.get('note'):
+                        case['quarantineNote'] = payload['note']
+                else:
+                    case.pop('quarantinedAt', None)
+                    case.pop('quarantineNote', None)
+                body = copy.deepcopy(case)
         elif path == '/api/report-subscriptions' and request.method == 'GET':
             # 套件页与编辑器拉取报告推送订阅；夹具默认无订阅。
             body = {'items': [], 'deliveries': [], 'smtp': {}, 'onResultLabels': {}}
@@ -736,6 +795,87 @@ class AssetUX(unittest.TestCase):
         self.scenario_cov_failed = True
         self.go('/coverage?view=all')
         expect(self.main.get_by_text('场景覆盖统计加载失败：夹具暂不可用', exact=False)).to_be_visible()
+
+    def test_coverage_probe_panel_verdict_quarantine_and_create(self):
+        # G4-1：主动复跑探测面板——结论徽标 / 样本摘要 / 逐轮明细 / 隔离与解除 / 新建并发起。
+        self.data['environments'] = [dict(id='e1', name='订单环境', systemId='s1', baseUrl='http://orders.test',
+                                          variables={}, secretKeys=[], changeLog=[])]
+        probe = dict(id='fp1', name='下单偶发超时探测', caseId='c1', environmentId='e1', rounds=3,
+                     createdAt='2027-01-01T04:00:00Z', updatedAt='2027-01-01T04:00:00Z')
+        self.flaky_probes = [probe]
+        self.data['flakyProbes'] = [copy.deepcopy(probe)]
+        self.probe_reports['fp1'] = {
+            'probeId': 'fp1', 'name': probe['name'], 'caseId': 'c1', 'environmentId': 'e1',
+            'roundsPlanned': 3, 'roundsFinished': 3, 'pendingRounds': 0,
+            'samples': 3, 'passed': 2, 'failed': 1, 'blocked': 0, 'skipped': 0, 'passRate': 0.6667,
+            'verdict': 'flaky', 'message': '同样输入反复横跳：建议隔离并排查偶发成因（超时 / 数据冲突 / 并发竞争）。',
+            'rounds': [
+                {'runId': 'r1', 'status': 'passed', 'finishedAt': '2027-01-01T04:01:00Z', 'outcome': 'passed', 'samples': 1},
+                {'runId': 'r-p2', 'status': 'failed', 'finishedAt': '2027-01-01T04:02:00Z', 'outcome': 'failed', 'samples': 1},
+                {'runId': 'r-p3', 'status': 'passed', 'finishedAt': '2027-01-01T04:03:00Z', 'outcome': 'passed', 'samples': 1}]}
+        self.go('/coverage?view=all')
+        panel = self.main.locator('section.panel').filter(has=self.page.get_by_role('heading', name='主动复跑探测'))
+        rows = panel.locator('tbody tr')
+        expect(rows).to_have_count(1)
+        expect(rows.first.get_by_role('link', name='订单查询成功', exact=True)).to_have_attribute('href', '/cases/c1')
+        expect(rows.first.get_by_text('订单环境', exact=True)).to_be_visible()
+        expect(rows.first.get_by_text('3/3', exact=True)).to_be_visible()
+        expect(rows.first.get_by_text('不稳定 · 建议隔离', exact=True)).to_be_visible()
+        expect(rows.first.get_by_text('样本 3 · 通过 2 / 失败 1 · 3/3 轮完成 · 通过率 67%', exact=False)).to_be_visible()
+        # 逐轮明细：每轮状态徽标 + 执行链接。
+        rows.first.locator('summary').get_by_text('逐轮明细', exact=True).click()
+        detail = rows.first.locator('.details-content')
+        expect(detail.get_by_text('第 2 轮', exact=True)).to_be_visible()
+        expect(detail.get_by_role('link', name='查看执行', exact=True).first).to_have_attribute('href', '/runs/r1')
+        # flaky 且未隔离：出现「隔离用例」；点击后带 note 调 quarantine，行内出现已隔离标记与解除按钮。
+        rows.first.get_by_role('button', name='隔离用例', exact=True).click()
+        expect(rows.first.get_by_text('已隔离', exact=True)).to_be_visible()
+        expect(rows.first.get_by_role('button', name='解除隔离', exact=True)).to_be_visible()
+        expect(rows.first.get_by_role('button', name='隔离用例', exact=True)).to_have_count(0)
+        self.assertEqual(self.quarantine_requests,
+                         [('c1', {'quarantined': True, 'note': '复跑探测判定 flaky（下单偶发超时探测）'})])
+        rows.first.get_by_role('button', name='解除隔离', exact=True).click()
+        expect(rows.first.get_by_role('button', name='隔离用例', exact=True)).to_be_visible()
+        self.assertEqual(self.quarantine_requests[-1], ('c1', {'quarantined': False}))
+        # 再跑一轮：POST run 后给出通知。
+        rows.first.get_by_role('button', name='再跑一轮', exact=True).click()
+        expect(self.page.get_by_text('已发起 3 轮复跑：下单偶发超时探测', exact=True)).to_be_visible()
+        self.assertEqual(self.probe_starts, ['fp1'])
+        # 新建探测：只列可自动执行用例；选用例自动填名；创建后立即发起。
+        panel.get_by_role('button', name='新建探测', exact=True).click()
+        modal = self.page.get_by_role('dialog')
+        case_select = modal.get_by_role('combobox', name='用例 只列可自动执行的用例；手工与待校准骨架不可探测', exact=True)
+        expect(case_select).to_be_visible()
+        options = case_select.locator('option').all_text_contents()
+        self.assertIn('订单查询成功（订单系统）', options)
+        self.assertNotIn('订单不存在（订单系统）', options)
+        case_select.select_option('c3')
+        expect(modal.get_by_label('探测名称', exact=False)).to_have_value('复跑探测 · 支付查询成功')
+        # 跨系统环境被过滤：c3 属 s2，只剩共享环境可选——夹具无共享环境时下拉只有占位。
+        env_select = modal.get_by_role('combobox', name='执行环境 环境归属系统须与用例一致（共享环境不限）', exact=True)
+        env_options = env_select.locator('option').all_text_contents()
+        self.assertNotIn('订单环境', env_options)
+        case_select.select_option('c1')
+        # 名称已自动填过（支付），改回 c1 不会重写——手动改成对应名称再创建。
+        modal.get_by_label('探测名称', exact=False).fill('复跑探测 · 订单查询成功')
+        env_select.select_option('e1')
+        modal.get_by_role('spinbutton', name='复跑轮次 2–20 轮，每轮一个独立执行任务（不重试）；数据驱动用例每轮按组展开', exact=True).fill('1')
+        modal.get_by_role('button', name='创建并发起', exact=True).click()
+        expect(modal.get_by_text('轮次必须是 2–20 的整数。', exact=True)).to_be_visible()
+        modal.get_by_role('spinbutton', name='复跑轮次 2–20 轮，每轮一个独立执行任务（不重试）；数据驱动用例每轮按组展开', exact=True).fill('4')
+        modal.get_by_role('button', name='创建并发起', exact=True).click()
+        expect(self.page.get_by_role('dialog')).to_have_count(0)
+        expect(self.page.get_by_text('已发起 4 轮复跑：复跑探测 · 订单查询成功', exact=True)).to_be_visible()
+        self.assertEqual(self.probe_starts, ['fp1', 'fp-new'])
+        expect(rows).to_have_count(2)
+        # 删除探测：原生 confirm 接受后行消失。
+        self.page.on('dialog', lambda dialog: dialog.accept())
+        rows.first.get_by_role('button', name='删除', exact=True).click()
+        expect(rows).to_have_count(1)
+        # 报告加载失败给出行内告警而非整页崩溃。
+        self.probe_report_failed = True
+        self.go('/coverage?view=all')
+        expect(self.main.get_by_text('探测报告加载失败：夹具暂不可用', exact=False)).to_be_visible()
 
     def test_cases_progressive_columns_and_actions(self):
         self.go('/cases')

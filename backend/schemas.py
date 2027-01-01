@@ -415,6 +415,8 @@ class RunInput(Input):
     name: Text
     changeId: OptionalIdentifier = None
     suiteId: OptionalIdentifier = None
+    # 主动复跑探测（G4-1）来源标记：由 /api/flakyProbes/{id}/run 写入，普通执行不带。
+    probeId: OptionalIdentifier = None
     environmentId: Identifier
     # 跨系统 E2E 的逻辑批次号；执行时注入 X-Trade-Batch，并提供 {{run.batchNo}} 变量。
     batchNo: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)]] = None
@@ -544,6 +546,18 @@ class CiGateInput(Input):
         if self.changedFiles is None and not (self.repoPath and self.baseRef):
             raise ValueError('请提供 changedFiles（变更文件列表），或同时提供 repoPath 与 baseRef 由服务端读取 git diff。')
         return self
+
+
+class FlakyProbeInput(Entity):
+    """主动复跑探测（G4-1）：对指定用例重复执行 N 轮统计失败率，不依赖历史翻转。
+
+    每轮一个独立执行任务（retries 固定 0，重试通过会掩盖偶发失败）；数据驱动
+    用例按组展开，每轮每组各计一次样本。verdict 口径见 backend/flaky_probe.py。
+    """
+    name: Text
+    caseId: Identifier
+    environmentId: Identifier
+    rounds: int = Field(default=5, ge=2, le=20, strict=True)
 
 
 class DefectChannelInput(Input):
@@ -682,6 +696,7 @@ class CleanupInput(Input):
 
 
 ENTITY_SCHEMAS = {'systems': SystemInput, 'domains': DomainInput, 'modules': ModuleInput, 'environments': EnvironmentInput,
-                  'cases': CaseInput, 'scenarios': ScenarioInput, 'changes': ChangeInput, 'suites': SuiteInput}
+                  'cases': CaseInput, 'scenarios': ScenarioInput, 'changes': ChangeInput, 'suites': SuiteInput,
+                  'flakyProbes': FlakyProbeInput}
 
 AssertionInput.model_rebuild()

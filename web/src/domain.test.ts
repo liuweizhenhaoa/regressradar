@@ -80,6 +80,9 @@ import {
   flakyLeaderboard,
   scenarioStepSummary,
   scenarioCoverageRows,
+  probeVerdictLabel,
+  probeVerdictBadge,
+  probeSampleSummary,
   coverageGapLabel,
   coverageGapBadgeValue,
   coverageGapSummary,
@@ -1649,6 +1652,31 @@ describe('metrics: trend, calibration progress and flaky leaderboard', () => {
     } as never);
     assert.deepEqual(rows.map((row) => row.id), ['never', 'failing', 'partial', 'healthy', 'older']);
     assert.equal(scenarioCoverageRows({}).length, 0);
+  });
+  it('labels probe verdicts with action-oriented tone and badge mapping (G4-1)', () => {
+    assert.equal(probeVerdictLabel('flaky'), '不稳定 · 建议隔离');
+    assert.equal(probeVerdictLabel('failing'), '稳定失败 · 按回归处理');
+    assert.equal(probeVerdictLabel('stable'), '未见不稳定');
+    assert.equal(probeVerdictLabel('blocked'), '存在阻塞 · 先修环境');
+    assert.equal(probeVerdictLabel('pending'), '执行中');
+    assert.equal(probeVerdictLabel('inconclusive'), '无可用样本');
+    assert.equal(probeVerdictLabel('unknown'), 'unknown');
+    assert.equal(probeVerdictBadge('flaky'), 'failed');
+    assert.equal(probeVerdictBadge('failing'), 'failed');
+    assert.equal(probeVerdictBadge('stable'), 'passed');
+    assert.equal(probeVerdictBadge('blocked'), 'blocked');
+    assert.equal(probeVerdictBadge('pending'), 'running');
+    assert.equal(probeVerdictBadge('whatever'), undefined);
+  });
+  it('summarizes probe samples with pass rate only when judged samples exist (G4-1)', () => {
+    const report = {
+      probeId: 'p', name: '探测', caseId: 'c', environmentId: 'e', roundsPlanned: 5, roundsFinished: 3,
+      pendingRounds: 2, samples: 6, passed: 5, failed: 1, blocked: 0, skipped: 0, passRate: 0.8333,
+      verdict: 'flaky', message: '', rounds: [],
+    };
+    assert.equal(probeSampleSummary(report as never), '样本 6 · 通过 5 / 失败 1 · 3/5 轮完成 · 通过率 83%');
+    const withExtras = { ...report, blocked: 1, skipped: 2, passRate: null, roundsFinished: 0, pendingRounds: 5 };
+    assert.equal(probeSampleSummary(withExtras as never), '样本 6 · 通过 5 / 失败 1 · 阻塞 1 · 跳过 2 · 0/5 轮完成');
   });
 });
 

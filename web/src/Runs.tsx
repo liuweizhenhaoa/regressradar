@@ -1587,6 +1587,11 @@ export function RunDetail() {
               {runEnv?.systemId && <Badge>{data.systems.find((s) => s.id === runEnv.systemId)?.name || runEnv.systemId}</Badge>}
             </span>
             <span>变更 {change ? <Link to={`/changes/${run.changeId}`}>{change.title}</Link> : '未关联'}</span>
+            {run.probeId && (
+              <span>
+                来源 <Badge value="running">复跑探测</Badge>
+              </span>
+            )}
             <span>
               批次 <strong>{run.batchNo || '未指定'}</strong>
             </span>

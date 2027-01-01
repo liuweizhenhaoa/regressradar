@@ -377,6 +377,70 @@ def cmd_release_gate(args):
     return 2
 
 
+def cmd_probe(args):
+    """主动复跑探测（G4-1）：建探测 → 发起 N 轮 → 轮询报告 → 按结论给退出码。
+
+    退出码：stable→0；flaky/failing→1（不稳定或稳定失败都需要处理）；
+    blocked/pending/inconclusive/超时→2（结论不可用）。--no-wait 发起即返回（退出码 2）。
+    """
+    try:
+        env_id = radar_suite.choose_environment(args.base_url, [args.case], [], args.env)
+    except radar_suite.RadarError as exc:
+        die(str(exc), 1)
+    probe = api(args, '/api/flakyProbes', 'POST', {
+        'name': args.name or '复跑探测 · CLI', 'caseId': args.case,
+        'environmentId': env_id, 'rounds': args.rounds})
+    started = api(args, '/api/flakyProbes/%s/run' % probe['id'], 'POST', {})
+    if args.no_wait:
+        emit(args, {'probe': probe, 'started': started},
+             lambda: 'probe %s 已发起 %s 轮（--no-wait，用 probe-report %s 查询结论）'
+                     % (probe['id'], started.get('rounds'), probe['id']))
+        return 2
+    import time as _time
+    deadline = _time.monotonic() + args.wait_timeout
+    report = {}
+    while _time.monotonic() < deadline:
+        report = api(args, '/api/flakyProbes/%s/report' % probe['id'])
+        if report.get('pendingRounds') == 0 and report.get('roundsFinished', 0) >= report.get('roundsPlanned', 0):
+            break
+        _time.sleep(1)
+    else:
+        die('等待探测结论超时（%ss）：probe=%s，用 probe-report 继续查询' % (args.wait_timeout, probe['id']), 2)
+
+    def human():
+        lines = ['probe %s · %s' % (report.get('verdict'), report.get('name') or ''),
+                 '样本 %s：通过 %s / 失败 %s / 阻塞 %s / 跳过 %s（%s/%s 轮完成）' % (
+                     report.get('samples'), report.get('passed'), report.get('failed'),
+                     report.get('blocked'), report.get('skipped'),
+                     report.get('roundsFinished'), report.get('roundsPlanned'))]
+        for item in report.get('rounds') or []:
+            lines.append('  %s %s run=%s' % (item.get('outcome'), item.get('finishedAt') or '—', item.get('runId')))
+        if report.get('message'):
+            lines.append(report['message'])
+        return '\n'.join(lines)
+
+    emit(args, report, human)
+    verdict = report.get('verdict')
+    if verdict == 'stable':
+        return 0
+    if verdict in ('flaky', 'failing'):
+        return 1
+    return 2
+
+
+def cmd_probe_report(args):
+    report = api(args, '/api/flakyProbes/%s/report' % args.id)
+    emit(args, report, lambda: 'probe %s · %s · 样本 %s（通过 %s / 失败 %s）\n%s' % (
+        report.get('verdict'), report.get('name') or '', report.get('samples'),
+        report.get('passed'), report.get('failed'), report.get('message') or ''))
+    verdict = report.get('verdict')
+    if verdict == 'stable':
+        return 0
+    if verdict in ('flaky', 'failing'):
+        return 1
+    return 2
+
+
 def cmd_import_traffic(args):
     """把 HAR / mock 录制数组转成「断言待校验」骨架用例草稿（POST /api/cases/drafts/from-traffic）。"""
     text = None
@@ -516,6 +580,17 @@ def build_parser():
     p.add_argument('--name', help='执行名称（缺省「发布卡点 · 全量回归」）')
     p.add_argument('--batch', help='逻辑批次（缺省 REL-<时间>）')
 
+    p = sub.add_parser('probe', help='主动复跑探测：对用例重复 N 轮统计失败率，stable→0 flaky/failing→1 其他→2')
+    p.add_argument('--case', required=True, help='用例 id')
+    p.add_argument('--env', help='环境 id（缺省按用例系统自动匹配）')
+    p.add_argument('--rounds', type=int, default=5, choices=range(2, 21), metavar='2-20', help='复跑轮次（默认 5）')
+    p.add_argument('--name', help='探测名称（缺省「复跑探测 · CLI」）')
+    p.add_argument('--no-wait', action='store_true', help='发起后立即返回（退出码 2，用 probe-report 查询）')
+    p.add_argument('--wait-timeout', type=float, default=300, help='等待结论超时秒数（默认 300）')
+
+    p = sub.add_parser('probe-report', help='查询探测报告与结论（退出码同 probe）')
+    p.add_argument('id', help='探测 id')
+
     p = sub.add_parser('import-traffic', help='把 HAR / mock 录制数组转成「断言待校验」骨架用例草稿')
     p.add_argument('--system', required=True, help='目标系统 id')
     p.add_argument('--module', help='目标能力 id（可选）')
@@ -541,6 +616,7 @@ def main():
                 'report': cmd_report, 'retry': cmd_retry, 'cancel': cmd_cancel,
                 'quick': cmd_quick, 'coverage': cmd_coverage, 'gate': cmd_gate,
                 'release-gate': cmd_release_gate,
+                'probe': cmd_probe, 'probe-report': cmd_probe_report,
                 'import-traffic': cmd_import_traffic,
                 'create': cmd_create, 'update': cmd_update}
     try:

@@ -576,6 +576,47 @@ export interface ScenarioCoverageResponse {
   summary: ScenarioCoverageSummary;
   scenarios: Record<string, ScenarioCoverageStat>;
 }
+// 主动复跑探测（G4-1）：实体 + 报告（GET /api/flakyProbes/{id}/report）。
+export interface FlakyProbe {
+  id: string;
+  name: string;
+  caseId: string;
+  environmentId: string;
+  rounds: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
+export type ProbeVerdict = 'flaky' | 'failing' | 'stable' | 'blocked' | 'pending' | 'inconclusive';
+export interface FlakyProbeRound {
+  runId: string;
+  status: string;
+  finishedAt: string | null;
+  outcome: string;
+  samples: number;
+}
+export interface FlakyProbeReport {
+  probeId: string;
+  name: string;
+  caseId: string;
+  environmentId: string;
+  roundsPlanned: number;
+  roundsFinished: number;
+  pendingRounds: number;
+  samples: number;
+  passed: number;
+  failed: number;
+  blocked: number;
+  skipped: number;
+  passRate: number | null;
+  verdict: ProbeVerdict;
+  message: string;
+  rounds: FlakyProbeRound[];
+}
+export interface FlakyProbeStartResult {
+  probeId: string;
+  rounds: number;
+  runs: { id: string; name: string; status: string }[];
+}
 export interface CaseAttention {
   staleDays: number;
   total: number;
@@ -656,6 +697,8 @@ export interface Run {
   environmentId: string;
   changeId?: string;
   suiteId?: string;
+  // 主动复跑探测（G4-1）来源标记：由探测发起的执行才带。
+  probeId?: string;
   createdAt: string;
   startedAt?: string;
   finishedAt?: string;
@@ -677,6 +720,7 @@ export type RunSummary = Pick<
   | 'environmentId'
   | 'changeId'
   | 'suiteId'
+  | 'probeId'
   | 'createdAt'
   | 'startedAt'
   | 'finishedAt'
@@ -729,6 +773,7 @@ export interface Bootstrap {
   changes: Change[];
   runs: RunSummary[];
   suites: TestSuite[];
+  flakyProbes?: FlakyProbe[];
   runCounts: { total: number; active: number };
   settings: Settings;
 }
@@ -741,6 +786,7 @@ export interface EntityMap {
   scenarios: Scenario;
   changes: Change;
   suites: TestSuite;
+  flakyProbes: FlakyProbe;
 }
 export type EntityName = keyof EntityMap;
 // 接口覆盖率缺口：OpenAPI 声明接口 + 现有用例路径对照（只读聚合）。

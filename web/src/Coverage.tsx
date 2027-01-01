@@ -4,6 +4,7 @@ import { Boxes, Component, Layers, Play, Unplug } from 'lucide-react';
 import { api } from './api';
 import {
   calibrationProgressText,
+  canExecuteCase,
   capabilityGapLabel,
   capabilityGapSummary,
   coverageGapBadgeValue,
@@ -13,15 +14,18 @@ import {
   errorMessage,
   flakyLeaderboard,
   formatDate,
+  probeSampleSummary,
+  probeVerdictBadge,
+  probeVerdictLabel,
   scenarioCoverageRows,
   scenarioStepSummary,
   trendWindowStats,
 } from './domain';
 import type { CoverageStat } from './domain';
-import type { CaseStability, CoverageGaps, MetricsTrends, RequirementCoverage, ScenarioCoverageResponse } from './types';
+import type { CaseStability, CoverageGaps, FlakyProbe, FlakyProbeReport, FlakyProbeStartResult, MetricsTrends, RequirementCoverage, ScenarioCoverageResponse } from './types';
 import { useData, useStore } from './store';
 import { CapabilitySide } from './Systems';
-import { Alert, Badge, Button, DetailSide, Empty, Loading, PageHeader, Panel, RailFacts, SelectField, useSelection } from './ui';
+import { Alert, Badge, Button, DetailSide, Empty, Field, Loading, Modal, PageHeader, Panel, RailFacts, SelectField, TextField, useSelection } from './ui';
 
 interface CoverageResponse {
   days: number;
@@ -33,7 +37,7 @@ interface CoverageResponse {
 
 export function CoveragePage() {
   const data = useData();
-  const { mutate, notify } = useStore();
+  const { mutate, notify, save, remove } = useStore();
   const [quarantineBusy, setQuarantineBusy] = useState('');
   const [params, setParams] = useSearchParams();
   const [capSel, selectCap] = useSelection();
@@ -99,6 +103,80 @@ export function CoveragePage() {
       });
     return () => controller.abort();
   }, [days, systemId, environmentId, data, tick]);
+  // 主动复跑探测（G4-1）：对指定用例重复 N 轮统计失败率，不依赖历史翻转。
+  const probes = data.flakyProbes || [];
+  const [probeReports, setProbeReports] = useState<Record<string, FlakyProbeReport>>({});
+  const [probeError, setProbeError] = useState('');
+  const [probeBusy, setProbeBusy] = useState('');
+  const [probeCreateOpen, setProbeCreateOpen] = useState(false);
+  const probePending = Object.values(probeReports).some((report) => report.pendingRounds > 0);
+  useEffect(() => {
+    if (!probes.length) {
+      setProbeReports({});
+      return;
+    }
+    const controller = new AbortController();
+    Promise.all(
+      probes.map((probe) =>
+        api<FlakyProbeReport>(`/flakyProbes/${probe.id}/report`, { signal: controller.signal }).catch((err) => {
+          if (!controller.signal.aborted) setProbeError(errorMessage(err));
+          return null;
+        }),
+      ),
+    ).then((reports) => {
+      if (controller.signal.aborted) return;
+      const next: Record<string, FlakyProbeReport> = {};
+      reports.forEach((report) => {
+        if (report) next[report.probeId] = report;
+      });
+      setProbeReports(next);
+    });
+    return () => controller.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, tick]);
+  useEffect(() => {
+    if (!probePending) return;
+    const timer = setInterval(() => setTick((t) => t + 1), 3000);
+    return () => clearInterval(timer);
+  }, [probePending]);
+  async function startProbe(probe: FlakyProbe) {
+    if (probeBusy) return;
+    setProbeBusy(probe.id);
+    try {
+      const started = await mutate<FlakyProbeStartResult>(`/flakyProbes/${probe.id}/run`, {}, 'POST');
+      notify(`已发起 ${started.rounds} 轮复跑：${probe.name}`);
+      setTick((t) => t + 1);
+    } catch (err) {
+      notify(errorMessage(err));
+    } finally {
+      setProbeBusy('');
+    }
+  }
+  async function quarantineFromProbe(report: FlakyProbeReport, note?: string) {
+    if (quarantineBusy) return;
+    const item = data.cases.find((c) => c.id === report.caseId);
+    setQuarantineBusy(report.caseId);
+    try {
+      await mutate(`/cases/${report.caseId}/quarantine`, { quarantined: true, note });
+      notify(`已隔离：${item?.title || report.caseId}（不再进入 PR 门禁）`);
+    } catch (err) {
+      notify(errorMessage(err));
+    } finally {
+      setQuarantineBusy('');
+    }
+  }
+  async function deleteProbe(probe: FlakyProbe) {
+    if (probeBusy) return;
+    if (!window.confirm(`删除探测「${probe.name}」？各轮执行记录会保留，可稍后重新建探测。`)) return;
+    setProbeBusy(probe.id);
+    try {
+      await remove('flakyProbes', probe.id);
+    } catch (err) {
+      notify(errorMessage(err));
+    } finally {
+      setProbeBusy('');
+    }
+  }
   useEffect(() => {
     const controller = new AbortController();
     setRequirements(null);
@@ -912,6 +990,120 @@ export function CoveragePage() {
                 })()}
               </div>
             </Panel>
+            <Panel
+              title="主动复跑探测"
+              extra={
+                <Button variant="small" onClick={() => setProbeCreateOpen(true)}>
+                  新建探测
+                </Button>
+              }
+              padded={false}
+            >
+              <div className="panel-body stack">
+                <p className="text-sm muted">
+                  对指定用例重复执行 N 轮（每轮独立任务、不重试），统计样本级失败率：既有通过又有失败即判不稳定，
+                  不依赖历史翻转——一次偶发通过掩盖不了问题。数据驱动用例每轮按组展开。
+                </p>
+                {probeError && <Alert>探测报告加载失败：{probeError}</Alert>}
+                {!probes.length ? (
+                  <p className="muted text-sm">还没有探测任务。对怀疑偶发失败的用例新建探测，用重复执行拿证据。</p>
+                ) : (
+                  <div className="table-scroll">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>探测</th>
+                          <th>用例</th>
+                          <th>环境</th>
+                          <th>轮次</th>
+                          <th>结论</th>
+                          <th>样本</th>
+                          <th>操作</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {probes.map((probe) => {
+                          const report = probeReports[probe.id];
+                          const item = data.cases.find((c) => c.id === probe.caseId);
+                          const quarantined = item?.quarantined ?? false;
+                          return (
+                            <tr key={probe.id}>
+                              <td>{probe.name}</td>
+                              <td>
+                                {item ? <Link to={`/cases/${probe.caseId}`}>{item.title}</Link> : <span className="mono">{probe.caseId}</span>}
+                                {quarantined && <span className="tag">已隔离</span>}
+                              </td>
+                              <td>{data.environments.find((e) => e.id === probe.environmentId)?.name || '环境已删除'}</td>
+                              <td>
+                                {report ? `${report.roundsFinished}/${report.roundsPlanned}` : `—/${probe.rounds}`}
+                                {report && report.pendingRounds > 0 && <div className="cell-sub">{report.pendingRounds} 轮执行中</div>}
+                              </td>
+                              <td>
+                                {report ? (
+                                  <>
+                                    <Badge value={probeVerdictBadge(report.verdict)}>{probeVerdictLabel(report.verdict)}</Badge>
+                                    <div className="cell-sub">{report.message}</div>
+                                  </>
+                                ) : (
+                                  <span className="muted">加载中</span>
+                                )}
+                              </td>
+                              <td>
+                                {report ? (
+                                  <>
+                                    {probeSampleSummary(report)}
+                                    {report.rounds.length > 0 && (
+                                      <details className="details">
+                                        <summary>逐轮明细</summary>
+                                        <div className="details-content stack">
+                                          {report.rounds.map((round, index) => (
+                                            <div className="inline text-sm wrap" key={round.runId}>
+                                              <span>第 {index + 1} 轮</span>
+                                              <Badge value={round.outcome} />
+                                              <Link to={`/runs/${round.runId}`}>查看执行</Link>
+                                            </div>
+                                          ))}
+                                        </div>
+                                      </details>
+                                    )}
+                                  </>
+                                ) : (
+                                  '—'
+                                )}
+                              </td>
+                              <td>
+                                <div className="inline wrap">
+                                  <Button variant="small" busy={probeBusy === probe.id} onClick={() => void startProbe(probe)}>
+                                    再跑一轮
+                                  </Button>
+                                  {report?.verdict === 'flaky' && !quarantined && (
+                                    <Button
+                                      variant="small"
+                                      busy={quarantineBusy === probe.caseId}
+                                      onClick={() => void quarantineFromProbe(report, `复跑探测判定 flaky（${probe.name}）`)}
+                                    >
+                                      隔离用例
+                                    </Button>
+                                  )}
+                                  {quarantined && item && (
+                                    <Button variant="small" busy={quarantineBusy === probe.caseId} onClick={() => void toggleQuarantine(probe.caseId, true, item.title)}>
+                                      解除隔离
+                                    </Button>
+                                  )}
+                                  <Button variant="ghost small" busy={probeBusy === probe.id} onClick={() => void deleteProbe(probe)}>
+                                    删除
+                                  </Button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </Panel>
           </>
         )}
 
@@ -997,6 +1189,105 @@ export function CoveragePage() {
               </div>
             </Panel>
       </div>
+      {probeCreateOpen && (
+        <ProbeCreateModal
+          onClose={() => setProbeCreateOpen(false)}
+          onCreated={(probe) => {
+            setProbeCreateOpen(false);
+            void startProbe(probe);
+          }}
+          save={save}
+        />
+      )}
     </>
+  );
+}
+
+function ProbeCreateModal({
+  onClose,
+  onCreated,
+  save,
+}: {
+  onClose: () => void;
+  onCreated: (probe: FlakyProbe) => void;
+  save: (entity: 'flakyProbes', body: unknown) => Promise<FlakyProbe>;
+}) {
+  const data = useData();
+  const [name, setName] = useState('');
+  const [caseId, setCaseId] = useState('');
+  const [environmentId, setEnvironmentId] = useState('');
+  const [rounds, setRounds] = useState('5');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const selected = data.cases.find((c) => c.id === caseId);
+  const executableCases = data.cases.filter(canExecuteCase);
+  const envOptions = data.environments.filter(
+    (env) => !selected || !env.systemId || !selected.systemId || env.systemId === selected.systemId,
+  );
+  async function submit() {
+    if (busy) return;
+    if (!name.trim() || !caseId || !environmentId) {
+      setError('请填写探测名称、用例与环境。');
+      return;
+    }
+    const count = Number(rounds);
+    if (!Number.isInteger(count) || count < 2 || count > 20) {
+      setError('轮次必须是 2–20 的整数。');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      const probe = await save('flakyProbes', { name: name.trim(), caseId, environmentId, rounds: count });
+      onCreated(probe);
+    } catch (err) {
+      setError(errorMessage(err));
+      setBusy(false);
+    }
+  }
+  return (
+    <Modal title="新建复跑探测" onClose={onClose} busy={busy}>
+      <div className="stack">
+        {error && <Alert>{error}</Alert>}
+        <TextField label="探测名称" value={name} onChange={setName} required placeholder="例如：下单接口偶发超时探测" />
+        <SelectField
+          label="用例"
+          value={caseId}
+          onChange={(value) => {
+            setCaseId(value);
+            setEnvironmentId('');
+            if (!name.trim() && value) {
+              const item = data.cases.find((c) => c.id === value);
+              if (item) setName(`复跑探测 · ${item.title}`);
+            }
+          }}
+          options={executableCases.map((c) => ({
+            id: c.id,
+            name: `${c.title}（${data.systems.find((s) => s.id === c.systemId)?.name || '未知系统'}）`,
+          }))}
+          placeholder="选择要复跑的用例"
+          hint="只列可自动执行的用例；手工与待校准骨架不可探测"
+        />
+        <SelectField
+          label="执行环境"
+          value={environmentId}
+          onChange={setEnvironmentId}
+          options={envOptions.map((env) => ({ id: env.id, name: env.systemId ? env.name : `${env.name}（共享）` }))}
+          placeholder="选择环境"
+          hint="环境归属系统须与用例一致（共享环境不限）"
+        />
+        <Field label="复跑轮次" hint="2–20 轮，每轮一个独立执行任务（不重试）；数据驱动用例每轮按组展开">
+          <input type="number" min={2} max={20} value={rounds} onChange={(e) => setRounds(e.target.value)} />
+        </Field>
+        <div className="inline">
+          <Button variant="primary" busy={busy} onClick={() => void submit()}>
+            创建并发起
+          </Button>
+          <Button variant="ghost" onClick={onClose}>
+            取消
+          </Button>
+        </div>
+      </div>
+    </Modal>
   );
 }

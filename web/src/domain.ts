@@ -1,6 +1,6 @@
 import type { CrossPlatformContext } from './crossPlatform.ts';
 import type { DatasetRow } from './types.ts';
-import type { Assertion, AssertionSuggestionPayload, CalibrationBatch, CalibrationBatchItem, CaseAttention, CaseStability, CoverageGapSummary, EnvironmentProbe, MetricsTrendPoint, MetricsTrends, Result, RunDiff, RunDiffAssertionChange, RunInput, ScenarioCoverageStat, ScenarioCoverageStepStat, StringMap, TestCase } from './types.ts';
+import type { Assertion, AssertionSuggestionPayload, CalibrationBatch, CalibrationBatchItem, CaseAttention, CaseStability, CoverageGapSummary, EnvironmentProbe, FlakyProbeReport, MetricsTrendPoint, MetricsTrends, ProbeVerdict, Result, RunDiff, RunDiffAssertionChange, RunInput, ScenarioCoverageStat, ScenarioCoverageStepStat, StringMap, TestCase } from './types.ts';
 export const pretty = (value: unknown) => JSON.stringify(value, null, 2);
 export const splitList = (value: string) => [
   ...new Set(
@@ -1224,6 +1224,7 @@ const ENTITY_LABELS: Record<string, string> = {
   domains: '域',
   modules: '能力',
   suites: '套件',
+  flakyProbes: '复跑探测',
 };
 export function entityLabel(entity: string): string {
   return ENTITY_LABELS[entity] || entity;
@@ -1369,6 +1370,37 @@ export function scenarioCoverageRows(stats: Record<string, ScenarioCoverageStat>
   return Object.entries(stats)
     .map(([id, stat]) => ({ id, stat }))
     .sort((a, b) => rank(a.stat) - rank(b.stat) || String(b.stat.lastRunAt || '').localeCompare(String(a.stat.lastRunAt || '')));
+}
+
+// 主动复跑探测（G4-1）：结论口径与后端 backend/flaky_probe.py 一致。
+export const PROBE_VERDICT_LABELS: Record<ProbeVerdict, string> = {
+  flaky: '不稳定 · 建议隔离',
+  failing: '稳定失败 · 按回归处理',
+  stable: '未见不稳定',
+  blocked: '存在阻塞 · 先修环境',
+  pending: '执行中',
+  inconclusive: '无可用样本',
+};
+export function probeVerdictLabel(verdict: string): string {
+  return PROBE_VERDICT_LABELS[verdict as ProbeVerdict] || verdict || '未知';
+}
+export function probeVerdictBadge(verdict: string): string | undefined {
+  if (verdict === 'flaky' || verdict === 'failing') return 'failed';
+  if (verdict === 'stable') return 'passed';
+  if (verdict === 'blocked' || verdict === 'inconclusive') return 'blocked';
+  if (verdict === 'pending') return 'running';
+  return undefined;
+}
+export function probeSampleSummary(report: FlakyProbeReport): string {
+  const parts = [
+    `样本 ${report.samples}`,
+    `通过 ${report.passed} / 失败 ${report.failed}`,
+  ];
+  if (report.blocked) parts.push(`阻塞 ${report.blocked}`);
+  if (report.skipped) parts.push(`跳过 ${report.skipped}`);
+  parts.push(`${report.roundsFinished}/${report.roundsPlanned} 轮完成`);
+  if (report.passRate !== null) parts.push(`通过率 ${Math.round(report.passRate * 100)}%`);
+  return parts.join(' · ');
 }
 
 // 接口覆盖率缺口文案与汇总（与后端 backend/gaps.py 的缺口分级一致）。

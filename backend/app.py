@@ -47,7 +47,7 @@ DEFAULT_AI = {'enabled': False, 'baseUrl': '', 'model': '', 'apiKey': ''}
 
 MASK = '[REDACTED]'
 IDENTIFIER_FIELDS = {'id', 'systemId', 'domainId', 'moduleId', 'collectionId', 'itemId', 'caseId', 'scenarioId',
-                     'changeId', 'environmentId', 'suiteId', 'caseIds', 'scenarioIds', 'dependencies', 'modules',
+                     'changeId', 'environmentId', 'suiteId', 'probeId', 'caseIds', 'scenarioIds', 'dependencies', 'modules',
                      'impactedModuleIds', 'impactedSystemIds', 'secretKeys'}
 DATA_FIELDS = {'request', 'response', 'variables', 'secrets', 'headers', 'body', 'browserSteps', 'auth'}
 AUTH_FIELDS = {
@@ -367,7 +367,7 @@ def _public_list(store, values, kind=None, secrets=None):
     return [_public(store, value, kind, known) for value in values]
 
 
-RUN_SUMMARY_FIELDS = ('id', 'name', 'status', 'environmentId', 'changeId', 'suiteId', 'batchNo', 'createdAt',
+RUN_SUMMARY_FIELDS = ('id', 'name', 'status', 'environmentId', 'changeId', 'suiteId', 'probeId', 'batchNo', 'createdAt',
                       'startedAt', 'finishedAt', 'stats', 'acceptanceStats', 'cancelRequested')
 
 
@@ -389,9 +389,9 @@ def _run_summaries(store, runs, secrets=None):
     summaries = []
     for run in runs:
         annotated = annotate_acceptance(run)
-        # 套件来源 suiteId 只在执行确由套件发起时出现，普通执行摘要字段集合保持不变。
+        # 套件来源 suiteId / 探测来源 probeId 只在执行确由对应入口发起时出现，普通执行摘要字段集合保持不变。
         summary = {key: annotated.get(key) for key in RUN_SUMMARY_FIELDS
-                   if key != 'suiteId' or annotated.get('suiteId') is not None}
+                   if key not in ('suiteId', 'probeId') or annotated.get(key) is not None}
         # Old snapshot credentials may occur in the run name. Redact only the
         # projected summary fields with secrets from the full snapshot instead of
         # deep-copying and redacting the complete results/logs payload.
@@ -597,6 +597,14 @@ def _validate_references(store, kind, data, existing=None):
     if kind == 'changes':
         for module_id in data['modules']:
             _required(store, 'modules', module_id)
+    if kind == 'flakyProbes':
+        from backend.gaps import case_executable
+        case = _required(store, 'cases', data['caseId'])
+        environment = _required(store, 'environments', data['environmentId'])
+        if not case_executable(case):
+            raise HTTPException(400, '该用例不可自动执行（手工 / 待校准骨架），无法复跑探测。')
+        if environment.get('systemId') and case.get('systemId') and environment['systemId'] != case['systemId']:
+            raise HTTPException(400, '所选环境归属其他系统，与探测用例不匹配：请改用对应系统的环境或共享环境。')
 
 
 DATASET_COLUMN = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
@@ -638,6 +646,10 @@ def _is_used(store, kind, identifier):
     if kind == 'cases' and any(step['caseId'] == identifier for scenario in store.list('scenarios') for step in scenario['steps']):
         return True
     if kind == 'cases' and any(identifier in suite.get('caseIds', []) for suite in store.list('suites')):
+        return True
+    if kind == 'cases' and any(probe.get('caseId') == identifier for probe in store.list('flakyProbes')):
+        return True
+    if kind == 'environments' and any(probe.get('environmentId') == identifier for probe in store.list('flakyProbes')):
         return True
     if kind == 'scenarios' and any(identifier in suite.get('scenarioIds', []) for suite in store.list('suites')):
         return True
@@ -806,6 +818,8 @@ def _snapshot_payload(store, payload):
         _required(store, 'changes', data['changeId'])
     if data.get('suiteId'):
         _required(store, 'suites', data['suiteId'])
+    if data.get('probeId'):
+        _required(store, 'flakyProbes', data['probeId'])
     environment = _required(store, 'environments', data['environmentId'])
     _validate_environment_secrets(environment)
     data['caseIds'] = list(dict.fromkeys(data['caseIds']))
@@ -1771,6 +1785,46 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
                 record.pop('quarantineNote', None)
             saved = store.put('cases', record)
         return _public(store, saved)
+
+    @application.post('/api/flakyProbes/{identifier}/run')
+    async def run_flaky_probe(identifier: str, request: Request):
+        """发起主动复跑探测（G4-1）：为每轮创建独立执行（retries=0，串行），立即返回。
+
+        判定不依赖历史翻转：同样输入重复 N 轮，既有通过又有失败即 flaky。
+        数据驱动用例每轮按组展开；worker 逐轮执行，报告端点随执行进度实时汇总。
+        """
+        store = request.app.state.store
+        probe = _required(store, 'flakyProbes', identifier, 404)
+        from backend.gaps import case_executable
+        case = _required(store, 'cases', probe['caseId'])
+        if not case_executable(case):
+            raise HTTPException(400, '该用例已不可自动执行（被改为手工或骨架），无法复跑探测。')
+        environment = _required(store, 'environments', probe['environmentId'])
+        if environment.get('systemId') and case.get('systemId') and environment['systemId'] != case['systemId']:
+            raise HTTPException(400, '所选环境归属其他系统，与探测用例不匹配：请改用对应系统的环境或共享环境。')
+        stamp = datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')
+        runs = []
+        async with request.app.state.mutation_lock:
+            for index in range(probe['rounds']):
+                payload = RunInput(
+                    name='复跑探测 · %s · 第 %d/%d 轮' % (case.get('title') or case['id'], index + 1, probe['rounds']),
+                    environmentId=probe['environmentId'], caseIds=[case['id']],
+                    parallel=1, retries=0, failFast=False,
+                    batchNo='PROBE-%s-%02d' % (stamp, index + 1), probeId=probe['id'])
+                runs.append(store.create_run(_snapshot_payload(store, payload)))
+        return {'probeId': probe['id'], 'rounds': len(runs),
+                'runs': [{'id': run['id'], 'name': run['name'], 'status': run['status']} for run in runs]}
+
+    @application.get('/api/flakyProbes/{identifier}/report')
+    async def flaky_probe_report(identifier: str, request: Request):
+        """探测报告：聚合该探测的全部轮次执行，给出样本级通过率与结论（只读）。"""
+        store = request.app.state.store
+        probe = _required(store, 'flakyProbes', identifier, 404)
+        from backend.flaky_probe import VERDICT_MESSAGES, summarize_probe
+        runs = [run for run in store.iter_runs() if run.get('probeId') == identifier]
+        report = summarize_probe(probe, runs)
+        report['message'] = VERDICT_MESSAGES.get(report['verdict'], '')
+        return report
 
     @application.get('/api/cases/attention')
     async def case_attention(request: Request, staleDays: int = Query(14, ge=1, le=365)):
