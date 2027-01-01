@@ -91,6 +91,10 @@ import {
   suitePurposeHint,
   patrolSummary,
   suiteRunSummary,
+  selectionActive,
+  matchSelection,
+  resolveSelection,
+  selectionRuleText,
   formatDatasetRows,
   parseDatasetRows,
 } from './domain.ts';
@@ -1674,6 +1678,54 @@ describe('suite helpers', () => {
     ];
     assert.equal(suiteRunSummary(runs, 's1')?.id, 'r2');
     assert.equal(suiteRunSummary(runs, 's2'), undefined);
+  });
+});
+
+describe('suite dynamic selection helpers', () => {
+  const cases = [
+    { id: 'c1', systemId: 's1', moduleId: 'm1', tags: ['冒烟', '订单'], owner: 'zhang', priority: 'P0' },
+    { id: 'c2', systemId: 's1', tags: ['冒烟'], owner: 'li', priority: 'P1' },
+    { id: 'c3', systemId: 's2', tags: ['冒烟'], owner: 'zhang', priority: 'P0' },
+    { id: 'c4', systemId: 's1', tags: [], owner: '', priority: 'P2' },
+  ];
+  it('activates only when enabled with at least one criterion', () => {
+    assert.equal(selectionActive(undefined), false);
+    assert.equal(selectionActive(null), false);
+    assert.equal(selectionActive({ enabled: true }), false);
+    assert.equal(selectionActive({ enabled: false, tags: ['冒烟'] }), false);
+    assert.equal(selectionActive({ enabled: true, owner: '   ' }), false);
+    assert.equal(selectionActive({ enabled: true, tags: ['冒烟'] }), true);
+    assert.equal(selectionActive({ enabled: true, priorities: ['P0'] }), true);
+    assert.equal(selectionActive({ enabled: true, moduleIds: ['m1'] }), true);
+  });
+  it('matches tags as OR and other dimensions as AND, scoped by system', () => {
+    assert.equal(matchSelection(cases[0], { tags: ['支付', '订单'] }), true);
+    assert.equal(matchSelection(cases[0], { tags: ['支付'] }), false);
+    assert.equal(matchSelection(cases[0], { tags: ['冒烟'], owner: 'zhang' }), true);
+    assert.equal(matchSelection(cases[0], { tags: ['冒烟'], owner: 'li' }), false);
+    assert.equal(matchSelection(cases[0], { owner: ' zhang ' }), true);
+    assert.equal(matchSelection(cases[0], { priorities: ['P1', 'P2'] }), false);
+    assert.equal(matchSelection(cases[0], { moduleIds: ['m2'] }), false);
+    assert.equal(matchSelection(cases[0], { moduleIds: ['m1'] }), true);
+    assert.equal(matchSelection(cases[0], { tags: ['冒烟'] }, 's2'), false);
+    assert.equal(matchSelection(cases[3], {}), true);
+    assert.equal(matchSelection(cases[3], { tags: ['冒烟'] }), false);
+  });
+  it('resolves matching ids in library order and respects system scope', () => {
+    assert.deepEqual(resolveSelection(cases, { enabled: true, tags: ['冒烟'] }).map((c) => c.id), ['c1', 'c2', 'c3']);
+    assert.deepEqual(resolveSelection(cases, { enabled: true, tags: ['冒烟'] }, 's1').map((c) => c.id), ['c1', 'c2']);
+    assert.deepEqual(resolveSelection(cases, { enabled: true, owner: 'zhang', priorities: ['P0'] }, 's1').map((c) => c.id), ['c1']);
+    assert.deepEqual(resolveSelection(cases, { enabled: false, tags: ['冒烟'] }), []);
+    assert.deepEqual(resolveSelection(cases, undefined), []);
+  });
+  it('describes the rule in one Chinese sentence', () => {
+    assert.equal(selectionRuleText(undefined), '');
+    assert.equal(selectionRuleText({ enabled: true }), '');
+    assert.equal(
+      selectionRuleText({ enabled: true, tags: ['冒烟', '订单'], owner: 'zhang', priorities: ['P0', 'P1'], moduleIds: ['m1', 'm2'] }),
+      '标签含 冒烟 / 订单 · 责任人 zhang · 优先级 P0/P1 · 能力模块 2 个',
+    );
+    assert.equal(selectionRuleText({ enabled: true, owner: ' li ' }), '责任人 li');
   });
 });
 

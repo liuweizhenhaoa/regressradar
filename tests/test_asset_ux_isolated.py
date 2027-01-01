@@ -126,6 +126,7 @@ class AssetUX(unittest.TestCase):
                  message='变更文件未匹配到任何可自动执行的用例，门禁放行。',
                  runStatus=None, finishedAt=None, stats={}),
         ]
+        self.suite_saves = []
         self.probes = []
         self.probe_failed = False
         self.probe_ok = True
@@ -239,6 +240,14 @@ class AssetUX(unittest.TestCase):
                 status, body = 503, {'detail': '夹具暂不可用'}
             else:
                 body = {'limit': 100, 'total': len(self.gate_items), 'items': self.gate_items}
+        elif path == '/api/report-subscriptions' and request.method == 'GET':
+            # 套件页与编辑器拉取报告推送订阅；夹具默认无订阅。
+            body = {'items': [], 'deliveries': [], 'smtp': {}, 'onResultLabels': {}}
+        elif path == '/api/suites' and request.method == 'POST':
+            payload = request.post_data_json
+            self.suite_saves.append(payload)
+            body = dict(payload, id='su-new', createdAt='2027-01-01T03:00:00Z')
+            self.data['suites'].append(body)
         elif path.startswith('/api/') or request.method not in ('GET', 'HEAD'):
             self.unexpected.append(request.method + ' ' + path)
             route.abort()
@@ -355,7 +364,58 @@ class AssetUX(unittest.TestCase):
                                 exact=False)).to_be_visible()
         expect(side.get_by_text('疑似不稳定（flaky）用例', exact=False)).to_be_visible()
 
-    def test_environment_probe_button_and_verified_badge(self):
+    def _suite_fixture(self):
+        for case, tags, owner in ((self.data['cases'][0], ['冒烟'], 'zhang'),
+                                  (self.data['cases'][1], ['回归'], 'li')):
+            case['tags'] = tags
+            case['owner'] = owner
+        self.data['environments'] = [dict(id='e1', name='订单环境', systemId='s1', baseUrl='http://orders.test',
+                                          variables={}, secretKeys=[], changeLog=[])]
+
+    def test_suite_dynamic_selection_create_and_preview(self):
+        # G3-1：动态筛选集——按标签圈定用例，实时预览命中数，纯规则即可创建套件。
+        self._suite_fixture()
+        self.go('/suites')
+        self.main.get_by_role('button', name='新建套件', exact=True).first.click()
+        modal = self.page.get_by_role('dialog')
+        modal.get_by_label('套件名称', exact=False).fill('冒烟动态集')
+        modal.get_by_label('归属系统', exact=False).select_option('s1')
+        modal.get_by_label('执行环境', exact=False).select_option('e1')
+        modal.get_by_label('开启动态筛选', exact=False).check()
+        expect(modal.get_by_text('尚未设置条件：至少选择标签、责任人、优先级或能力模块之一。', exact=True)).to_be_visible()
+        # 开启但没有任何条件：前端拦截，不发请求。
+        modal.get_by_role('button', name='创建套件', exact=True).click()
+        expect(modal.get_by_role('alert')).to_contain_text('未设置任何条件')
+        self.assertEqual(self.suite_saves, [])
+        modal.get_by_role('group', name='标签（任一命中）').get_by_label('冒烟', exact=True).check()
+        expect(modal.get_by_text('当前命中 1 条用例：订单查询成功', exact=True)).to_be_visible()
+        modal.get_by_role('button', name='创建套件', exact=True).click()
+        expect(self.page.get_by_role('dialog')).to_have_count(0)
+        self.assertEqual(len(self.suite_saves), 1)
+        saved = self.suite_saves[0]
+        self.assertEqual(saved['caseIds'], [])
+        self.assertEqual(saved['selection'], dict(enabled=True, tags=['冒烟'], owner='', priorities=[], moduleIds=[]))
+        row = self.main.locator('tbody tr').first
+        expect(row.get_by_text('动态筛选', exact=True)).to_be_visible()
+        expect(row.get_by_text('当前命中 1 条', exact=False)).to_be_visible()
+        expect(row.get_by_text('标签含 冒烟', exact=True)).to_be_visible()
+
+    def test_suite_dynamic_selection_zero_match_blocked(self):
+        # 有条件但零命中且无固定内容：前端给出中文原因并拦截保存。
+        self._suite_fixture()
+        self.go('/suites')
+        self.main.get_by_role('button', name='新建套件', exact=True).first.click()
+        modal = self.page.get_by_role('dialog')
+        modal.get_by_label('套件名称', exact=False).fill('零命中集')
+        modal.get_by_label('执行环境', exact=False).select_option('e1')
+        modal.get_by_label('开启动态筛选', exact=False).check()
+        modal.locator('select:has(option[value="zhang"])').select_option('zhang')
+        modal.get_by_role('group', name='优先级').get_by_label('P2', exact=True).check()
+        expect(modal.get_by_text('当前命中 0 条用例，请调整条件', exact=True)).to_be_visible()
+        modal.get_by_role('button', name='创建套件', exact=True).click()
+        expect(modal.get_by_role('alert')).to_contain_text('没有命中任何用例')
+        self.assertEqual(self.suite_saves, [])
+
         self.data['environments'] = [dict(id='e1', name='订单环境', systemId='s1', baseUrl='http://orders.test',
                                           variables={}, secretKeys=[], changeLog=[])]
         self.go('/environments')

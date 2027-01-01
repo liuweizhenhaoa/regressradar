@@ -430,6 +430,25 @@ class SuiteScheduleInput(Input):
     intervalMinutes: int = Field(default=60, ge=5, le=1440, strict=True)
 
 
+class SuiteSelectionInput(Input):
+    """动态筛选集规则：按标签 / 责任人 / 优先级 / 能力模块圈定用例，执行时实时解析。
+
+    各维度之间取交集；tags 任一命中即可（OR），owner 精确匹配。系统范围沿用套件
+    systemId。开启后至少需要一个条件；关闭或空条件视为未配置（兼容旧记录）。
+    """
+    enabled: bool = False
+    tags: List[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50)]] = Field(default_factory=list, max_length=20)
+    owner: Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)] = ''
+    priorities: List[Priority] = Field(default_factory=list, max_length=3)
+    moduleIds: List[Identifier] = Field(default_factory=list, max_length=100)
+
+    @model_validator(mode='after')
+    def has_criteria(self):
+        if self.enabled and not (self.tags or self.owner.strip() or self.priorities or self.moduleIds):
+            raise ValueError('动态筛选已开启但未设置任何条件：请至少填写标签、责任人、优先级或能力模块之一。')
+        return self
+
+
 class SuiteInput(Entity):
     name: Text
     systemId: OptionalIdentifier = None
@@ -442,11 +461,13 @@ class SuiteInput(Entity):
     retries: int = Field(default=0, ge=0, le=2, strict=True)
     failFast: bool = False
     schedule: SuiteScheduleInput = Field(default_factory=SuiteScheduleInput)
+    selection: SuiteSelectionInput = Field(default_factory=SuiteSelectionInput)
 
     @model_validator(mode='after')
     def has_cases(self):
-        if not self.caseIds and not self.scenarioIds:
-            raise ValueError('套件至少需要选择一条用例或一个回归场景。')
+        from backend.suites import selection_active
+        if not self.caseIds and not self.scenarioIds and not selection_active(self.selection.model_dump()):
+            raise ValueError('套件至少需要选择一条用例、一个回归场景，或开启带条件的动态筛选。')
         return self
 
 

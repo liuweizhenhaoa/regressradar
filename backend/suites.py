@@ -6,6 +6,10 @@
 定时巡检：套件 schedule.enabled 且上次触发时间距今超过 intervalMinutes 即到期。
 运行痕迹写在套件记录的 patrol 字段（lastTriggeredAt / lastRunId / lastError），
 该字段不属于创建/更新契约，由服务端维护，更新套件时保留。
+
+动态筛选集（selection）：按标签 / 责任人 / 优先级 / 能力模块圈定用例，每次执行
+（手动与定时巡检共用 build_suite_run）实时解析成快照；规则本身不存展开结果，
+新增符合条件的用例自动纳入，不再需要手工维护勾选清单。
 """
 from datetime import datetime, timedelta, timezone
 
@@ -66,6 +70,54 @@ def patrol_due_at(suite, now=None):
 def patrol_due(suite, now=None):
     when = patrol_due_at(suite, now)
     return when is not None and when <= _now(now)
+
+
+def selection_active(selection):
+    """动态筛选是否生效：开启且至少设置了一个条件（空条件视为未配置）。"""
+    selection = selection or {}
+    if not selection.get('enabled'):
+        return False
+    return bool(selection.get('tags') or (selection.get('owner') or '').strip()
+                or selection.get('priorities') or selection.get('moduleIds'))
+
+
+def match_selection(case, selection, system_id=None):
+    """单条用例是否命中筛选规则。各维度之间取交集；标签任一命中即可（OR）。
+
+    系统范围以套件的 systemId 为准（与固定勾选同一约束）；责任人精确匹配，
+    优先级 / 能力模块为多选集合。case 缺失字段按空值处理，不抛错。
+    """
+    case = case or {}
+    selection = selection or {}
+    if system_id and case.get('systemId') != system_id:
+        return False
+    tags = selection.get('tags') or []
+    if tags and not set(tags) & set(case.get('tags') or []):
+        return False
+    owner = (selection.get('owner') or '').strip()
+    if owner and (case.get('owner') or '').strip() != owner:
+        return False
+    priorities = selection.get('priorities') or []
+    if priorities and case.get('priority') not in priorities:
+        return False
+    module_ids = selection.get('moduleIds') or []
+    if module_ids and case.get('moduleId') not in module_ids:
+        return False
+    return True
+
+
+def resolve_selection(cases, suite):
+    """把套件筛选规则解析成当前命中的用例 id 列表（保持用例库顺序，去重）。
+
+    cases 传入 store.list('cases')；未开启或空条件的规则返回空列表。
+    """
+    selection = (suite or {}).get('selection') or {}
+    if not selection_active(selection):
+        return []
+    system_id = (suite or {}).get('systemId')
+    matched = [case['id'] for case in cases or []
+               if case.get('id') and match_selection(case, selection, system_id)]
+    return list(dict.fromkeys(matched))
 
 
 def due_suites(suites, now=None):

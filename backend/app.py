@@ -552,6 +552,15 @@ def _validate_references(store, kind, data, existing=None):
             scenario = _required(store, 'scenarios', scenario_id)
             if data.get('systemId') and scenario.get('systemId') and scenario['systemId'] != data['systemId']:
                 raise HTTPException(400, '套件里的回归场景必须属于所选系统')
+        selection = data.get('selection') or {}
+        if selection.get('enabled'):
+            for module_id in selection.get('moduleIds') or []:
+                module = _required(store, 'modules', module_id)
+                if data.get('systemId') and module.get('systemId') != data['systemId']:
+                    raise HTTPException(400, '动态筛选的能力模块必须属于所选系统')
+            from backend.suites import resolve_selection
+            if not data['caseIds'] and not data['scenarioIds'] and not resolve_selection(store.list('cases'), data):
+                raise HTTPException(400, '动态筛选当前没有命中任何用例：请调整标签、责任人、优先级或能力模块条件。')
     if kind == 'domains':
         if existing and data['systemId'] != existing['systemId']:
             if any(m.get('domainId') == identifier for m in store.list('modules')):
@@ -616,9 +625,16 @@ def _is_used(store, kind, identifier):
     if kind == 'domains':
         return any(m.get('domainId') == identifier for m in store.list('modules'))
     if kind == 'modules':
-        return (any(x.get('moduleId') == identifier for x in store.list('cases'))
-                or any(identifier in x.get('modules', []) for x in store.list('changes'))
-                or any(identifier in x.get('dependencies', []) for x in store.list('modules')))
+        if any(x.get('moduleId') == identifier for x in store.list('cases')):
+            return True
+        if any(identifier in x.get('modules', []) for x in store.list('changes')):
+            return True
+        if any(identifier in x.get('dependencies', []) for x in store.list('modules')):
+            return True
+        # 动态筛选集按能力模块圈定用例：被引用中的筛选规则同样保护模块不被删除。
+        if any(identifier in ((suite.get('selection') or {}).get('moduleIds') or [])
+               for suite in store.list('suites') if (suite.get('selection') or {}).get('enabled')):
+            return True
     if kind == 'cases' and any(step['caseId'] == identifier for scenario in store.list('scenarios') for step in scenario['steps']):
         return True
     if kind == 'cases' and any(identifier in suite.get('caseIds', []) for suite in store.list('suites')):
@@ -720,16 +736,20 @@ def build_suite_run(store, suite, overrides=None, batch_no=None):
     """为套件创建一次执行（含不可变快照）：手动执行与定时巡检共用同一路径。
 
     快照里只保存当前仍存在的用例/场景；已被删除的引用会被跳过，全空时报错。
+    动态筛选集（selection）在每次执行时实时解析成命中用例并入快照，固定勾选
+    与筛选命中取并集去重；历史执行仍是不可变快照，规则变化不影响已落库的执行。
     """
-    from backend.suites import PURPOSE_LABELS
+    from backend.suites import PURPOSE_LABELS, resolve_selection
     overrides = overrides or {}
     environment_id = overrides.get('environmentId') or suite.get('environmentId')
     if not environment_id:
         raise HTTPException(400, '套件「%s」尚未绑定执行环境，请先在套件设置里选择环境。' % suite.get('name', ''))
-    case_ids = [case_id for case_id in suite.get('caseIds', []) if store.get('cases', case_id)]
+    fixed_ids = [case_id for case_id in suite.get('caseIds', []) if store.get('cases', case_id)]
+    selected_ids = resolve_selection(store.list('cases'), suite)
+    case_ids = list(dict.fromkeys(fixed_ids + selected_ids))
     scenario_ids = [scenario_id for scenario_id in suite.get('scenarioIds', []) if store.get('scenarios', scenario_id)]
     if not case_ids and not scenario_ids:
-        raise HTTPException(400, '套件「%s」里的用例或场景已被删除，请重新维护套件后再执行。' % suite.get('name', ''))
+        raise HTTPException(400, '套件「%s」里的用例或场景已被删除，或动态筛选未命中任何用例，请重新维护套件后再执行。' % suite.get('name', ''))
     label = PURPOSE_LABELS.get(suite.get('purpose', 'smoke'), '套件')
     payload = RunInput(
         name=overrides.get('name') or ('%s · %s' % (label, suite.get('name', ''))),
@@ -929,6 +949,8 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
             '数据库断言需要配置连接名（如 demo，对应环境密钥 db.demo；只允许字母、数字、下划线或连字符，最多 60 字符）。',
             '请提供 changedFiles（变更文件列表），或同时提供 repoPath 与 baseRef 由服务端读取 git diff。',
             '套件至少需要选择一条用例或一个回归场景。',
+            '套件至少需要选择一条用例、一个回归场景，或开启带条件的动态筛选。',
+            '动态筛选已开启但未设置任何条件：请至少填写标签、责任人、优先级或能力模块之一。',
             '请提供录制内容：text（JSON 文本）或 records（请求/响应数组）。',
             '推送地址格式无效，必须是 http:// 或 https:// 开头的 URL。',
             '推送地址必须是 http:// 或 https:// 开头的 URL，且不能内嵌账号密码。',

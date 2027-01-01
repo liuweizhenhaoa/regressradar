@@ -218,6 +218,15 @@ export interface SuitePatrol {
   lastRunId?: string | null;
   lastError?: string | null;
 }
+/** 动态筛选集规则：按标签 / 责任人 / 优先级 / 能力模块圈定用例，每次执行实时解析。
+ * 各维度取交集；tags 任一命中即可（OR），owner 精确匹配；系统范围沿用套件 systemId。 */
+export interface SuiteSelection {
+  enabled: boolean;
+  tags: string[];
+  owner: string;
+  priorities: Priority[];
+  moduleIds: string[];
+}
 export type SuitePurpose = 'smoke' | 'regression' | 'patrol';
 export interface TestSuite {
   id: string;
@@ -232,6 +241,8 @@ export interface TestSuite {
   retries: number;
   failFast: boolean;
   schedule: SuiteSchedule;
+  /** 动态筛选集（G3-1）：旧记录可能缺省，视为未开启。 */
+  selection?: SuiteSelection;
   /** 服务端维护的巡检运行痕迹（只读）。 */
   patrol?: SuitePatrol;
   createdAt?: string;

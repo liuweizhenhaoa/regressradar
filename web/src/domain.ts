@@ -1431,6 +1431,55 @@ export function suiteRunSummary(runs: Array<{ id: string; name: string; status: 
   return latest;
 }
 
+// 动态筛选集（G3-1）：与后端 backend/suites.py 同一口径的纯前端镜像，
+// 用于编辑器实时预览命中数与列表摘要；执行仍由服务端在快照时解析。
+export interface SuiteSelectionLike {
+  enabled?: boolean;
+  tags?: string[];
+  owner?: string;
+  priorities?: string[];
+  moduleIds?: string[];
+}
+export interface SelectionCaseLike {
+  id: string;
+  systemId?: string;
+  moduleId?: string;
+  tags?: string[];
+  owner?: string;
+  priority?: string;
+}
+export function selectionActive(selection?: SuiteSelectionLike | null): boolean {
+  if (!selection?.enabled) return false;
+  return Boolean(selection.tags?.length || (selection.owner || '').trim() || selection.priorities?.length || selection.moduleIds?.length);
+}
+export function matchSelection(item: SelectionCaseLike, selection: SuiteSelectionLike, systemId?: string | null): boolean {
+  if (systemId && item.systemId !== systemId) return false;
+  const tags = selection.tags || [];
+  if (tags.length && !tags.some((tag) => (item.tags || []).includes(tag))) return false;
+  const owner = (selection.owner || '').trim();
+  if (owner && (item.owner || '').trim() !== owner) return false;
+  const priorities = selection.priorities || [];
+  if (priorities.length && !priorities.includes(item.priority || '')) return false;
+  const moduleIds = selection.moduleIds || [];
+  if (moduleIds.length && !moduleIds.includes(item.moduleId || '')) return false;
+  return true;
+}
+export function resolveSelection(cases: SelectionCaseLike[], selection?: SuiteSelectionLike | null, systemId?: string | null): SelectionCaseLike[] {
+  if (!selectionActive(selection)) return [];
+  return cases.filter((item) => matchSelection(item, selection as SuiteSelectionLike, systemId));
+}
+/** 规则的一句话中文描述（各维度交集；标签 OR）。未开启或空条件返回空串。 */
+export function selectionRuleText(selection?: SuiteSelectionLike | null): string {
+  if (!selectionActive(selection)) return '';
+  const parts: string[] = [];
+  if (selection?.tags?.length) parts.push(`标签含 ${selection.tags.join(' / ')}`);
+  const owner = (selection?.owner || '').trim();
+  if (owner) parts.push(`责任人 ${owner}`);
+  if (selection?.priorities?.length) parts.push(`优先级 ${selection.priorities.join('/')}`);
+  if (selection?.moduleIds?.length) parts.push(`能力模块 ${selection.moduleIds.length} 个`);
+  return parts.join(' · ');
+}
+
 // 数据驱动入参表：每行一组，格式「标签 | 变量=值; 变量2=值2」，标签与分号列均可省略。
 export const DATASET_COLUMN_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 export function formatDatasetRows(rows: DatasetRow[] | undefined): string {

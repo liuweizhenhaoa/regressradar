@@ -3,10 +3,10 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Clock, ListChecks, Pencil, Play, Plus } from 'lucide-react';
 import { api } from './api';
 import { errorMessage } from './domain';
-import { patrolSummary, suitePurposeHint, suitePurposeLabel, suiteRunSummary } from './domain';
+import { patrolSummary, resolveSelection, selectionActive, selectionRuleText, suitePurposeHint, suitePurposeLabel, suiteRunSummary } from './domain';
 import { useAction, useData, useStore } from './store';
-import { Alert, Button, DeleteButton, Empty, Field, Modal, PageHeader, Panel, SelectField, TextArea, TextField, statusLabel } from './ui';
-import type { ReportSubscription, ReportSubscriptionsResponse, RunSummary, TestSuite } from './types';
+import { Alert, Button, DeleteButton, Empty, Field, Modal, MultiSelect, PageHeader, Panel, SelectField, TextArea, TextField, options, statusLabel } from './ui';
+import type { Priority, ReportSubscription, ReportSubscriptionsResponse, RunSummary, SuiteSelection, TestSuite } from './types';
 
 const PURPOSE_OPTIONS = [
   { id: 'smoke', name: '冒烟集 · 合并前必跑' },
@@ -149,6 +149,15 @@ export function SuitesPage() {
                       <td>
                         用例 {caseCount}
                         {scenarioCount > 0 && ` · 场景 ${scenarioCount}`}
+                        {selectionActive(suite.selection) && (() => {
+                          const hits = resolveSelection(data.cases, suite.selection, suite.systemId).length;
+                          return (
+                            <div className="cell-sub">
+                              <span className="tag">动态筛选</span> 当前命中 {hits} 条
+                              <div>{selectionRuleText(suite.selection)}</div>
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td>
                         {suite.environmentId ? (
@@ -254,6 +263,11 @@ function SuiteEditor({ suite, onClose, onSaved }: { suite: TestSuite | null; onC
   const [failFast, setFailFast] = useState(!!suite?.failFast);
   const [scheduleEnabled, setScheduleEnabled] = useState(!!suite?.schedule?.enabled);
   const [intervalMinutes, setIntervalMinutes] = useState(String(suite?.schedule?.intervalMinutes ?? 60));
+  const [selectionEnabled, setSelectionEnabled] = useState(!!suite?.selection?.enabled);
+  const [selectionTags, setSelectionTags] = useState<string[]>(suite?.selection?.tags || []);
+  const [selectionOwner, setSelectionOwner] = useState(suite?.selection?.owner || '');
+  const [selectionPriorities, setSelectionPriorities] = useState<string[]>(suite?.selection?.priorities || []);
+  const [selectionModuleIds, setSelectionModuleIds] = useState<string[]>(suite?.selection?.moduleIds || []);
   const [caseQuery, setCaseQuery] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -272,6 +286,31 @@ function SuiteEditor({ suite, onClose, onSaved }: { suite: TestSuite | null; onC
   const systemCaseTotal = systemId ? data.cases.filter((c) => c.systemId === systemId).length : data.cases.length;
   const selectedCases = new Set(caseIds);
   const selectedScenarios = new Set(scenarioIds);
+  const selectionDraft: SuiteSelection = {
+    enabled: selectionEnabled,
+    tags: selectionTags,
+    owner: selectionOwner.trim(),
+    priorities: selectionPriorities as Priority[],
+    moduleIds: selectionModuleIds,
+  };
+  const selectionHasCriteria = selectionActive(selectionDraft);
+  const selectionHits = useMemo(
+    () => resolveSelection(data.cases, selectionDraft, systemId || null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [data.cases, systemId, selectionEnabled, selectionTags, selectionOwner, selectionPriorities, selectionModuleIds],
+  );
+  const tagOptions = useMemo(() => {
+    const pool = systemId ? data.cases.filter((c) => c.systemId === systemId) : data.cases;
+    return options(Array.from(new Set(pool.flatMap((c) => c.tags))).sort());
+  }, [data.cases, systemId]);
+  const ownerOptions = useMemo(() => {
+    const pool = systemId ? data.cases.filter((c) => c.systemId === systemId) : data.cases;
+    return options(Array.from(new Set(pool.map((c) => (c.owner || '').trim()).filter(Boolean))).sort());
+  }, [data.cases, systemId]);
+  const moduleOptions = useMemo(
+    () => data.modules.filter((m) => !systemId || m.systemId === systemId).map((m) => ({ id: m.id, name: m.name })),
+    [data.modules, systemId],
+  );
 
   function toggle(list: string[], id: string, setter: (next: string[]) => void) {
     setter(list.includes(id) ? list.filter((item) => item !== id) : [...list, id]);
@@ -287,8 +326,16 @@ function SuiteEditor({ suite, onClose, onSaved }: { suite: TestSuite | null; onC
       setError('请填写套件名称。');
       return;
     }
-    if (caseIds.length === 0 && scenarioIds.length === 0) {
-      setError('套件至少需要选择一条用例或一个回归场景。');
+    if (selectionEnabled && !selectionHasCriteria) {
+      setError('动态筛选已开启但未设置任何条件：请至少选择标签、责任人、优先级或能力模块之一。');
+      return;
+    }
+    if (caseIds.length === 0 && scenarioIds.length === 0 && !selectionHasCriteria) {
+      setError('套件至少需要选择一条用例、一个回归场景，或开启带条件的动态筛选。');
+      return;
+    }
+    if (caseIds.length === 0 && scenarioIds.length === 0 && selectionHits.length === 0) {
+      setError('动态筛选当前没有命中任何用例：请调整标签、责任人、优先级或能力模块条件。');
       return;
     }
     setBusy(true);
@@ -306,6 +353,7 @@ function SuiteEditor({ suite, onClose, onSaved }: { suite: TestSuite | null; onC
         retries: clampInt(retries, 0, 2, 0),
         failFast,
         schedule: { enabled: scheduleEnabled, intervalMinutes: clampInt(intervalMinutes, 5, 1440, 60) },
+        selection: selectionDraft,
       }, suite?.id);
       const suiteId = (saved as { id?: string } | undefined)?.id || suite?.id;
       if (suiteId) {
@@ -347,6 +395,7 @@ function SuiteEditor({ suite, onClose, onSaved }: { suite: TestSuite | null; onC
               setSystemId(value);
               setCaseIds([]);
               setScenarioIds([]);
+              setSelectionModuleIds([]);
             }}
             options={systems.map((s) => ({ id: s.id, name: s.name }))}
             placeholder="不限系统"
@@ -361,6 +410,27 @@ function SuiteEditor({ suite, onClose, onSaved }: { suite: TestSuite | null; onC
           />
         </div>
         <TextArea label="说明" value={description} onChange={setDescription} rows={2} />
+        <Field label="动态筛选集" hint="按条件圈定用例：每次执行（含定时巡检）实时解析，新增符合条件的用例自动纳入；与固定勾选的用例取并集。各条件之间取交集，标签任一命中即可。">
+          <label className="check">
+            <input type="checkbox" checked={selectionEnabled} onChange={(e) => setSelectionEnabled(e.target.checked)} />
+            开启动态筛选
+          </label>
+          {selectionEnabled && (
+            <div className="stack">
+              <MultiSelect label="标签（任一命中）" options={tagOptions} value={selectionTags} onChange={setSelectionTags} empty="当前范围内没有带标签的用例" />
+              <div className="grid">
+                <SelectField label="责任人" value={selectionOwner} onChange={setSelectionOwner} options={ownerOptions} placeholder="不限责任人" hint="精确匹配用例责任人" />
+                <MultiSelect label="优先级" options={options(['P0', 'P1', 'P2'])} value={selectionPriorities} onChange={setSelectionPriorities} />
+              </div>
+              <MultiSelect label="能力模块" options={moduleOptions} value={selectionModuleIds} onChange={setSelectionModuleIds} empty="当前范围内没有能力模块" />
+              <p className="text-sm muted" role="status">
+                {selectionHasCriteria
+                  ? `当前命中 ${selectionHits.length} 条用例${selectionHits.length ? `：${selectionHits.slice(0, 5).map((c) => data.cases.find((item) => item.id === c.id)?.title || c.id).join('、')}${selectionHits.length > 5 ? ' 等' : ''}` : '，请调整条件'}`
+                  : '尚未设置条件：至少选择标签、责任人、优先级或能力模块之一。'}
+              </p>
+            </div>
+          )}
+        </Field>
         <Field label={`用例（已选 ${caseIds.length} 条）`} hint={`共 ${systemCaseTotal} 条${systemCaseTotal > 80 ? '，输入关键词缩小范围（最多显示 80 条）' : ''}`}>
           <input
             type="search"
