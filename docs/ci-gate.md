@@ -1,6 +1,7 @@
-# PR 合并门禁（CI 接入）
+# PR 合并门禁与发布前全量卡点（CI 接入）
 
 按 git 变更范围自动找受影响用例，实时跑一轮回归，用退出码决定 PR 是否允许合并。不依赖大模型，规则确定、可重复。
+`scope=release`（G6-4）复用同一执行与判定路径做发布前全量卡点：不看变更范围，跑全部在用系统的可执行用例。
 
 ## 规则
 
@@ -39,16 +40,41 @@
 
 `GET /api/ci/gates?limit=20` 返回最近的门禁记录（保留在 records 的 `ciGates` kind，无迁移）。
 
-前端「门禁记录」页（路由 `/ci/gate`，侧栏「验证工作」组）只读消费该接口：按时间倒序列出提交范围、结论（放行/拦截/等待超时/未等待结果）、受影响用例数与执行结果摘要；支持关键词（范围/仓库/批次/变更文件）与结论筛选，点击行在右侧看结论原因、命中能力（含下游依赖）、受影响与已隔离用例、变更文件，并跳转执行详情。报告推送正文里的「门禁页面」链接即指向本页。页面上不发起门禁——发起仍走 CI 调用 `POST /api/ci/gate` 或 `bin/radarctl gate`。
+### 发布前全量卡点（scope=release）
+
+```json
+{
+  "scope": "release",
+  "systemId": "可选；收敛到单个在用系统（发布单个服务时用）",
+  "environmentId": "可选；缺省按范围内用例系统自动匹配唯一环境",
+  "parallel": 2,
+  "retries": 0,
+  "failFast": false,
+  "dryRun": false,
+  "waitSeconds": 300,
+  "name": "可选；缺省 发布卡点 · 全量回归",
+  "batchNo": "可选；缺省 REL-<yyyyMMdd-HHmmss>"
+}
+```
+
+- 范围与 PR 门禁同口径：在用系统（未归档）、可自动执行（http/postman/browser 且非 MANUAL/UNIT）；已隔离（flaky）用例不进入执行，单独计入 `quarantinedCaseIds`。
+- 不需要 `changedFiles` / `repoPath` / `baseRef`；响应里 `changedFiles=[]`、`matchedModules=[]`、`range="发布全量 · 全部在用系统"`（或 `发布全量 · <系统名>`）。
+- 范围内没有可执行用例：`decision=pass`、`reason=no-executable-cases`（未执行即放行，提示先补齐自动化用例）；全部已隔离：`reason=quarantined-only`。
+- 判定消息用「全量用例」措辞；历史记录带 `scope` 字段（旧记录缺省按 change 处理）。
+
+前端「门禁记录」页（路由 `/ci/gate`，侧栏「验证工作」组）只读消费该接口：按时间倒序列出范围、类型（PR 变更 / 发布全量）、结论（放行/拦截/等待超时/未等待结果）、用例数与执行结果摘要；支持关键词（范围/仓库/批次/变更文件）、类型与结论筛选，点击行在右侧看结论原因、命中能力（仅 PR 变更，含下游依赖）、用例清单与已隔离用例、变更文件（仅 PR 变更），并跳转执行详情。报告推送正文里的「门禁页面」链接即指向本页。页面上不发起门禁——发起仍走 CI 调用 `POST /api/ci/gate` 或 `bin/radarctl gate / release-gate`。
 
 ## CLI
 
 ```bash
 bin/radarctl gate --repo /repos --base main --head HEAD --env <environmentId>
 bin/radarctl --json gate --repo /repos --base main --head HEAD --dry-run
+# 发布前全量卡点：无需 git 仓库；--system 可收敛到单系统
+bin/radarctl release-gate --env <environmentId> --wait-seconds 300
+bin/radarctl --json release-gate --system <systemId> --dry-run
 ```
 
-退出码：0 放行（含 dry-run）；1 拦截（存在失败/错误/取消）；2 用法/连接/服务端错误或等待超时。`--json` 是全局参数，写在子命令前输出原始 JSON。
+退出码（gate 与 release-gate 同口径）：0 放行（含 dry-run）；1 拦截（存在失败/错误/取消）；2 用法/连接/服务端错误或等待超时。`--json` 是全局参数，写在子命令前输出原始 JSON。`release-gate` 默认等待 300 秒（全量比受影响范围慢），批次号默认 `REL-` 前缀。
 
 ### 变更文件由谁计算
 
@@ -75,8 +101,8 @@ bin/radarctl --json gate --repo /repos --base main --head HEAD --dry-run
 | --- | --- | --- | --- |
 | L1 观察（不阻断） | 每次 push / PR 草稿阶段 | `--dry-run` 或 `--no-wait`（`waitSeconds=0`） | `decision=planned` / `pending`：只回显受影响能力与用例数，或只建执行不等结果；不拦合并，用于评估改动面与耗时。 |
 | L2 PR 阻断门禁 | PR 就绪、要求评审前 | `--base origin/main --head HEAD --env <环境> --wait-seconds 300` | `decision=pass` 放行；`fail` 退出码 1 阻断合并；`timeout` 退出码 2 提示未等到结果（可放宽等待或改为定时巡检跟踪）。 |
-| L3 发布前全量回归 | 打标签 / 发版前 | 测试套件「回归集 / 定时巡检」+ 人工确认 | 门禁只选受本次变更影响的可执行用例，不做全量；全量由套件承担，结果进执行记录与覆盖看板。 |
+| L3 发布前全量回归 | 打标签 / 发版前 | `bin/radarctl release-gate --env <环境> --wait-seconds 600`（单服务发布加 `--system <系统>`） | `decision=pass` 放行发布；`fail` 退出码 1 阻断发布；`timeout` 退出码 2 提示未等到结果。全量范围与 PR 门禁同口径（在用系统可执行用例，隔离用例除外），结论与失败详情进「门禁记录」页。 |
 
 落地建议：PR 上同时挂 L1（快、不阻断、给作者反馈）与 L2（慢、阻断、只跑受影响用例）；
-主干合并后再用套件里的「定时巡检」按固定间隔跑冒烟/回归，发现失败先看运行详情「失败分流」再决定阻断还是回退。
-分级只改变调用参数与 CI 里对退出码的处理，门禁本身的判定口径始终是「受影响用例全部 passed 才放行」。
+发版流水线上挂 L3 `release-gate` 做真卡点（任一全量用例失败即阻断发布），再辅以套件「定时巡检」按固定间隔跑冒烟/回归，发现失败先看运行详情「失败分流」再决定阻断还是回退。
+分级只改变调用参数与 CI 里对退出码的处理：L1/L2 的判定口径是「受影响用例全部 passed 才放行」，L3 是「全量用例全部 passed 才放行」。

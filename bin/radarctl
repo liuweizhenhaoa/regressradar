@@ -339,6 +339,44 @@ def cmd_gate(args):
     return 2
 
 
+def cmd_release_gate(args):
+    """发布前全量卡点（G6-4）：不看 git 变更，跑全部在用系统可执行用例并给出 pass/fail 退出码。"""
+    payload = {'scope': 'release',
+               'parallel': args.parallel, 'retries': args.retries, 'failFast': args.fail_fast,
+               'dryRun': args.dry_run, 'waitSeconds': 0 if args.no_wait else args.wait_seconds}
+    if args.system:
+        payload['systemId'] = args.system
+    if args.env:
+        payload['environmentId'] = args.env
+    if args.name:
+        payload['name'] = args.name
+    if args.batch:
+        payload['batchNo'] = args.batch
+    args.timeout = max(args.timeout, payload['waitSeconds'] + 30)
+    data = api(args, '/api/ci/gate', 'POST', payload)
+
+    def human():
+        lines = ['release-gate %s · %s' % (data.get('decision'), data.get('range') or ''),
+                 '全量用例 %s 条' % (data.get('caseCount') or 0)]
+        if data.get('quarantinedCount'):
+            lines.append('另有 %s 条已隔离（flaky）未纳入' % data['quarantinedCount'])
+        if data.get('run'):
+            run = data['run']
+            lines.append('执行 %s status=%s batch=%s' % (
+                run.get('id'), run.get('status'), run.get('batchNo') or '—'))
+        if data.get('message'):
+            lines.append(data['message'])
+        return '\n'.join(lines)
+
+    emit(args, data, human)
+    decision = data.get('decision')
+    if decision in ('pass', 'planned'):
+        return 0
+    if decision == 'fail':
+        return 1
+    return 2
+
+
 def cmd_import_traffic(args):
     """把 HAR / mock 录制数组转成「断言待校验」骨架用例草稿（POST /api/cases/drafts/from-traffic）。"""
     text = None
@@ -466,6 +504,18 @@ def build_parser():
     p.add_argument('--name', help='执行名称')
     p.add_argument('--batch', help='逻辑批次（缺省 CI-<时间>）')
 
+    p = sub.add_parser('release-gate', help='发布前全量卡点：跑全部在用系统可执行用例，pass/fail 退出码（无需 git 仓库）')
+    p.add_argument('--system', help='系统 id（缺省全部在用系统；发布单个服务时收敛范围）')
+    p.add_argument('--env', help='环境 id（缺省按范围内用例系统自动匹配唯一环境）')
+    p.add_argument('--parallel', type=int, default=2, choices=range(1, 9), metavar='1-8')
+    p.add_argument('--retries', type=int, default=0, choices=range(0, 3), metavar='0-2')
+    p.add_argument('--fail-fast', action='store_true')
+    p.add_argument('--dry-run', action='store_true', help='只返回全量范围，不创建执行')
+    p.add_argument('--no-wait', action='store_true', help='创建执行后立即返回（退出码 2，需另行查询结果）')
+    p.add_argument('--wait-seconds', type=int, default=300, help='等待执行结束秒数（0-600，默认 300）')
+    p.add_argument('--name', help='执行名称（缺省「发布卡点 · 全量回归」）')
+    p.add_argument('--batch', help='逻辑批次（缺省 REL-<时间>）')
+
     p = sub.add_parser('import-traffic', help='把 HAR / mock 录制数组转成「断言待校验」骨架用例草稿')
     p.add_argument('--system', required=True, help='目标系统 id')
     p.add_argument('--module', help='目标能力 id（可选）')
@@ -490,6 +540,7 @@ def main():
     handlers = {'status': cmd_status, 'list': cmd_list, 'get': cmd_get, 'run': cmd_run,
                 'report': cmd_report, 'retry': cmd_retry, 'cancel': cmd_cancel,
                 'quick': cmd_quick, 'coverage': cmd_coverage, 'gate': cmd_gate,
+                'release-gate': cmd_release_gate,
                 'import-traffic': cmd_import_traffic,
                 'create': cmd_create, 'update': cmd_update}
     try:

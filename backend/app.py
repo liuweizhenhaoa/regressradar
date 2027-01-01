@@ -1280,35 +1280,46 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
 
     @application.post('/api/ci/gate')
     async def ci_gate(payload: CiGateInput, request: Request):
-        """PR 合并门禁：按 git 变更匹配受影响能力与可执行用例，实时执行并返回 pass/fail 结论。"""
-        from backend.gate import changed_files, pick_environment, plan_gate
+        """门禁：scope=change 按 git 变更匹配受影响用例（PR 合并门禁）；
+        scope=release 发布前全量卡点（G6-4），跑全部在用系统可执行用例。两者共用执行与判定路径。"""
+        from backend.gate import changed_files, pick_environment, plan_gate, plan_release_gate
         store = request.app.state.store
-        if payload.changedFiles is not None:
-            # 调用方（CLI / CI runner）已在本地算好变更文件：服务端无需 git，也不访问仓库。
-            cleaned = []
-            for file in payload.changedFiles:
-                value = file.strip().replace('\\', '/')
-                while value.startswith('./'):
-                    value = value[2:]
-                if value:
-                    cleaned.append(value)
-            files = sorted(set(cleaned))
-            diff = {'repoPath': payload.repoPath or None, 'fileCount': len(files),
-                    'range': (('%s...%s' % (payload.baseRef, payload.headRef or '工作区')) if payload.baseRef
-                              else '调用方提供的变更文件')}
-        else:
-            try:
-                diff = await asyncio.to_thread(read_diff, payload.repoPath, payload.baseRef, payload.headRef)
-            except GitDiffError as error:
-                raise HTTPException(400, str(error)) from None
-            files = changed_files(diff.get('diff', ''))
         systems = store.list('systems')
         modules = store.list('modules')
         cases = store.list('cases')
-        plan = plan_gate(files, modules, cases, systems)
+        if payload.scope == 'release':
+            if payload.systemId:
+                _required(store, 'systems', payload.systemId)
+            plan = plan_release_gate(cases, systems, payload.systemId)
+            plan.update({'changedFiles': [], 'matchedModules': [], 'dependentModules': [], 'moduleIds': []})
+            system_name = next((s.get('name') or payload.systemId for s in systems if s['id'] == payload.systemId), '') if payload.systemId else ''
+            diff = {'repoPath': None, 'fileCount': 0,
+                    'range': '发布全量 · %s' % system_name if system_name else '发布全量 · 全部在用系统'}
+        else:
+            if payload.changedFiles is not None:
+                # 调用方（CLI / CI runner）已在本地算好变更文件：服务端无需 git，也不访问仓库。
+                cleaned = []
+                for file in payload.changedFiles:
+                    value = file.strip().replace('\\', '/')
+                    while value.startswith('./'):
+                        value = value[2:]
+                    if value:
+                        cleaned.append(value)
+                files = sorted(set(cleaned))
+                diff = {'repoPath': payload.repoPath or None, 'fileCount': len(files),
+                        'range': (('%s...%s' % (payload.baseRef, payload.headRef or '工作区')) if payload.baseRef
+                                  else '调用方提供的变更文件')}
+            else:
+                try:
+                    diff = await asyncio.to_thread(read_diff, payload.repoPath, payload.baseRef, payload.headRef)
+                except GitDiffError as error:
+                    raise HTTPException(400, str(error)) from None
+                files = changed_files(diff.get('diff', ''))
+            plan = plan_gate(files, modules, cases, systems)
         base = {
+            'scope': payload.scope,
             'repoPath': diff.get('repoPath'), 'range': diff.get('range'),
-            'changedFiles': plan['changedFiles'], 'fileCount': diff.get('fileCount', len(files)),
+            'changedFiles': plan['changedFiles'], 'fileCount': diff.get('fileCount', 0),
             'matchedModules': plan['matchedModules'], 'dependentModules': plan['dependentModules'],
             'caseCount': len(plan['caseIds']), 'caseIds': plan['caseIds'],
             'quarantinedCount': len(plan['quarantinedCaseIds']),
@@ -1328,9 +1339,12 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
                         'message': ('受影响的 %d 条用例均已隔离（flaky），未执行即放行；建议先解除隔离或复跑确认后再合并。'
                                     % len(plan['quarantinedCaseIds'])),
                         'environmentId': None}
-            reason = 'no-affected-cases' if plan['changedFiles'] else 'no-changes'
-            message = ('变更文件未匹配到任何可自动执行的用例，门禁放行。' if plan['changedFiles']
-                       else '变更范围内没有文件改动，门禁放行。')
+            if payload.scope == 'release':
+                reason, message = 'no-executable-cases', '范围内没有可自动执行的用例，发布卡点未执行即放行；请先补齐自动化用例再依赖该卡点。'
+            else:
+                reason = 'no-affected-cases' if plan['changedFiles'] else 'no-changes'
+                message = ('变更文件未匹配到任何可自动执行的用例，门禁放行。' if plan['changedFiles']
+                           else '变更范围内没有文件改动，门禁放行。')
             return {**base, 'decision': 'pass', 'reason': reason, 'message': message, 'environmentId': None}
         environment_id = payload.environmentId
         if environment_id:
@@ -1347,11 +1361,13 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
             return {**base, 'decision': 'planned', 'reason': 'dry-run', 'environmentId': environment_id,
                     'message': ('演练模式：未创建执行，仅返回受影响范围与将使用的环境。' + quarantine_note)}
         stamp = datetime.now(timezone.utc)
+        default_name = ('发布卡点 · 全量回归' if payload.scope == 'release'
+                        else 'PR 门禁 · %s...%s' % (payload.baseRef, payload.headRef or '工作区'))
         run_input = RunInput(
-            name=(payload.name or ('PR 门禁 · %s...%s' % (payload.baseRef, payload.headRef or '工作区')))[:500],
+            name=(payload.name or default_name)[:500],
             environmentId=environment_id, caseIds=plan['caseIds'], parallel=payload.parallel,
             retries=payload.retries, failFast=payload.failFast,
-            batchNo=payload.batchNo or ('CI-' + stamp.strftime('%Y%m%d-%H%M%S')))
+            batchNo=payload.batchNo or (('REL-' if payload.scope == 'release' else 'CI-') + stamp.strftime('%Y%m%d-%H%M%S')))
         async with request.app.state.mutation_lock:
             run = store.create_run(_snapshot_payload(store, run_input))
         run_id = run['id']
@@ -1367,16 +1383,18 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
                 await asyncio.sleep(0.5)
             final = _run(store, run_id)
             status = final.get('status')
+            subject = '全量用例' if payload.scope == 'release' else '受影响用例'
             if status == 'passed':
-                decision, reason, message = 'pass', status, '受影响用例全部通过，门禁放行。'
+                decision, reason, message = 'pass', status, '%s全部通过，门禁放行。' % subject
             elif status in ('failed', 'error', 'cancelled'):
-                decision, reason, message = 'fail', status, '受影响用例未全部通过，门禁拦截；请查看执行详情定位失败用例。'
+                decision, reason, message = 'fail', status, '%s未全部通过，门禁拦截；请查看执行详情定位失败用例。' % subject
             else:
                 decision, reason, message = 'timeout', 'still-running', '等待执行结束超时，任务仍在后台运行；可用 runId 继续查询结果。'
         final = _run(store, run_id)
         status = final.get('status')
         message = message + (quarantine_note if decision == 'pass' else '')
-        record = {'id': uuid.uuid4().hex, 'createdAt': timestamp(), 'repoPath': diff.get('repoPath'),
+        record = {'id': uuid.uuid4().hex, 'createdAt': timestamp(), 'scope': payload.scope,
+                  'repoPath': diff.get('repoPath'),
                   'range': diff.get('range'), 'baseRef': payload.baseRef, 'headRef': payload.headRef,
                   'changedFiles': plan['changedFiles'], 'matchedModules': plan['matchedModules'],
                   'dependentModules': plan['dependentModules'], 'caseIds': plan['caseIds'],

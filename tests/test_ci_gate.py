@@ -1,4 +1,5 @@
-"""PR 合并门禁：git diff → 受影响能力（含下游）→ 受影响可执行用例 → 实时执行并给出 pass/fail。"""
+"""PR 合并门禁与发布前全量卡点：范围规划 → 实时执行 → pass/fail 判定与历史记录。"""
+import json
 import subprocess
 from pathlib import Path
 
@@ -262,3 +263,216 @@ def test_ci_gates_history_ordering_limit_and_record_shape(tmp_path):
         assert limited['total'] == 3 and len(limited['items']) == 1
         assert client.get('/api/ci/gates?limit=0').status_code == 422
         assert client.get('/api/ci/gates?limit=101').status_code == 422
+
+
+def test_release_gate_plan_pure_scope_and_quarantine():
+    from backend.gate import plan_release_gate
+
+    systems = [{'id': 's1'}, {'id': 's2'}, {'id': 's3', 'archived': True}]
+    cases = [
+        {'id': 'c1', 'systemId': 's1', 'automation': 'http', 'type': 'API',
+         'request': {'method': 'GET', 'url': '/orders'}},
+        {'id': 'c2', 'systemId': 's2', 'automation': 'http', 'type': 'API',
+         'request': {'method': 'GET', 'url': '/pay'}, 'quarantined': True},
+        {'id': 'c3', 'systemId': 's1', 'automation': 'manual', 'type': 'MANUAL'},
+        {'id': 'c4', 'systemId': 's3', 'automation': 'http', 'type': 'API',
+         'request': {'method': 'GET', 'url': '/archived'}},
+    ]
+    plan = plan_release_gate(cases, systems)
+    assert plan['caseIds'] == ['c1'] and plan['quarantinedCaseIds'] == ['c2']
+    scoped = plan_release_gate(cases, systems, system_id='s2')
+    assert scoped['caseIds'] == [] and scoped['quarantinedCaseIds'] == ['c2']
+    assert plan_release_gate(cases, systems, system_id='s3') == {'caseIds': [], 'quarantinedCaseIds': []}
+
+
+def test_release_gate_dry_run_history_and_guards(tmp_path):
+    app = create_app(Config(data_dir=tmp_path / 'data', run_worker=False))
+    client = TestClient(app, base_url='http://127.0.0.1')
+    with client:
+        system, env, order, bill, order_case, bill_case = _setup(client)
+        # 发布卡点不需要变更来源：全量圈定在用系统可执行用例（含与变更无关的报表用例）。
+        dry = client.post('/api/ci/gate', json={'scope': 'release', 'dryRun': True})
+        assert dry.status_code == 200, dry.text
+        data = dry.json()
+        assert data['scope'] == 'release' and data['decision'] == 'planned'
+        assert data['range'] == '发布全量 · 全部在用系统'
+        assert data['changedFiles'] == [] and data['matchedModules'] == [] and data['fileCount'] == 0
+        report_case = next(c for c in client.get('/api/cases').json() if c['title'] == '报表查询')
+        assert set(data['caseIds']) == {order_case['id'], bill_case['id'], report_case['id']}
+        assert data['environmentId'] == env['id'] and data['run'] is None
+        # 收敛到不存在 / 归档系统：引用校验 400（与平台其余引用守护同口径）/ 空范围放行。
+        missing = client.post('/api/ci/gate', json={'scope': 'release', 'systemId': 'nope', 'dryRun': True})
+        assert missing.status_code == 400 and 'systems' in missing.json()['detail']
+        archived = client.post('/api/systems', json={'name': '归档系统', 'code': 'ci-arch', 'archived': True}).json()
+        empty = client.post('/api/ci/gate', json={'scope': 'release', 'systemId': archived['id']}).json()
+        assert empty['decision'] == 'pass' and empty['reason'] == 'no-executable-cases'
+        assert '没有可自动执行的用例' in empty['message']
+        # 真实创建：默认名称与 REL- 批次前缀；历史记录带 scope。
+        created = client.post('/api/ci/gate', json={'scope': 'release', 'waitSeconds': 0})
+        assert created.status_code == 200, created.text
+        body = created.json()
+        assert body['decision'] == 'pending' and body['scope'] == 'release'
+        assert body['run']['name'] == '发布卡点 · 全量回归'
+        assert body['run']['batchNo'].startswith('REL-')
+        record = client.get('/api/ci/gates').json()['items'][0]
+        assert record['scope'] == 'release' and record['range'] == '发布全量 · 全部在用系统'
+        assert record['changedFiles'] == [] and set(record['caseIds']) == set(body['caseIds'])
+        # change 门禁记录显式带 scope=change；旧记录缺省由前端按 change 处理。
+        change = client.post('/api/ci/gate', json={'changedFiles': ['orders/app.py'], 'waitSeconds': 0}).json()
+        assert change['scope'] == 'change'
+        # 隔离用例不进入发布卡点，单独回报；全部隔离时未执行即放行。
+        for case_id in (order_case['id'], bill_case['id'], report_case['id']):
+            assert client.post('/api/cases/%s/quarantine' % case_id, json={'quarantined': True}).status_code == 200
+        all_q = client.post('/api/ci/gate', json={'scope': 'release'}).json()
+        assert all_q['decision'] == 'pass' and all_q['reason'] == 'quarantined-only'
+        assert set(all_q['quarantinedCaseIds']) == {order_case['id'], bill_case['id'], report_case['id']}
+
+
+def test_release_gate_live_pass_and_fail_decisions(tmp_path):
+    """真实执行器下的发布卡点判定：全量通过放行；任一失败拦截（不看变更范围）。"""
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_GET(self):
+            status = 200 if self.path == '/ok' else 500
+            payload = json.dumps({'code': 0}).encode()
+            self.send_response(status)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    httpd = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    httpd.daemon_threads = True
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    base = 'http://127.0.0.1:%s' % httpd.server_port
+    try:
+        config = Config(database_url='sqlite:///' + str(tmp_path / 'rel.db'), data_dir=tmp_path, run_worker=True)
+        with TestClient(create_app(config), base_url='http://127.0.0.1') as client:
+            system = client.post('/api/systems', json={'name': '发布系统', 'code': 'rel-' + str(time.time_ns())}).json()
+            env = client.post('/api/environments', json={'name': '靶环境', 'baseUrl': base, 'systemId': system['id']}).json()
+
+            def make_case(title, path):
+                return client.post('/api/cases', json={
+                    'title': title, 'systemId': system['id'], 'type': 'API', 'automation': 'http',
+                    'request': {'method': 'GET', 'url': base + path, 'timeout': 5},
+                    'assertions': [{'type': 'status', 'expected': 200}]}).json()
+
+            good = make_case('全量·正常接口', '/ok')
+            passed = client.post('/api/ci/gate', json={'scope': 'release', 'waitSeconds': 30})
+            assert passed.status_code == 200, passed.text
+            body = passed.json()
+            assert body['decision'] == 'pass' and body['reason'] == 'passed'
+            assert body['message'].startswith('全量用例全部通过')
+            assert body['caseIds'] == [good['id']]
+            assert body['run']['stats']['passed'] == 1
+            # 新增一条必失败用例：与任何变更无关，发布卡点也必须拦截。
+            make_case('全量·异常接口', '/boom')
+            failed = client.post('/api/ci/gate', json={'scope': 'release', 'waitSeconds': 30}).json()
+            assert failed['decision'] == 'fail' and failed['reason'] == 'failed'
+            assert failed['message'].startswith('全量用例未全部通过')
+            assert failed['run']['stats']['failed'] == 1
+            history = client.get('/api/ci/gates').json()
+            assert history['total'] == 2
+            assert [item['decision'] for item in history['items']] == ['fail', 'pass']
+            assert all(item['scope'] == 'release' for item in history['items'])
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join()
+
+
+def test_cli_release_gate_command_payload_and_exit_codes(tmp_path):
+    """radarctl release-gate：无需 repo/base；payload 带 scope=release；退出码与 gate 同口径。"""
+    import contextlib
+    import importlib.machinery
+    import importlib.util
+    import io
+    import socket
+    import threading
+    import time
+
+    import uvicorn
+
+    script = Path(__file__).resolve().parents[1] / 'bin' / 'radarctl'
+    loader = importlib.machinery.SourceFileLoader('radarctl_release_cli', str(script))
+    spec = importlib.util.spec_from_loader('radarctl_release_cli', loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+
+    app = create_app(Config(data_dir=tmp_path / 'data', run_worker=False))
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=port, log_level='error'))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    for _ in range(100):
+        if server.started:
+            break
+        time.sleep(0.05)
+    assert server.started
+    try:
+        with TestClient(app, base_url='http://127.0.0.1:%d' % port) as client:
+            system, env, _, _, order_case, bill_case = _setup(client)
+
+            class Args:
+                base_url = 'http://127.0.0.1:%d' % port
+                json = False
+                timeout = 10
+                system = None
+                env = None
+                parallel = 2
+                retries = 0
+                fail_fast = False
+                dry_run = True
+                no_wait = False
+                wait_seconds = 300
+                name = None
+                batch = None
+
+            args = Args()
+            buffer = io.StringIO()
+            with contextlib.redirect_stdout(buffer):
+                code = module.cmd_release_gate(args)
+            assert code == 0
+            out = buffer.getvalue()
+            assert 'release-gate planned · 发布全量 · 全部在用系统' in out
+            assert '全量用例 3 条' in out
+            # --system 收敛 + --no-wait：创建 REL- 批次执行，退出码 2（未等待）。
+            args.dry_run = False
+            args.no_wait = True
+            args.system = system['id']
+            args.batch = 'REL-CLI-001'
+            buffer = io.StringIO()
+            with contextlib.redirect_stdout(buffer):
+                code = module.cmd_release_gate(args)
+            assert code == 2
+            assert 'release-gate pending' in buffer.getvalue()
+            record = client.get('/api/ci/gates').json()['items'][0]
+            assert record['scope'] == 'release' and record['batchNo'] == 'REL-CLI-001'
+            assert set(record['caseIds']) == {order_case['id'], bill_case['id']} | {
+                c['id'] for c in client.get('/api/cases').json() if c['title'] == '报表查询'}
+            # 空范围（归档系统）：pass 退出码 0，人类输出给出补齐提示。
+            archived = client.post('/api/systems', json={'name': '归档系统', 'code': 'cli-arch', 'archived': True}).json()
+            args.no_wait = False
+            args.system = archived['id']
+            args.batch = None
+            buffer = io.StringIO()
+            with contextlib.redirect_stdout(buffer):
+                code = module.cmd_release_gate(args)
+            assert code == 0
+            assert '没有可自动执行的用例' in buffer.getvalue()
+            # parser：release-gate 不要求 --repo/--base，默认等待 300 秒。
+            parsed = module.build_parser().parse_args(['release-gate'])
+            assert parsed.command == 'release-gate' and parsed.wait_seconds == 300
+            assert parsed.system is None and parsed.dry_run is False
+    finally:
+        server.should_exit = True
+        thread.join(timeout=10)

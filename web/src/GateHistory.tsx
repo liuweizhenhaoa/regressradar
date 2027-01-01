@@ -2,12 +2,12 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { RefreshCw, ShieldCheck } from 'lucide-react';
 import { api } from './api';
-import { errorMessage, formatDate, gateDecisionBadge, gateDecisionLabel, gateReasonLabel, gateRunSummary } from './domain';
+import { errorMessage, formatDate, gateDecisionBadge, gateDecisionLabel, gateReasonLabel, gateRunSummary, gateScope, gateScopeLabel } from './domain';
 import { useData } from './store';
 import { Alert, Badge, Button, DetailSide, Empty, PageHeader, Panel, RailFacts, SelectField, TextField, useSelection } from './ui';
 import type { CiGateRecord } from './types';
 
-// 门禁历史（G3-4/G6-3）：谁在哪个提交范围上跑了 PR 门禁、结论如何、失败哪些用例。
+// 门禁历史（G3-4/G6-3/G6-4）：PR 变更门禁与发布前全量卡点的历史结论。
 // 只读视图：数据来自 GET /api/ci/gates；报告推送里的「门禁页面」链接落到本页。
 export function GatePage() {
   const data = useData();
@@ -17,6 +17,7 @@ export function GatePage() {
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
   const [decision, setDecision] = useState('');
+  const [scope, setScope] = useState('');
   const [query, setQuery] = useState('');
   const [selectedId, select] = useSelection();
   useEffect(() => {
@@ -40,6 +41,7 @@ export function GatePage() {
   const keyword = query.trim().toLowerCase();
   const list = records.filter((record) => {
     if (decision && record.decision !== decision) return false;
+    if (scope && gateScope(record) !== scope) return false;
     if (!keyword) return true;
     return `${record.range || ''} ${record.repoPath || ''} ${record.batchNo || ''} ${(record.changedFiles || []).join(' ')}`
       .toLowerCase()
@@ -53,7 +55,7 @@ export function GatePage() {
       <PageHeader
         eyebrow="流水线集成"
         title="门禁记录"
-        description="PR 合并门禁的历史结论：按提交范围匹配受影响用例并实时执行，这里回看每次放行 / 拦截与失败详情。"
+        description="PR 变更门禁与发布前全量卡点的历史结论：按范围圈定用例并实时执行，这里回看每次放行 / 拦截与失败详情。"
         actions={
           <Button onClick={() => setRetry((n) => n + 1)} disabled={loading}>
             <RefreshCw size={14} /> 刷新
@@ -68,6 +70,16 @@ export function GatePage() {
       <div className="toolbar">
         <TextField label="搜索" value={query} onChange={setQuery} placeholder="提交范围、仓库路径、批次或变更文件" />
         <SelectField
+          label="类型"
+          value={scope}
+          onChange={setScope}
+          options={[
+            { id: 'change', name: 'PR 变更' },
+            { id: 'release', name: '发布全量' },
+          ]}
+          placeholder="全部类型"
+        />
+        <SelectField
           label="结论"
           value={decision}
           onChange={setDecision}
@@ -79,8 +91,8 @@ export function GatePage() {
           ]}
           placeholder="全部结论"
         />
-        {(query || decision) && (
-          <Button onClick={() => { setQuery(''); setDecision(''); }}>清除筛选</Button>
+        {(query || decision || scope) && (
+          <Button onClick={() => { setQuery(''); setDecision(''); setScope(''); }}>清除筛选</Button>
         )}
       </div>
       <div className="md-columns">
@@ -92,21 +104,21 @@ export function GatePage() {
               <div className="panel-body">
                 <Empty
                   title="还没有门禁记录"
-                  description="CI 里调用 POST /api/ci/gate 或 bin/radarctl gate 后，每次门禁的范围与结论会留存在这里。"
+                  description="CI 里调用 POST /api/ci/gate（scope=change）或 bin/radarctl gate / release-gate 后，每次门禁的范围与结论会留存在这里。"
                 />
               </div>
             ) : !list.length ? (
               <div className="panel-body">
-                <Empty title="没有匹配的门禁记录" description="换个关键词，或清除结论筛选。" />
+                <Empty title="没有匹配的门禁记录" description="换个关键词，或清除类型 / 结论筛选。" />
               </div>
             ) : (
               <div className="table-scroll">
                 <table>
                   <thead>
                     <tr>
-                      <th>提交范围</th>
-                      <th>结论</th>
-                      <th>受影响用例</th>
+                      <th>范围</th>
+                      <th>类型 / 结论</th>
+                      <th>用例</th>
                       <th>执行结果</th>
                       <th>时间</th>
                     </tr>
@@ -130,9 +142,12 @@ export function GatePage() {
                           >
                             {record.range || '调用方提供的变更文件'}
                           </button>
-                          <div className="cell-sub">{record.repoPath || '未提供仓库路径'}</div>
+                          <div className="cell-sub">
+                            {gateScope(record) === 'release' ? '发布前全量回归' : (record.repoPath || '未提供仓库路径')}
+                          </div>
                         </td>
                         <td>
+                          <span className="tag">{gateScopeLabel(record)}</span>{' '}
                           <Badge value={gateDecisionBadge(record.decision)}>{gateDecisionLabel(record.decision)}</Badge>
                           <div className="cell-sub">{gateReasonLabel(record.reason)}</div>
                         </td>
@@ -174,8 +189,8 @@ export function GatePage() {
               </Panel>
               <Panel title="选中一条看详情" className="grow">
                 <div className="stack">
-                  <p className="muted text-sm">点击记录行：右侧给出结论原因、命中能力、变更文件与执行入口。</p>
-                  <p className="muted text-sm">门禁由 CI 调用发起；本页只读回看，不在页面上触发执行。</p>
+                  <p className="muted text-sm">点击记录行：右侧给出结论原因、命中能力（PR 变更）、用例清单与执行入口。</p>
+                  <p className="muted text-sm">门禁由 CI 调用发起（radarctl gate / release-gate）；本页只读回看，不在页面上触发执行。</p>
                 </div>
               </Panel>
             </>
@@ -186,6 +201,7 @@ export function GatePage() {
               <Panel title="结论">
                 <div className="stack">
                   <div className="inline">
+                    <span className="tag">{gateScopeLabel(focus)}</span>
                     <Badge value={gateDecisionBadge(focus.decision)}>{gateDecisionLabel(focus.decision)}</Badge>
                     <span className="tag">{gateReasonLabel(focus.reason)}</span>
                   </div>
@@ -198,28 +214,30 @@ export function GatePage() {
                   )}
                 </div>
               </Panel>
-              <Panel title={`命中能力 · ${focus.matchedModules.length}`}>
-                {focus.matchedModules.length ? (
-                  <div className="stack">
-                    {focus.matchedModules.map((module) => (
-                      <div key={module.moduleId} className="stack" style={{ gap: 2 }}>
-                        <Link className="cell-title" to={`/capabilities/${module.moduleId}`}>
-                          {module.moduleName || moduleName(module.moduleId)}
-                        </Link>
-                        <span className="muted text-sm">命中文件：{module.files.join('、')}</span>
-                      </div>
-                    ))}
-                    {focus.dependentModules.length > 0 && (
-                      <p className="muted text-sm">
-                        下游依赖能力：{focus.dependentModules.map((m) => m.moduleName || moduleName(m.moduleId)).join('、')}
-                      </p>
-                    )}
-                  </div>
-                ) : (
-                  <p className="muted text-sm">变更未命中任何能力配置路径。</p>
-                )}
-              </Panel>
-              <Panel title={`受影响用例 · ${focus.caseIds.length}`}>
+              {gateScope(focus) === 'change' && (
+                <Panel title={`命中能力 · ${focus.matchedModules.length}`}>
+                  {focus.matchedModules.length ? (
+                    <div className="stack">
+                      {focus.matchedModules.map((module) => (
+                        <div key={module.moduleId} className="stack" style={{ gap: 2 }}>
+                          <Link className="cell-title" to={`/capabilities/${module.moduleId}`}>
+                            {module.moduleName || moduleName(module.moduleId)}
+                          </Link>
+                          <span className="muted text-sm">命中文件：{module.files.join('、')}</span>
+                        </div>
+                      ))}
+                      {focus.dependentModules.length > 0 && (
+                        <p className="muted text-sm">
+                          下游依赖能力：{focus.dependentModules.map((m) => m.moduleName || moduleName(m.moduleId)).join('、')}
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="muted text-sm">变更未命中任何能力配置路径。</p>
+                  )}
+                </Panel>
+              )}
+              <Panel title={`${gateScope(focus) === 'release' ? '全量用例' : '受影响用例'} · ${focus.caseIds.length}`}>
                 {focus.caseIds.length ? (
                   <ul className="stack" style={{ gap: 4 }}>
                     {focus.caseIds.map((id) => (
@@ -229,7 +247,9 @@ export function GatePage() {
                     ))}
                   </ul>
                 ) : (
-                  <p className="muted text-sm">没有可自动执行的受影响用例。</p>
+                  <p className="muted text-sm">
+                    {gateScope(focus) === 'release' ? '范围内没有可自动执行的用例。' : '没有可自动执行的受影响用例。'}
+                  </p>
                 )}
                 {focus.quarantinedCaseIds.length > 0 && (
                   <p className="muted text-sm">
@@ -237,17 +257,19 @@ export function GatePage() {
                   </p>
                 )}
               </Panel>
-              <Panel title={`变更文件 · ${focus.changedFiles.length}`}>
-                {focus.changedFiles.length ? (
-                  <ul className="stack" style={{ gap: 2 }}>
-                    {focus.changedFiles.map((file) => (
-                      <li key={file} className="text-sm wrap">{file}</li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="muted text-sm">范围内没有文件改动。</p>
-                )}
-              </Panel>
+              {gateScope(focus) === 'change' && (
+                <Panel title={`变更文件 · ${focus.changedFiles.length}`}>
+                  {focus.changedFiles.length ? (
+                    <ul className="stack" style={{ gap: 2 }}>
+                      {focus.changedFiles.map((file) => (
+                        <li key={file} className="text-sm wrap">{file}</li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="muted text-sm">范围内没有文件改动。</p>
+                  )}
+                </Panel>
+              )}
             </>
           )}
         </DetailSide>

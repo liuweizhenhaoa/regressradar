@@ -264,6 +264,8 @@ export interface CiGateDependentModule {
 export interface CiGateRecord {
   id: string;
   createdAt: string;
+  // G6-4：change=PR 变更门禁（旧记录缺省按 change 处理）；release=发布前全量卡点。
+  scope?: 'change' | 'release';
   repoPath?: string | null;
   range?: string | null;
   baseRef?: string;

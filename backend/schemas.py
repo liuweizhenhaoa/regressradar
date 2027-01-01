@@ -518,7 +518,12 @@ class CiGateInput(Input):
     变更来源二选一：
     - changedFiles：调用方（CLI / CI runner）已在本地算好的变更文件列表（推荐，服务端无需 git 与仓库访问）；
     - repoPath + baseRef（+ headRef）：由服务端执行只读 git diff（需服务端环境可访问仓库且装有 git）。
+
+    scope='release'（G6-4 发布前全量卡点）：不看变更范围，跑全部在用系统的可执行用例
+    （systemId 可收敛到单系统）；此时变更来源字段全部忽略，可不提供。
     """
+    scope: Literal['change', 'release'] = 'change'
+    systemId: OptionalIdentifier = None
     changedFiles: Optional[List[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]]] = Field(default=None, max_length=5000)
     repoPath: Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)] = ''
     baseRef: Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)] = ''
@@ -534,6 +539,8 @@ class CiGateInput(Input):
 
     @model_validator(mode='after')
     def has_change_source(self):
+        if self.scope == 'release':
+            return self
         if self.changedFiles is None and not (self.repoPath and self.baseRef):
             raise ValueError('请提供 changedFiles（变更文件列表），或同时提供 repoPath 与 baseRef 由服务端读取 git diff。')
         return self

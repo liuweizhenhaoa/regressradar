@@ -794,9 +794,17 @@ const gateReasonLabels: Record<string, string> = {
   'no-affected-cases': '无可自动执行的受影响用例',
   'no-changes': '范围内没有文件改动',
   'quarantined-only': '受影响用例均已隔离',
+  'no-executable-cases': '范围内无可自动执行用例',
 };
 export function gateReasonLabel(reason: string): string {
   return gateReasonLabels[reason] || reason;
+}
+// G6-4：门禁类型口径。旧记录没有 scope 字段，一律按 PR 变更门禁展示。
+export function gateScope(record: { scope?: 'change' | 'release' }): 'change' | 'release' {
+  return record.scope === 'release' ? 'release' : 'change';
+}
+export function gateScopeLabel(record: { scope?: 'change' | 'release' }): string {
+  return gateScope(record) === 'release' ? '发布全量' : 'PR 变更';
 }
 // 门禁记录里的执行结果摘要：优先执行终态统计；无统计时退回运行状态文案。
 export function gateRunSummary(record: { runStatus?: string | null; stats?: { total?: number; passed?: number; failed?: number; blocked?: number } }): string {

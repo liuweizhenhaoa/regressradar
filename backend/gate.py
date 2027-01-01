@@ -121,3 +121,22 @@ def pick_environment(case_ids, cases, environments):
     if len(candidates) == 1:
         return candidates[0]['id'], candidates
     return None, candidates
+
+
+def plan_release_gate(cases, systems, system_id=None):
+    """发布前全量卡点（G6-4）：不看变更范围，圈定全部可自动执行用例。
+
+    与 PR 门禁同口径：只取在用系统（未归档）、可自动执行（http/postman/browser
+    且非 MANUAL/UNIT）的用例；已隔离（flaky）用例不进入执行，单独回报。
+    systemId 指定时把范围收敛到该系统（发布单个服务时用）。
+    """
+    active_ids = {system['id'] for system in systems if not system.get('archived')}
+    if system_id:
+        active_ids &= {system_id}
+    executable = [case for case in cases
+                  if case.get('systemId') in active_ids and case_executable(case)]
+    quarantined = [case for case in executable if case.get('quarantined')]
+    return {
+        'caseIds': [case['id'] for case in executable if not case.get('quarantined')],
+        'quarantinedCaseIds': [case['id'] for case in quarantined],
+    }

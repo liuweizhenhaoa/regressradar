@@ -609,6 +609,57 @@ class AssetUX(unittest.TestCase):
         expect(self.main.locator('tbody tr')).to_have_count(1)
         expect(self.main.get_by_text('范围内没有文件改动', exact=True)).to_be_visible()
 
+    def test_gate_history_release_scope_column_filter_and_details(self):
+        # G6-4：发布全量卡点记录与 PR 变更记录同页展示；类型列 / 筛选 / 详情口径区分。
+        self.gate_items = [
+            dict(id='g-rel', createdAt='2027-01-01T04:00:00Z', scope='release', repoPath=None,
+                 range='发布全量 · 全部在用系统', changedFiles=[], matchedModules=[], dependentModules=[],
+                 caseIds=['c1', 'c2'], quarantinedCaseIds=['c3'], environmentId='e1',
+                 runId='r1', batchNo='REL-20270101-040000', decision='fail', reason='failed',
+                 message='全量用例未全部通过，门禁拦截；请查看执行详情定位失败用例。',
+                 runStatus='failed', finishedAt='2027-01-01T04:01:00Z',
+                 stats=dict(total=2, passed=1, failed=1, blocked=0)),
+            dict(id='g-rel-empty', createdAt='2027-01-01T03:30:00Z', scope='release', repoPath=None,
+                 range='发布全量 · 归档系统', changedFiles=[], matchedModules=[], dependentModules=[],
+                 caseIds=[], quarantinedCaseIds=[], environmentId=None,
+                 runId=None, batchNo=None, decision='pass', reason='no-executable-cases',
+                 message='范围内没有可自动执行的用例，发布卡点未执行即放行；请先补齐自动化用例再依赖该卡点。',
+                 runStatus=None, stats={}),
+        ] + self.gate_items
+        self.go('/ci/gate')
+        rows = self.main.locator('tbody tr')
+        expect(rows).to_have_count(4)
+        # 类型列：release 徽标 + 范围副标题；旧记录（无 scope）按 PR 变更展示。
+        expect(rows.first.get_by_text('发布全量', exact=True)).to_be_visible()
+        expect(rows.first.get_by_text('发布前全量回归', exact=True)).to_be_visible()
+        expect(rows.nth(2).get_by_text('PR 变更', exact=True)).to_be_visible()
+        expect(rows.nth(2).get_by_text('/srv/orders', exact=True)).to_be_visible()
+        # 类型筛选：只看发布全量。
+        self.main.get_by_role('combobox', name='类型').select_option('release')
+        expect(rows).to_have_count(2)
+        expect(rows.nth(1).get_by_text('范围内无可自动执行用例', exact=True)).to_be_visible()
+        self.main.get_by_role('button', name='清除筛选', exact=True).click()
+        expect(rows).to_have_count(4)
+        # release 详情：结论带类型徽标；隐藏命中能力与变更文件 Panel；用例清单标题为「全量用例」。
+        rows.first.get_by_role('button', name='发布全量 · 全部在用系统', exact=True).click()
+        side = self.main.locator('.md-side')
+        expect(side.get_by_text('发布全量', exact=True).first).to_be_visible()
+        expect(side.get_by_text('存在失败用例', exact=True)).to_be_visible()
+        expect(side.get_by_role('heading', name='全量用例 · 2', exact=True)).to_be_visible()
+        expect(side.get_by_role('heading', name='命中能力 · 0', exact=True)).not_to_be_visible()
+        expect(side.get_by_role('heading', name='变更文件 · 0', exact=True)).not_to_be_visible()
+        expect(side.get_by_text('已隔离（flaky）未纳入：支付查询成功', exact=False)).to_be_visible()
+        expect(side.get_by_role('link', name='查看执行详情与失败定位')).to_have_attribute('href', '/runs/r1')
+        # 空范围 release 详情：全量用例 0 条 + 空态文案。
+        rows.nth(1).get_by_role('button', name='发布全量 · 归档系统', exact=True).click()
+        expect(side.get_by_role('heading', name='全量用例 · 0', exact=True)).to_be_visible()
+        expect(side.get_by_text('范围内没有可自动执行的用例。', exact=True)).to_be_visible()
+        # change 详情仍保留命中能力与变更文件 Panel。
+        rows.nth(2).get_by_role('button', name='main...feature/order', exact=True).click()
+        expect(side.get_by_role('heading', name='命中能力 · 1', exact=True)).to_be_visible()
+        expect(side.get_by_role('heading', name='变更文件 · 1', exact=True)).to_be_visible()
+        expect(side.get_by_role('heading', name='受影响用例 · 1', exact=True)).to_be_visible()
+
     def test_cases_progressive_columns_and_actions(self):
         self.go('/cases')
         expect(self.main.get_by_role('columnheader', name='执行方式', exact=True)).not_to_be_visible()

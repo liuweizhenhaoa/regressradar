@@ -60,6 +60,8 @@ import {
   gateDecisionLabel,
   gateReasonLabel,
   gateRunSummary,
+  gateScope,
+  gateScopeLabel,
   stabilityQuery,
   stabilitySummary,
   stabilityWindowNote,
@@ -264,7 +266,15 @@ describe('ci gate labels', () => {
     assert.equal(gateReasonLabel('no-affected-cases'), '无可自动执行的受影响用例');
     assert.equal(gateReasonLabel('quarantined-only'), '受影响用例均已隔离');
     assert.equal(gateReasonLabel('still-running'), '等待结束时仍在执行');
+    assert.equal(gateReasonLabel('no-executable-cases'), '范围内无可自动执行用例');
     assert.equal(gateReasonLabel('mystery'), 'mystery');
+  });
+  it('treats legacy records without scope as PR change gates (G6-4)', () => {
+    assert.equal(gateScope({}), 'change');
+    assert.equal(gateScope({ scope: 'change' }), 'change');
+    assert.equal(gateScope({ scope: 'release' }), 'release');
+    assert.equal(gateScopeLabel({}), 'PR 变更');
+    assert.equal(gateScopeLabel({ scope: 'release' }), '发布全量');
   });
   it('summarizes run outcome with stats, status only, or dash', () => {
     assert.equal(
