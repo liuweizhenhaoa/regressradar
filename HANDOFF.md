@@ -111,3 +111,9 @@ curl http://127.0.0.1:8767/api/health
 - 前端：`types.ts` 扩展 sql 断言、变更历史、订阅与需求矩阵类型；`domain.ts` 客户端校验与 `assertionBrief` 同步 sql，修复结构化断言连续输入时的状态竞态（`rowsRef`）；`CaseEditor.tsx` 断言类型下拉新增「数据库断言」并修好连接名 `demo` / `db.demo` 两种写法；`Runs.tsx` 断言明细展示只读 SQL 与返回行列耗时；`Coverage.tsx` 需求矩阵；`Cases.tsx` 弱断言提示与变更历史；`ReportSubscriptions.tsx` 订阅管理；`Suites.tsx` 订阅绑定。前端域测试 210 项通过。
 - 验收：`scripts/verify_iteration5_ui.py`（6 探针：SQL 断言与需求号编辑保存、变更历史与断言放松、弱断言提示、需求覆盖矩阵、本地邮件订阅与投递正文、套件订阅绑定）。后端全量 pytest 703 passed；前端 210 passed、构建通过。
 - 回归期修复：`sql_assertion.connection_key` 对 `db.demo` 重复加前缀导致 422；`ReportSubscriptionPanel` 新建订阅弹窗状态误用编辑对象；`Coverage.tsx` 需求矩阵被「还没有能力」分支挡住；`Coverage.tsx` 卡片 `Panel` 为 section 元素。
+
+## 2027-01-01 夜间批次（36 项缺口清单，逐项闭环）
+
+按 `docs/capability-gap-2027-01.md` 推进；每项完整实现 + 后端/前端测试 + 隔离验证 + 部署 8767 实测 + push 复核。已闭环：G3-4/G6-3（门禁历史页，见上文）、G4-4（重试通过口径，见上文）、G3-1（动态筛选集，见上文）、G6-4（发布前全量卡点，见上文）。
+
+- 场景 / 流程覆盖（G5-1，含 G5-5 步骤级汇总）：`backend/scenario_coverage.py` 纯聚合模块——`scenario_coverage(scenarios, runs, cases)` 按 finishedAt 排序聚合窗口内每次场景执行（整体结论与 worker 场景判定同口径：任一 failed/error→failed、有 blocked→blocked、全 skipped→skipped、其余含 passed+skipped 混合→passed、空步骤→failed），每场景 runs/passed/failed/blocked/skipped/lastRunAt/lastStatus/lastRunId/neverExecuted；步骤按 caseId 对齐当前场景定义（同一用例多次出现合并计数），逐步 executed/passed/failed/blocked/skipped/lastStatus，回答「场景跑过但某步从未真正执行」；已删除场景的历史不进统计，引用已删用例的步骤保留占位（标题回退 id）。`scenario_coverage_summary` 给 total/executed/verified（最近一次通过）/neverExecuted/unexecutedSteps。端点 `GET /api/coverage/scenarios?days=1..90&systemId=&environmentId=`（默认 7 天，窗口口径同 `/api/coverage`：只计 passed/failed/error 终态任务）。UI：覆盖看板新增「场景 / 流程覆盖」Panel（概览徽标、缺口优先排序：从未执行→最近失败/阻塞→有未执行步骤→其余、同级按最近执行时间倒序；行内执行计数与通过/失败/阻塞摘要、最近状态与时间、「逐步明细」折叠区逐步状态徽标与计数、未执行步骤明确标记、链接场景/用例详情）；`domain.ts` 的 `scenarioStepSummary/scenarioCoverageRows` 纯函数。测试：`tests/test_scenario_coverage.py` 3 项（纯聚合与步骤、结论优先级、端点窗口/系统/环境过滤与参数钳制）、前端域测试 +2、隔离 UX +1（面板展示/排序/逐步明细/筛选透传/加载失败恢复）。

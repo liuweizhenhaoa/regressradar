@@ -1,6 +1,6 @@
 import type { CrossPlatformContext } from './crossPlatform.ts';
 import type { DatasetRow } from './types.ts';
-import type { Assertion, AssertionSuggestionPayload, CalibrationBatch, CalibrationBatchItem, CaseAttention, CaseStability, CoverageGapSummary, EnvironmentProbe, MetricsTrendPoint, MetricsTrends, Result, RunDiff, RunDiffAssertionChange, RunInput, StringMap, TestCase } from './types.ts';
+import type { Assertion, AssertionSuggestionPayload, CalibrationBatch, CalibrationBatchItem, CaseAttention, CaseStability, CoverageGapSummary, EnvironmentProbe, MetricsTrendPoint, MetricsTrends, Result, RunDiff, RunDiffAssertionChange, RunInput, ScenarioCoverageStat, ScenarioCoverageStepStat, StringMap, TestCase } from './types.ts';
 export const pretty = (value: unknown) => JSON.stringify(value, null, 2);
 export const splitList = (value: string) => [
   ...new Set(
@@ -1346,6 +1346,29 @@ export function flakyLeaderboard(
     )
     .slice(0, limit)
     .map(([caseId, stat]) => ({ caseId, stat }));
+}
+
+// 场景覆盖（G5-1 / G5-5）：步骤通过摘要与看板行排序。
+export function scenarioStepSummary(steps: ScenarioCoverageStepStat[]): string {
+  if (!steps.length) return '无步骤';
+  const executed = steps.filter((s) => s.executed > 0).length;
+  const passed = steps.filter((s) => s.lastStatus === 'passed').length;
+  const parts = [`执行 ${executed}/${steps.length}`, `最近通过 ${passed}`];
+  const unexecuted = steps.length - executed;
+  if (unexecuted) parts.push(`未执行 ${unexecuted}`);
+  return parts.join(' · ');
+}
+// 缺口优先：从未执行 → 最近失败/阻塞 → 有未执行步骤 → 其余；同级按最近执行时间倒序（新在前）。
+export function scenarioCoverageRows(stats: Record<string, ScenarioCoverageStat>): { id: string; stat: ScenarioCoverageStat }[] {
+  const rank = (stat: ScenarioCoverageStat) => {
+    if (stat.neverExecuted) return 0;
+    if (stat.lastStatus === 'failed' || stat.lastStatus === 'blocked') return 1;
+    if (stat.steps.some((s) => s.executed === 0)) return 2;
+    return 3;
+  };
+  return Object.entries(stats)
+    .map(([id, stat]) => ({ id, stat }))
+    .sort((a, b) => rank(a.stat) - rank(b.stat) || String(b.stat.lastRunAt || '').localeCompare(String(a.stat.lastRunAt || '')));
 }
 
 // 接口覆盖率缺口文案与汇总（与后端 backend/gaps.py 的缺口分级一致）。

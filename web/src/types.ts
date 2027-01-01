@@ -537,6 +537,45 @@ export interface RequirementCoverage {
   systemId: string | null;
   q: string;
 }
+// 场景 / 流程覆盖（G5-1，含 G5-5 步骤级汇总）：GET /api/coverage/scenarios。
+export interface ScenarioCoverageStepStat {
+  caseId: string;
+  title: string;
+  executed: number;
+  passed: number;
+  failed: number;
+  blocked: number;
+  skipped: number;
+  lastStatus: string | null;
+}
+export interface ScenarioCoverageStat {
+  runs: number;
+  passed: number;
+  failed: number;
+  blocked: number;
+  skipped: number;
+  lastRunAt: string | null;
+  lastStatus: string | null;
+  lastRunId: string | null;
+  neverExecuted: boolean;
+  steps: ScenarioCoverageStepStat[];
+}
+export interface ScenarioCoverageSummary {
+  total: number;
+  executed: number;
+  verified: number;
+  neverExecuted: number;
+  unexecutedSteps: number;
+}
+export interface ScenarioCoverageResponse {
+  days: number;
+  systemId?: string | null;
+  environmentId?: string | null;
+  since: string;
+  runCount: number;
+  summary: ScenarioCoverageSummary;
+  scenarios: Record<string, ScenarioCoverageStat>;
+}
 export interface CaseAttention {
   staleDays: number;
   total: number;

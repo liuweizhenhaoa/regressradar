@@ -78,6 +78,8 @@ import {
   trendWindowStats,
   overdueCalibrationNotice,
   flakyLeaderboard,
+  scenarioStepSummary,
+  scenarioCoverageRows,
   coverageGapLabel,
   coverageGapBadgeValue,
   coverageGapSummary,
@@ -1619,6 +1621,34 @@ describe('metrics: trend, calibration progress and flaky leaderboard', () => {
       3,
     );
     assert.deepEqual(board.map((item) => item.caseId), ['retriedTwice', 'retriedOnce', 'wobbly']);
+  });
+  it('summarizes scenario step coverage with executed, recent-pass and unexecuted counts (G5-1/G5-5)', () => {
+    const step = (over: Partial<Record<string, unknown>>) => ({
+      caseId: 'c', title: '下单', executed: 2, passed: 2, failed: 0, blocked: 0, skipped: 0, lastStatus: 'passed', ...over,
+    });
+    assert.equal(scenarioStepSummary([]), '无步骤');
+    assert.equal(
+      scenarioStepSummary([step({}), step({ caseId: 'c2', lastStatus: 'failed' }), step({ caseId: 'c3', executed: 0, passed: 0, lastStatus: null })] as never),
+      '执行 2/3 · 最近通过 1 · 未执行 1',
+    );
+    assert.equal(scenarioStepSummary([step({})] as never), '执行 1/1 · 最近通过 1');
+  });
+  it('orders scenario coverage rows gaps-first then by latest run time (G5-1)', () => {
+    const stat = (over: Partial<Record<string, unknown>>) => ({
+      runs: 2, passed: 2, failed: 0, blocked: 0, skipped: 0, lastRunAt: '2026-12-30T10:00:00+00:00',
+      lastStatus: 'passed', lastRunId: 'r', neverExecuted: false,
+      steps: [{ caseId: 'c', title: '下单', executed: 2, passed: 2, failed: 0, blocked: 0, skipped: 0, lastStatus: 'passed' }],
+      ...over,
+    });
+    const rows = scenarioCoverageRows({
+      healthy: stat({}),
+      failing: stat({ lastStatus: 'failed', failed: 1, passed: 1 }),
+      never: stat({ neverExecuted: true, runs: 0, lastStatus: null, lastRunAt: null, steps: [{ caseId: 'c', title: '下单', executed: 0, passed: 0, failed: 0, blocked: 0, skipped: 0, lastStatus: null }] }),
+      partial: stat({ steps: [{ caseId: 'c', title: '下单', executed: 2, passed: 2, failed: 0, blocked: 0, skipped: 0, lastStatus: 'passed' }, { caseId: 'c2', title: '支付', executed: 0, passed: 0, failed: 0, blocked: 0, skipped: 0, lastStatus: null }] }),
+      older: stat({ lastRunAt: '2026-12-28T10:00:00+00:00' }),
+    } as never);
+    assert.deepEqual(rows.map((row) => row.id), ['never', 'failing', 'partial', 'healthy', 'older']);
+    assert.equal(scenarioCoverageRows({}).length, 0);
   });
 });
 

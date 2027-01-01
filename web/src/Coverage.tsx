@@ -13,10 +13,12 @@ import {
   errorMessage,
   flakyLeaderboard,
   formatDate,
+  scenarioCoverageRows,
+  scenarioStepSummary,
   trendWindowStats,
 } from './domain';
 import type { CoverageStat } from './domain';
-import type { CaseStability, CoverageGaps, MetricsTrends, RequirementCoverage } from './types';
+import type { CaseStability, CoverageGaps, MetricsTrends, RequirementCoverage, ScenarioCoverageResponse } from './types';
 import { useData, useStore } from './store';
 import { CapabilitySide } from './Systems';
 import { Alert, Badge, Button, DetailSide, Empty, Loading, PageHeader, Panel, RailFacts, SelectField, useSelection } from './ui';
@@ -78,6 +80,25 @@ export function CoveragePage() {
   const [requirements, setRequirements] = useState<RequirementCoverage | null>(null);
   const [reqError, setReqError] = useState('');
   const reqFilter = params.get('req') || '';
+  // 场景 / 流程覆盖（G5-1，含 G5-5 步骤级汇总）：与能力覆盖同窗口、同环境口径。
+  const [scenarioCov, setScenarioCov] = useState<ScenarioCoverageResponse | null>(null);
+  const [scenarioCovError, setScenarioCovError] = useState('');
+  useEffect(() => {
+    const controller = new AbortController();
+    setScenarioCov(null);
+    setScenarioCovError('');
+    const query = new URLSearchParams({ days });
+    if (systemId) query.set('systemId', systemId);
+    if (environmentId) query.set('environmentId', environmentId);
+    api<ScenarioCoverageResponse>(`/coverage/scenarios?${query.toString()}`, { signal: controller.signal })
+      .then((next) => {
+        if (!controller.signal.aborted) setScenarioCov(next);
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) setScenarioCovError(errorMessage(err));
+      });
+    return () => controller.abort();
+  }, [days, systemId, environmentId, data, tick]);
   useEffect(() => {
     const controller = new AbortController();
     setRequirements(null);
@@ -775,6 +796,122 @@ export function CoveragePage() {
                   })()}
               </Panel>
             </div>
+            <Panel
+              title="场景 / 流程覆盖"
+              extra={
+                scenarioCov ? (
+                  <span className="muted text-sm">
+                    {scenarioCov.summary.total} 个场景 · 窗口执行 {scenarioCov.summary.executed} · 最近通过{' '}
+                    {scenarioCov.summary.verified} · 从未执行 {scenarioCov.summary.neverExecuted} · 未执行步骤{' '}
+                    {scenarioCov.summary.unexecutedSteps}
+                  </span>
+                ) : (
+                  <Badge>近 {days} 天</Badge>
+                )
+              }
+              padded={false}
+            >
+              <div className="panel-body stack">
+                {scenarioCovError && <Alert>场景覆盖统计加载失败：{scenarioCovError}</Alert>}
+                {!scenarioCov && !scenarioCovError && <Loading text="正在统计场景覆盖…" />}
+                {scenarioCov && (() => {
+                  const rows = scenarioCoverageRows(scenarioCov.scenarios);
+                  if (!rows.length) {
+                    return (
+                      <p className="muted text-sm">
+                        当前范围没有回归场景；在「回归场景」中把用例串成链路后，这里统计每条链路与每一步的执行情况。
+                      </p>
+                    );
+                  }
+                  return (
+                    <div className="table-scroll">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>场景</th>
+                            <th>系统</th>
+                            <th>步骤</th>
+                            <th>执行次数</th>
+                            <th>最近状态</th>
+                            <th>步骤覆盖</th>
+                            <th>操作</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {rows.map(({ id, stat }) => {
+                            const scenario = data.scenarios.find((s) => s.id === id);
+                            return (
+                              <tr key={id}>
+                                <td>
+                                  {scenario ? (
+                                    <Link to={`/scenarios/${id}`}>{scenario.name}</Link>
+                                  ) : (
+                                    <span className="mono">{id}</span>
+                                  )}
+                                  {stat.neverExecuted && <Badge value="blocked">从未执行</Badge>}
+                                </td>
+                                <td>{data.systems.find((s) => s.id === scenario?.systemId)?.name || '—'}</td>
+                                <td>{stat.steps.length}</td>
+                                <td>
+                                  {stat.runs}
+                                  {stat.runs > 0 && (
+                                    <div className="cell-sub">
+                                      通过 {stat.passed} / 失败 {stat.failed} / 阻塞 {stat.blocked}
+                                      {stat.skipped ? ` / 跳过 ${stat.skipped}` : ''}
+                                    </div>
+                                  )}
+                                </td>
+                                <td>
+                                  {stat.lastStatus ? (
+                                    <>
+                                      <Badge value={stat.lastStatus} />
+                                      <div className="cell-sub">{formatDate(stat.lastRunAt || undefined)}</div>
+                                    </>
+                                  ) : (
+                                    <span className="muted">窗口未执行</span>
+                                  )}
+                                </td>
+                                <td>
+                                  {scenarioStepSummary(stat.steps)}
+                                  {stat.steps.length > 0 && (
+                                    <details className="details">
+                                      <summary>逐步明细</summary>
+                                      <div className="details-content stack">
+                                        {stat.steps.map((step, index) => (
+                                          <div className="inline text-sm wrap" key={`${step.caseId}-${index}`}>
+                                            <Link to={`/cases/${step.caseId}`}>{step.title}</Link>
+                                            {step.lastStatus ? (
+                                              <Badge value={step.lastStatus} />
+                                            ) : (
+                                              <span className="tag">未执行</span>
+                                            )}
+                                            <span className="muted">
+                                              执行 {step.executed} · 通过 {step.passed} / 失败 {step.failed} / 阻塞{' '}
+                                              {step.blocked} / 跳过 {step.skipped}
+                                            </span>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    </details>
+                                  )}
+                                </td>
+                                <td>
+                                  {scenario && (
+                                    <Link className="btn ghost small" to={`/scenarios/${id}`}>
+                                      查看场景
+                                    </Link>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  );
+                })()}
+              </div>
+            </Panel>
           </>
         )}
 

@@ -1533,6 +1533,33 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
         return {'days': days, 'environmentId': environmentId, 'since': cutoff.isoformat(),
                 'runCount': len(window), 'capabilities': stats}
 
+    @application.get('/api/coverage/scenarios')
+    async def coverage_scenarios(request: Request, days: int = Query(7, ge=1, le=90),
+                                 systemId: Optional[str] = None, environmentId: Optional[str] = None):
+        """场景 / 流程覆盖（G5-1，含 G5-5 步骤级汇总）：窗口内场景执行结论与每步通过情况。"""
+        from backend.scenario_coverage import scenario_coverage, scenario_coverage_summary
+        store = request.app.state.store
+        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+        scenarios = store.list('scenarios')
+        if systemId:
+            scenarios = [s for s in scenarios if s.get('systemId') == systemId]
+        window = []
+        for run in store.iter_runs(statuses=('passed', 'failed', 'error')):
+            if environmentId is not None and run.get('environmentId') != environmentId:
+                continue
+            try:
+                when = datetime.fromisoformat(run.get('finishedAt'))
+            except (TypeError, ValueError):
+                continue
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            if when >= cutoff:
+                window.append(run)
+        stats = scenario_coverage(scenarios, window, store.list('cases'))
+        return {'days': days, 'systemId': systemId, 'environmentId': environmentId,
+                'since': cutoff.isoformat(), 'runCount': len(window),
+                'summary': scenario_coverage_summary(stats), 'scenarios': stats}
+
     @application.get('/api/coverage/requirements')
     async def coverage_requirements(request: Request, systemId: Optional[str] = None,
                                     q: Optional[str] = None):

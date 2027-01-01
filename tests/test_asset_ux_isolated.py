@@ -127,6 +127,42 @@ class AssetUX(unittest.TestCase):
                  runStatus=None, finishedAt=None, stats={}),
         ]
         self.suite_saves = []
+        # 覆盖看板并行拉取的统计接口：夹具默认空数据，场景覆盖测试单独填充。
+        self.coverage_body = {'days': 7, 'since': '2026-12-25T00:00:00Z', 'environmentId': None,
+                              'runCount': 0, 'capabilities': {}}
+        self.trends_body = {'days': 7, 'runsConsidered': 0, 'points': [],
+                            'calibration': {'total': 3, 'skeleton': 0, 'calibrated': 3, 'progress': 1.0,
+                                            'batches': 0, 'batchesInWindow': 0, 'calibratedInWindow': 0}}
+        self.gaps_body = {'generatedAt': '2027-01-01T00:00:00Z',
+                          'summary': {'total': 0, 'covered': 0, 'noCase': 0, 'notExecutable': 0,
+                                      'skeletonOnly': 0, 'notExecuted': 0, 'failing': 0, 'gaps': 0,
+                                      'truncated': False, 'capabilityTotal': 0, 'capabilityNoCase': 0,
+                                      'capabilityNoExecutable': 0, 'capabilitySkeletonOnly': 0},
+                          'systems': [], 'gaps': [], 'capabilityGaps': []}
+        self.requirements_body = {'total': 0, 'unassignedCount': 3, 'items': [], 'systemId': None, 'q': ''}
+        self.scenario_cov_failed = False
+        self.scenario_cov_queries = []
+        self.scenario_cov_body = {
+            'days': 7, 'systemId': None, 'environmentId': None, 'since': '2026-12-25T00:00:00Z', 'runCount': 2,
+            'summary': {'total': 3, 'executed': 1, 'verified': 0, 'neverExecuted': 2, 'unexecutedSteps': 3},
+            'scenarios': {
+                'sc1': {'runs': 2, 'passed': 1, 'failed': 1, 'blocked': 0, 'skipped': 0,
+                        'lastRunAt': '2026-12-30T10:00:00Z', 'lastStatus': 'failed', 'lastRunId': 'r1',
+                        'neverExecuted': False,
+                        'steps': [
+                            {'caseId': 'c1', 'title': '订单查询成功', 'executed': 2, 'passed': 2, 'failed': 0,
+                             'blocked': 0, 'skipped': 0, 'lastStatus': 'passed'},
+                            {'caseId': 'c2', 'title': '订单不存在', 'executed': 0, 'passed': 0, 'failed': 0,
+                             'blocked': 0, 'skipped': 0, 'lastStatus': None}]},
+                'sc2': {'runs': 0, 'passed': 0, 'failed': 0, 'blocked': 0, 'skipped': 0, 'lastRunAt': None,
+                        'lastStatus': None, 'lastRunId': None, 'neverExecuted': True,
+                        'steps': [{'caseId': 'c3', 'title': '支付查询成功', 'executed': 0, 'passed': 0, 'failed': 0,
+                                   'blocked': 0, 'skipped': 0, 'lastStatus': None}]},
+                'sc3': {'runs': 0, 'passed': 0, 'failed': 0, 'blocked': 0, 'skipped': 0, 'lastRunAt': None,
+                        'lastStatus': None, 'lastRunId': None, 'neverExecuted': True,
+                        'steps': [{'caseId': 'c1', 'title': '订单查询成功', 'executed': 0, 'passed': 0, 'failed': 0,
+                                   'blocked': 0, 'skipped': 0, 'lastStatus': None}]},
+            }}
         self.probes = []
         self.probe_failed = False
         self.probe_ok = True
@@ -240,6 +276,20 @@ class AssetUX(unittest.TestCase):
                 status, body = 503, {'detail': '夹具暂不可用'}
             else:
                 body = {'limit': 100, 'total': len(self.gate_items), 'items': self.gate_items}
+        elif path == '/api/coverage' and request.method == 'GET':
+            body = copy.deepcopy(self.coverage_body)
+        elif path == '/api/coverage/scenarios' and request.method == 'GET':
+            self.scenario_cov_queries.append(url.query)
+            if self.scenario_cov_failed:
+                status, body = 503, {'detail': '夹具暂不可用'}
+            else:
+                body = copy.deepcopy(self.scenario_cov_body)
+        elif path == '/api/coverage/gaps' and request.method == 'GET':
+            body = copy.deepcopy(self.gaps_body)
+        elif path == '/api/coverage/requirements' and request.method == 'GET':
+            body = copy.deepcopy(self.requirements_body)
+        elif path == '/api/metrics/trends' and request.method == 'GET':
+            body = copy.deepcopy(self.trends_body)
         elif path == '/api/report-subscriptions' and request.method == 'GET':
             # 套件页与编辑器拉取报告推送订阅；夹具默认无订阅。
             body = {'items': [], 'deliveries': [], 'smtp': {}, 'onResultLabels': {}}
@@ -659,6 +709,33 @@ class AssetUX(unittest.TestCase):
         expect(side.get_by_role('heading', name='命中能力 · 1', exact=True)).to_be_visible()
         expect(side.get_by_role('heading', name='变更文件 · 1', exact=True)).to_be_visible()
         expect(side.get_by_role('heading', name='受影响用例 · 1', exact=True)).to_be_visible()
+
+    def test_coverage_scenario_panel_steps_filters_and_recovery(self):
+        self.go('/coverage?view=all')
+        panel = self.main.locator('section.panel').filter(has=self.page.get_by_role('heading', name='场景 / 流程覆盖'))
+        expect(panel.get_by_text('3 个场景 · 窗口执行 1 · 最近通过 0 · 从未执行 2 · 未执行步骤 3', exact=False)).to_be_visible()
+        rows = panel.locator('tbody tr')
+        # 缺口优先排序：从未执行 → 最近失败；失败行带执行计数与步骤摘要。
+        expect(rows).to_have_count(3)
+        expect(rows.nth(2).get_by_role('link', name='订单回归', exact=True)).to_be_visible()
+        expect(rows.nth(2).get_by_text('执行 1/2 · 最近通过 1 · 未执行 1', exact=False)).to_be_visible()
+        expect(rows.nth(0).get_by_text('从未执行', exact=True)).to_be_visible()
+        expect(rows.nth(2).get_by_text('窗口未执行', exact=True)).to_have_count(0)
+        # 逐步明细：已执行步骤带状态徽标，未执行步骤明确标记（G5-5）。
+        rows.nth(2).locator('summary').get_by_text('逐步明细', exact=True).click()
+        detail = rows.nth(2).locator('.details-content')
+        expect(detail.get_by_role('link', name='订单查询成功', exact=True)).to_be_visible()
+        expect(detail.get_by_text('执行 2 · 通过 2 / 失败 0 / 阻塞 0 / 跳过 0', exact=True)).to_be_visible()
+        expect(detail.get_by_text('未执行', exact=True)).to_be_visible()
+        expect(rows.nth(2).get_by_role('link', name='查看场景', exact=True)).to_have_attribute('href', '/scenarios/sc1')
+        # 系统筛选透传到场景覆盖接口。
+        self.main.get_by_label('所属系统', exact=False).select_option('s1')
+        expect(self.main.locator('h1')).to_be_visible()
+        self.assertTrue(any('systemId=s1' in q for q in self.scenario_cov_queries), self.scenario_cov_queries)
+        # 加载失败给出行内告警而非整页崩溃。
+        self.scenario_cov_failed = True
+        self.go('/coverage?view=all')
+        expect(self.main.get_by_text('场景覆盖统计加载失败：夹具暂不可用', exact=False)).to_be_visible()
 
     def test_cases_progressive_columns_and_actions(self):
         self.go('/cases')
