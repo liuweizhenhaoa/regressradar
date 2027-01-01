@@ -54,7 +54,7 @@ import {
   useSelection,
 } from './ui';
 import type { FailureTriageItem } from './domain';
-import type { DefectRecord, Result, ResultAssertion, Run, RunDiff, RunDiffAssertionChange, RunPage, RunSummary } from './types';
+import type { AttributionEvent, AttributionPayload, DefectRecord, Result, ResultAssertion, Run, RunDiff, RunDiffAssertionChange, RunPage, RunSummary } from './types';
 
 function assertionValue(value: unknown): string {
   if (typeof value === 'string') return value;
@@ -94,7 +94,7 @@ function AssertionChanges({ changes }: { changes?: RunDiffAssertionChange[] }) {
 function AssertionDetail({ assertion }: { assertion: ResultAssertion }) {
   const message = assertion.message || assertion.error;
   const hasValues = assertion.expected !== undefined || assertion.actual !== undefined;
-  if (!message && !hasValues) return null;
+  if (!message && !hasValues && !(assertion.violations || []).length && !(assertion.sub || []).length) return null;
   return (
     <>
       {message && <p className={assertion.passed ? 'text-sm muted wrap' : 'text-danger wrap'}>{displayResultError(message)}</p>}
@@ -112,6 +112,26 @@ function AssertionDetail({ assertion }: { assertion: ResultAssertion }) {
             </>
           )}
         </p>
+      )}
+      {typeof assertion.attempts === 'number' && (
+        <p className="text-sm muted">共发起 {assertion.attempts} 次请求（时间窗内轮询）</p>
+      )}
+      {(assertion.violations || []).length > 0 && (
+        <ul className="text-sm muted wrap">
+          {assertion.violations!.map((item, index) => (
+            <li key={index}>{item}</li>
+          ))}
+        </ul>
+      )}
+      {(assertion.sub || []).length > 0 && (
+        <ul className="text-sm wrap">
+          {assertion.sub!.map((item, index) => (
+            <li key={index} className={item.passed ? 'muted' : 'text-danger'}>
+              {item.passed ? '✓' : '✗'} {item.name}
+              {(item.message || item.error) && ` · ${displayResultError(item.message || item.error || '')}`}
+            </li>
+          ))}
+        </ul>
       )}
     </>
   );
@@ -766,7 +786,98 @@ function RunSide({
           </p>
         )}
       </Panel>
+      <AttributionPanel run={run} />
     </>
+  );
+}
+/** 失败归因面板：把本批失败收敛为少数事件，环境类失败标记「疑似环境」，支持事件级批量重跑。 */
+function AttributionPanel({ run }: { run: Run }) {
+  const { mutate, notify } = useStore();
+  const [tick, setTick] = useState(0);
+  const [payload, setPayload] = useState<AttributionPayload | null>(null);
+  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const active = isActive(run.status);
+  const failed = (run.stats?.failed || 0) > 0;
+  useEffect(() => {
+    if (active || !failed) return;
+    const controller = new AbortController();
+    setState('loading');
+    setError('');
+    api<AttributionPayload>(`/runs/${encodeURIComponent(run.id)}/attribution`, { signal: controller.signal })
+      .then((next) => {
+        if (!controller.signal.aborted) {
+          setPayload(next);
+          setState('ready');
+        }
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted) {
+          setError(errorMessage(e));
+          setState('error');
+        }
+      });
+    return () => controller.abort();
+  }, [run.id, active, failed, tick]);
+  if (active || !failed) return null;
+  const rerunEvent = (event: AttributionEvent) => {
+    setBusy(true);
+    void mutate<Run>(`/runs/${encodeURIComponent(run.id)}/retry`, { resultIds: event.items.map((item) => item.resultId) })
+      .then(() => notify(`已按事件创建重跑任务：${event.title}（${event.count} 条）`))
+      .catch((e) => notify(errorMessage(e), 'error'))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <Panel title={payload ? `失败归因 · ${payload.summary.eventCount} 个事件` : '失败归因'}>
+      {state === 'error' && (
+        <div className="stack">
+          <Alert>无法生成失败归因：{error}</Alert>
+          <Button variant="small" onClick={() => setTick((n) => n + 1)}>
+            重试
+          </Button>
+        </div>
+      )}
+      {state === 'loading' && <Loading text="正在聚类失败原因…" />}
+      {state === 'ready' && payload && (
+        <div className="stack">
+          <p className="muted text-sm">
+            {payload.summary.failedCount} 条失败收敛为 {payload.summary.eventCount} 个事件；
+            {payload.summary.environmentEventCount > 0
+              ? `其中 ${payload.summary.environmentEventCount} 个疑似环境问题（连接超时 / DNS / 5xx 等），不计入用例稳定性翻转。`
+              : '未发现环境类失败特征。'}
+          </p>
+          {payload.events.map((event) => (
+            <div className="stack" key={event.id}>
+              <div className="coverage-item">
+                <span className="cell-clip" title={`${event.signaturePath} · ${event.signatureMessage}`}>
+                  {event.title}
+                </span>
+                <Badge value={event.suspectedEnvironment ? 'error' : 'failed'}>
+                  {event.suspectedEnvironment ? '疑似环境' : '业务失败'}
+                </Badge>
+              </div>
+              <ul className="muted text-sm">
+                {event.items.map((item, index) => (
+                  <li key={`${item.resultId}-${item.stepId || index}`} title={item.message}>
+                    {item.name}
+                  </li>
+                ))}
+              </ul>
+              <div className="inline">
+                <Button variant="small" disabled={busy} title="只重跑该事件内的失败项" onClick={() => rerunEvent(event)}>
+                  <RotateCw size={13} />
+                  重跑该事件（{event.count} 条）
+                </Button>
+                {event.suspectedEnvironment && event.envReasons.length > 0 && (
+                  <span className="muted text-sm">特征：{event.envReasons.join('、')}</span>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </Panel>
   );
 }
 function ResultTabs({ result }: { result: Result }) {
@@ -824,6 +935,12 @@ function ResultTabs({ result }: { result: Result }) {
           {t.id === 'assert' && (
             <>
               <h3>断言结果 · {assertions.length}</h3>
+              {result.poll && (
+                <p className="muted text-sm">
+                  轮询执行：时间窗 {result.poll.maxSeconds} 秒 · 间隔 {result.poll.intervalSeconds} 秒 · 共发起{' '}
+                  {result.poll.attempts} 次请求。
+                </p>
+              )}
               {assertions.length ? (
                 assertions.map((a, i) => (
                   <div className="assertion" key={i}>

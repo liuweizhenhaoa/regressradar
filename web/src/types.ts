@@ -49,13 +49,19 @@ export interface EnvironmentProbe {
 }
 export type AssertionOp = 'eq' | 'ne' | 'exists' | 'type' | 'in' | 'gte' | 'lte' | 'matches';
 export interface Assertion {
-  type: 'status' | 'json' | 'contains' | 'duration';
+  type: 'status' | 'json' | 'contains' | 'duration' | 'eventually' | 'schema';
   path?: string;
-  expected: unknown;
+  /** 轮询断言与契约断言不带 expected：期望值分别写在子断言与 schema 里。 */
+  expected?: unknown;
   // eq/ne：等于 / 不等于；exists/type/in/gte/lte/matches：存在、类型、枚举、边界（≥/≤）、正则。
   op?: AssertionOp;
   // 来源标记（如 run:<runId>）：按最近执行响应生成的建议断言保留出处，供人工确认契约时追溯。
   source?: string;
+  // 轮询断言（eventually）：时间窗内按间隔重发请求，assertions 是子断言（不可再嵌 eventually）。
+  poll?: { maxSeconds: number; intervalSeconds: number };
+  // 轮询断言的子断言；契约断言的 schema 是轻量 JSON Schema 子集对象。
+  assertions?: Assertion[];
+  schema?: Record<string, unknown>;
 }
 export interface AssertionSuggestionGroupItem {
   index: number;
@@ -111,6 +117,12 @@ export interface Extract {
   name: string;
   path: string;
 }
+/** 前置造数 / 后置清理步骤：请求 + 可选断言与变量提取。 */
+export interface SetupStep {
+  request: { method: string; url: string; headers?: StringMap; body?: string; timeout?: number };
+  assertions?: Assertion[];
+  extract?: Extract[];
+}
 export interface BrowserStep {
   action: 'goto' | 'click' | 'fill' | 'expect_text' | 'expect_url';
   selector?: string;
@@ -142,6 +154,9 @@ export interface TestCase {
   itemId?: string;
   /** 数据驱动：同一用例按数据集展开成多次执行，每组入参覆盖同名环境变量。 */
   datasets?: DatasetRow[];
+  /** 前置造数 / 后置清理：用例级 API 步骤，setup 提取的变量注入主请求与 teardown。 */
+  setup?: SetupStep[];
+  teardown?: SetupStep[];
   /** flaky 隔离：隔离后不再进入 PR 门禁（套件与手动执行不受影响）。 */
   quarantined?: boolean;
   quarantinedAt?: string;
@@ -253,6 +268,11 @@ export interface ResultAssertion {
   expected?: unknown;
   actual?: unknown;
   message?: string;
+  /** 轮询断言：真实尝试次数与子断言明细。 */
+  attempts?: number;
+  sub?: ResultAssertion[];
+  /** 契约断言：全部违反点（路径 + 原因）。 */
+  violations?: string[];
 }
 export interface Result {
   id: string;
@@ -265,10 +285,40 @@ export interface Result {
   error?: string;
   skipReason?: string;
   contractHint?: string;
+  /** 轮询断言汇总：真实发起的请求次数与时间窗。 */
+  poll?: { attempts: number; maxSeconds: number; intervalSeconds: number };
   logs: string[];
   request?: { method: string; url: string; headers: Record<string, string>; body: string };
   response?: { status: number; headers?: Record<string, string>; body: unknown };
   steps?: Result[];
+}
+
+/** 失败聚类归因：一次执行内的失败按「接口 + 消息特征」收敛为事件。 */
+export interface AttributionItem {
+  resultId: string;
+  stepId?: string | null;
+  caseId?: string;
+  name: string;
+  status: string;
+  message: string;
+}
+export interface AttributionEvent {
+  id: string;
+  title: string;
+  signaturePath: string;
+  signatureMessage: string;
+  suspectedEnvironment: boolean;
+  envRatio: number;
+  envReasons: string[];
+  count: number;
+  items: AttributionItem[];
+}
+export interface AttributionPayload {
+  runId: string;
+  runStatus: string;
+  summary: { failedCount: number; eventCount: number; environmentEventCount: number };
+  events: AttributionEvent[];
+  rerunResultIds: string[];
 }
 export interface CapabilitySummaryItem {
   resultId?: string;

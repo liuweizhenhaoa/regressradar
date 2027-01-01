@@ -1,5 +1,6 @@
 """Validated API input contracts. Secrets are serialized only by private storage code."""
 import re
+import warnings
 from typing import Annotated, Any, Dict, List, Literal, Optional
 from urllib.parse import urlsplit
 
@@ -101,8 +102,23 @@ class RequestInput(Input):
         return value
 
 
+class PollInput(Input):
+    """轮询断言的时间窗：窗口内按间隔重复请求，直到子断言全部通过或超时。
+
+    maxSeconds 上限 300，防止单用例长期占用执行线程；总执行预算在执行器侧
+    再叠加单请求超时控制。
+    """
+    maxSeconds: int = Field(default=10, ge=1, le=300, strict=True)
+    intervalSeconds: int = Field(default=1, ge=1, le=60, strict=True)
+
+
+# 字段名 schema 与 pydantic BaseModel 的弃用方法 .schema() 同名是有意设计：API 契约
+# 就叫 schema，pydantic v3 移除该方法后告警自然消失。这里压掉定义时的 UserWarning。
+warnings.filterwarnings('ignore', message=r'.*Field name "schema" in "AssertionInput".*')
+
+
 class AssertionInput(Input):
-    type: Literal['status', 'json', 'contains', 'duration']
+    type: Literal['status', 'json', 'contains', 'duration', 'eventually', 'schema']
     path: Optional[str] = None
     expected: Any = None
     # eq/ne：等于 / 不等于（原语义）；exists / type / in / gte / lte / matches：
@@ -112,11 +128,59 @@ class AssertionInput(Input):
     # 断言来源标记（如 run:<runId>）：按最近执行响应生成的建议断言保留出处，
     # 供人工确认契约时追溯；不影响断言执行语义。
     source: Optional[Text] = None
+    # 轮询断言（eventually）：窗口内按间隔重复请求，直到 poll.assertions 全部通过。
+    poll: Optional[PollInput] = None
+    assertions: Optional[List['AssertionInput']] = None
+    # 契约断言（schema）：内嵌 JSON Schema 子集，或 docId + operationKey 指向
+    # OpenAPI 导入存档的成功响应 schema（快照时由后端解析并内嵌）。
+    schema: Optional[Dict[str, Any]] = None
+    docId: Optional[Identifier] = None
+    operationKey: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)]] = None
 
     @model_validator(mode='after')
     def op_only_for_json(self):
         if self.op != 'eq' and self.type != 'json':
             raise ValueError('只有 JSON 断言支持 ne（不等于）比较及 exists/type/in/gte/lte/matches 操作符。')
+        return self
+
+    @model_validator(mode='after')
+    def eventually_shape(self):
+        if self.type != 'eventually':
+            return self
+        if not isinstance(self.poll, PollInput):
+            raise ValueError('轮询断言必须配置 poll（maxSeconds 最长等待秒数与 intervalSeconds 轮询间隔秒数）。')
+        nested = self.assertions or []
+        if not 1 <= len(nested) <= 20:
+            raise ValueError('轮询断言必须包含 1-20 条子断言（在 poll.assertions 里）。')
+        for child in nested:
+            if child.type == 'eventually':
+                raise ValueError('轮询断言不支持嵌套轮询断言。')
+            if child.type == 'schema':
+                raise ValueError('轮询断言的子断言暂不支持契约断言，请使用状态码 / JSON / 包含文本断言。')
+            if child.expected is None and child.type != 'json':
+                raise ValueError('轮询断言的子断言缺少 expected 期望值。')
+        return self
+
+    @model_validator(mode='after')
+    def schema_shape(self):
+        if self.type != 'schema':
+            return self
+        if not isinstance(self.schema, dict) and not (self.docId and self.operationKey):
+            raise ValueError('契约断言需要内嵌 schema（JSON Schema 对象），或同时提供 docId 与 operationKey 指向已导入的 OpenAPI 接口。')
+        if isinstance(self.schema, dict):
+            from backend.jsonschema_lite import check_schema_spec
+            if check_schema_spec(self.schema) is not None:
+                raise ValueError('契约断言 schema 无效：本执行器只支持 type / required / properties / items / enum / '
+                                 'minimum / maximum / minLength / maxLength / minItems / maxItems / pattern / '
+                                 'additionalProperties=false 等核心子集，请检查关键字拼写与嵌套层次。')
+        return self
+
+    @model_validator(mode='after')
+    def new_types_no_expected(self):
+        if self.type == 'eventually' and self.expected is not None:
+            raise ValueError('轮询断言本身不带 expected；期望值写在子断言里。')
+        if self.type == 'schema' and self.expected is not None:
+            raise ValueError('契约断言不带 expected；约束写在 schema 里。')
         return self
 
     @model_validator(mode='after')
@@ -156,6 +220,17 @@ class AssertionInput(Input):
 class ExtractInput(Input):
     name: Text
     path: str
+
+
+class SetupStepInput(Input):
+    """前置造数 / 后置清理的一步：一个 API 请求 + 可选断言与变量提取。
+
+    setup 失败则该结果标 blocked（不判业务失败，主请求不发起）；teardown
+    失败只记日志不改用例结论。extract 提取的变量单向传递：setup → 主请求 → teardown。
+    """
+    request: RequestInput
+    assertions: List[AssertionInput] = Field(default_factory=list)
+    extract: List[ExtractInput] = Field(default_factory=list)
 
 
 SECRET_REFERENCE = re.compile(r'{{\s*[^{}\s][^{}]*?\s*}}')
@@ -218,6 +293,9 @@ class CaseInput(Entity):
     itemId: OptionalIdentifier = None
     skipWhen: Optional[SkipWhenInput] = None
     datasets: List[DatasetRowInput] = Field(default_factory=list, max_length=50)
+    # 前置造数 / 后置清理：用例级 API 步骤；快照随用例原文落库，重跑与门禁行为一致。
+    setup: List[SetupStepInput] = Field(default_factory=list, max_length=10)
+    teardown: List[SetupStepInput] = Field(default_factory=list, max_length=10)
     # flaky 隔离：置为 True 后不再进入 PR 门禁（避免不稳定用例拦合并）；执行与套件不受影响。
     quarantined: bool = False
 
@@ -225,6 +303,10 @@ class CaseInput(Entity):
     def supported_executor(self):
         if self.type in ('UNIT', 'MANUAL') and self.automation != 'manual':
             raise ValueError('UNIT / MANUAL 尚不支持自动执行，请选择手动验证。')
+        if (self.setup or self.teardown) and self.automation not in ('http', 'manual'):
+            raise ValueError('前置造数 / 后置清理仅支持 HTTP 执行方式。')
+        if any(item.type == 'eventually' for item in self.assertions) and self.automation not in ('http', 'manual'):
+            raise ValueError('轮询断言（eventually）仅支持 HTTP 执行方式。')
         return self
 
 
@@ -363,6 +445,11 @@ class QuarantineInput(Input):
     """flaky 隔离开关：quarantined=True 隔离（可附原因），False 解除并清掉痕迹。"""
     quarantined: bool
     note: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)]] = None
+
+
+class RetryRunInput(Input):
+    """按失败归因事件批量重跑：resultIds 指定只重跑哪些失败结果；缺省重跑全部失败项。"""
+    resultIds: Optional[List[Identifier]] = Field(default=None, max_length=1000)
 
 
 class TrafficDraftInput(Input):
@@ -521,3 +608,5 @@ class CleanupInput(Input):
 
 ENTITY_SCHEMAS = {'systems': SystemInput, 'domains': DomainInput, 'modules': ModuleInput, 'environments': EnvironmentInput,
                   'cases': CaseInput, 'scenarios': ScenarioInput, 'changes': ChangeInput, 'suites': SuiteInput}
+
+AssertionInput.model_rebuild()

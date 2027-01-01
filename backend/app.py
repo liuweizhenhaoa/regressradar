@@ -33,9 +33,9 @@ from backend.case_import import CaseImportError, parse_cases
 from backend.schemas import (AnalyzeInput, CalibrationBatchInput, CaseDraftFromFailureInput, CaseImportInput, CaseInput, CiGateInput, CleanupInput, DefectChannelInput, DefectCreateInput, ENTITY_SCHEMAS,
                              EnvironmentBulkUpdateInput, EnvironmentInput, GitDiffInput, OpenApiImportInput,
                              PostmanImportInput, PruneInput, QuickRequestInput, RunInput, ScenarioInput,
-                             QuarantineInput, SECRET_REFERENCE, SettingsInput, SuiteRunInput, SystemInput,
+                             QuarantineInput, RetryRunInput, SECRET_REFERENCE, SettingsInput, SuiteRunInput, SystemInput,
                              TrafficDraftInput, sensitive_browser_step)
-from backend.examples import apply_demo_project, create_demo_order, demo_order
+from backend.examples import apply_demo_project, create_demo_order, delete_demo_order, demo_async_order, demo_order
 from backend.maintenance import apply_plan, build_plan as plan_cleanup
 from backend.store import Store, timestamp
 from backend.version import RELEASE, VERSION
@@ -744,6 +744,42 @@ def build_suite_run(store, suite, overrides=None, batch_no=None):
     return store.create_run(_snapshot_payload(store, payload))
 
 
+def _resolve_schema_assertions(store, cases):
+    """契约断言解析：docId + operationKey 指向 OpenAPI 导入存档的成功响应 schema，
+    在快照时内嵌为 assertion['schema']，保证快照不可变且重跑行为一致。
+
+    只给 operationKey 不给 docId 时在全部文档中找唯一匹配，多文档命中同名接口
+    或找不到都报 400，绝不静默放行。
+    """
+    docs_cache = {}
+    for case in cases:
+        for assertion in case.get('assertions') or []:
+            if assertion.get('type') != 'schema' or isinstance(assertion.get('schema'), dict):
+                continue
+            doc_id, key = assertion.get('docId'), assertion.get('operationKey')
+            if doc_id:
+                if doc_id not in docs_cache:
+                    docs_cache[doc_id] = store.get('openapiDocs', doc_id) or {}
+                doc = docs_cache[doc_id]
+                if not doc:
+                    raise HTTPException(400, '契约断言引用的 OpenAPI 文档不存在或已删除（docId=%s），请重新选择接口。' % doc_id)
+                matches = [item for item in doc.get('schemas') or []
+                           if '%s %s' % (item.get('method'), item.get('path')) == (key or '')]
+                if not matches:
+                    raise HTTPException(400, '文档「%s」中没有接口 %s 的成功响应 schema，请重新选择接口。' % (doc.get('name', doc_id), key or ''))
+            else:
+                matches = []
+                for doc in store.list('openapiDocs'):
+                    for item in doc.get('schemas') or []:
+                        if '%s %s' % (item.get('method'), item.get('path')) == (key or ''):
+                            matches.append((doc.get('name', doc['id']), item['schema']))
+                if len(matches) != 1:
+                    if not matches:
+                        raise HTTPException(400, '契约断言未找到接口 %s 的响应 schema：请提供内嵌 schema，或填写已导入文档的 docId 与 operationKey。' % (key or ''))
+                    raise HTTPException(400, '接口 %s 在 %d 个文档中都有 schema，请指定 docId 消除歧义。' % (key, len(matches)))
+            assertion['schema'] = copy.deepcopy(matches[0][1] if isinstance(matches[0], tuple) else matches[0]['schema'])
+
+
 def _snapshot_payload(store, payload):
     data = payload.model_dump()
     if data.get('changeId'):
@@ -758,7 +794,8 @@ def _snapshot_payload(store, payload):
     ids = list(dict.fromkeys(data['caseIds'] + [step['caseId'] for scenario in scenarios for step in scenario['steps']]))
     if not ids:
         raise HTTPException(400, 'Select at least one case or a nonempty scenario')
-    cases = [_required(store, 'cases', identifier) for identifier in ids]
+    cases = [copy.deepcopy(_required(store, 'cases', identifier)) for identifier in ids]
+    _resolve_schema_assertions(store, cases)
     scope_systems = {c.get('systemId') for c in cases} | {s.get('systemId') for s in scenarios if s.get('systemId')}
     if environment.get('systemId') and environment['systemId'] not in scope_systems:
         owner = store.get('systems', environment['systemId']) or {}
@@ -779,24 +816,37 @@ def _snapshot_payload(store, payload):
     return data
 
 
-def _retry_payload(run):
+def _retry_payload(run, result_ids=None):
     if run.get('status') in ('queued', 'running'):
         raise HTTPException(409, 'Wait for the run to finish before retrying')
     snapshot = copy.deepcopy(run.get('snapshot'))
     if not snapshot:
         raise HTTPException(409, 'The original run snapshot is unavailable')
-    failed_cases, failed_scenarios = set(), set()
-    for result in run.get('results', []):
-        if result.get('status') in ('failed', 'error'):
-            if result.get('scenarioId'):
-                failed_scenarios.add(result['scenarioId'])
-            elif result.get('caseId'):
-                failed_cases.add(result['caseId'])
-    # Scenario results carry scenarioId; do not infer failure from a standalone
-    # case that also happens to be used by an otherwise successful scenario.
-    if not failed_cases and not failed_scenarios and run.get('status') == 'error':
-        failed_cases.update(run.get('caseIds', []))
-        failed_scenarios.update(run.get('scenarioIds', []))
+    if result_ids is not None:
+        # 失败归因的批量重跑：只重跑指定结果（须是本次执行里 failed/error 的条目）。
+        wanted = list(dict.fromkeys(result_ids or []))
+        rerunnable = {result['id']: result for result in run.get('results', [])
+                      if result.get('status') in ('failed', 'error')}
+        unknown = [identifier for identifier in wanted if identifier not in rerunnable]
+        if unknown:
+            raise HTTPException(400, '选择的结果不存在或不是失败项，无法重跑：%s；请刷新归因结果后再试。' % '、'.join(unknown[:3]))
+        if not wanted:
+            raise HTTPException(400, '请至少选择一个失败事件或失败结果再重跑。')
+        failed_cases = {rerunnable[identifier].get('caseId') for identifier in wanted if rerunnable[identifier].get('caseId')}
+        failed_scenarios = {rerunnable[identifier].get('scenarioId') for identifier in wanted if rerunnable[identifier].get('scenarioId')}
+    else:
+        failed_cases, failed_scenarios = set(), set()
+        for result in run.get('results', []):
+            if result.get('status') in ('failed', 'error'):
+                if result.get('scenarioId'):
+                    failed_scenarios.add(result['scenarioId'])
+                elif result.get('caseId'):
+                    failed_cases.add(result['caseId'])
+        # Scenario results carry scenarioId; do not infer failure from a standalone
+        # case that also happens to be used by an otherwise successful scenario.
+        if not failed_cases and not failed_scenarios and run.get('status') == 'error':
+            failed_cases.update(run.get('caseIds', []))
+            failed_scenarios.update(run.get('scenarioIds', []))
     case_ids = [identifier for identifier in run.get('caseIds', []) if identifier in failed_cases]
     scenarios = [scenario for scenario in snapshot['scenarios'] if scenario['id'] in failed_scenarios]
     needed = set(case_ids) | {step['caseId'] for scenario in scenarios for step in scenario['steps']}
@@ -857,6 +907,18 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
             'lte 断言的 expected 必须是数字（边界值）。',
             'matches 断言的 expected 必须是有效的正则表达式字符串（1-500 字符）。',
             '耗时断言的 expected 必须是 [最小毫秒, 最大毫秒] 且最小值不大于最大值。',
+            '轮询断言必须配置 poll（maxSeconds 最长等待秒数与 intervalSeconds 轮询间隔秒数）。',
+            '轮询断言必须包含 1-20 条子断言（在 poll.assertions 里）。',
+            '轮询断言不支持嵌套轮询断言。',
+            '轮询断言的子断言暂不支持契约断言，请使用状态码 / JSON / 包含文本断言。',
+            '轮询断言本身不带 expected；期望值写在子断言里。',
+            '轮询断言的子断言缺少 expected 期望值。',
+            '契约断言需要内嵌 schema（JSON Schema 对象），或同时提供 docId 与 operationKey 指向已导入的 OpenAPI 接口。',
+            '契约断言 schema 无效：本执行器只支持 type / required / properties / items / enum / minimum / maximum / '
+            'minLength / maxLength / minItems / maxItems / pattern / additionalProperties=false 等核心子集，请检查关键字拼写与嵌套层次。',
+            '契约断言不带 expected；约束写在 schema 里。',
+            '前置造数 / 后置清理仅支持 HTTP 执行方式。',
+            '轮询断言（eventually）仅支持 HTTP 执行方式。',
             '请提供 changedFiles（变更文件列表），或同时提供 repoPath 与 baseRef 由服务端读取 git diff。',
             '套件至少需要选择一条用例或一个回归场景。',
             '请提供录制内容：text（JSON 文本）或 records（请求/响应数组）。',
@@ -921,6 +983,22 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
         except Exception:  # noqa: BLE001 - 非 JSON 请求体按空对象处理，由演示校验返回 400
             payload = None
         status, body = create_demo_order(payload)
+        return JSONResponse(status_code=status, content=body)
+
+    @application.delete('/api/demo/orders/{order_id}')
+    async def demo_order_delete(order_id: str):
+        """内置演示接口：删除订单回执（无状态），供前置造数 / 后置清理用例闭环。"""
+        if not re.fullmatch(r'[A-Za-z0-9_-]{1,40}', order_id):
+            raise HTTPException(400, '订单号只能包含字母、数字、下划线或短横线。')
+        status, body = delete_demo_order(order_id)
+        return JSONResponse(status_code=status, content=body)
+
+    @application.get('/api/demo/orders-async/{order_id}')
+    async def demo_async_order_detail(order_id: str):
+        """内置演示异步接口：创建后数秒才到达终态，供轮询断言（eventually）验证。"""
+        if not re.fullmatch(r'[A-Za-z0-9_-]{1,40}', order_id):
+            raise HTTPException(400, '订单号只能包含字母、数字、下划线或短横线。')
+        status, body = demo_async_order(order_id)
         return JSONResponse(status_code=status, content=body)
 
     @application.post('/api/examples/demo')
@@ -1482,6 +1560,7 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
         与当前 UTC 时间比较，把「当下稳不稳」与更早的历史翻转分开。
         """
         store = request.app.state.store
+        from backend.attribution import is_environment_failure
         window = max(2, min(50, limit))
         window_days = max(1, min(365, days)) if days is not None else None
         cutoff = datetime.now(timezone.utc) - timedelta(days=window_days) if window_days is not None else None
@@ -1508,7 +1587,9 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
                     case_id = entry.get('caseId')
                     status = entry.get('status')
                     if case_id in cases and status in ('passed', 'failed', 'error', 'blocked'):
-                        per_run[case_id] = (status, bool(entry.get('contractHint')))
+                        drift = bool(entry.get('contractHint')) or (
+                            status in ('failed', 'error') and is_environment_failure(entry))
+                        per_run[case_id] = (status, drift)
             for case_id, (status, drift) in per_run.items():
                 history.setdefault(case_id, []).append((when, status, run['id'], drift))
             if cutoff is None and considered >= window:
@@ -1672,6 +1753,15 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
         """
         store = request.app.state.store
         case = _required(store, 'cases', identifier, 404)
+        # 契约级 schema 断言与逐字段建议互斥：已有 schema 断言时不再堆逐字段建议，
+        # 返回原样建议列表（仅含 schema 断言），避免「按建议应用」把契约断言清掉。
+        if any(item.get('type') == 'schema' for item in case.get('assertions') or []):
+            kept = [item for item in case.get('assertions') or [] if item.get('type') == 'schema']
+            return {'caseId': case['id'], 'runId': None, 'runName': '', 'executedAt': None,
+                    'responseStatus': None, 'businessCode': None, 'suggestions': kept, 'groups': [],
+                    'schemaSource': 'declared', 'samples': 0,
+                    'note': '该用例已配置契约级 schema 断言：响应结构由契约整体校验，逐字段建议不再生成，'
+                            '避免同一处约束重复维护。应用建议只会保留契约断言，不会覆盖为逐字段断言。'}
         history = collect_responses(store, case['id'])
         if not history:
             raise HTTPException(404, '该用例尚无带响应的执行记录，请先执行一次再获取断言建议。')
@@ -2132,11 +2222,32 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
         return _public(store, run)
 
     @application.post('/api/runs/{identifier}/retry')
-    async def retry_run(identifier: str, request: Request):
+    async def retry_run(identifier: str, request: Request, payload: Optional[RetryRunInput] = None):
+        """重跑失败项：不带请求体重跑全部失败 / 错误结果；带 resultIds（失败归因
+        事件内的结果 ID）则只重跑选中事件涉及的用例与场景。"""
         store = request.app.state.store
         async with request.app.state.mutation_lock:
-            run = store.create_run(_retry_payload(_run(store, identifier)))
+            run = store.create_run(_retry_payload(_run(store, identifier),
+                                                  payload.resultIds if payload else None))
         return _public(store, run)
+
+    @application.get('/api/runs/{identifier}/attribution')
+    async def run_attribution(identifier: str, request: Request):
+        """失败聚类归因：把本批失败收敛为少数事件（M << N），环境类标记「疑似环境问题」。
+
+        纯规划模块 attribution.py 聚类；事件内条目带 resultId / stepId 供详情定位，
+        批量重跑取 rerunResultIds 调既有 retry（只重跑事件内用例）。任务未结束时
+        返回 409；无失败时事件列表为空。
+        """
+        from backend.attribution import attribute_results, rerun_result_ids
+        store = request.app.state.store
+        run = _run(store, identifier)
+        if run.get('status') in ('queued', 'running'):
+            raise HTTPException(409, '任务尚未结束，请等执行结束后再查看失败归因。')
+        public = _public(store, run)
+        events, summary = attribute_results(public.get('results') or [])
+        return {'runId': run['id'], 'runStatus': run.get('status'), 'summary': summary,
+                'events': events, 'rerunResultIds': rerun_result_ids(events)}
 
     @application.get('/api/runs/{identifier}/report')
     async def report(identifier: str, request: Request, format: Literal['html', 'md', 'json'] = 'html'):

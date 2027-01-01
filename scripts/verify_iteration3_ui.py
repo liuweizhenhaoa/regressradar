@@ -280,7 +280,7 @@ def main():
                 shot('iteration3-traffic-import-1440-light.png')
                 all_cases = client.get('/api/cases').json()
                 # 3 条迭代3用例 + 4 条示例项目用例 + 2 条录制草稿
-                assert len(all_cases) == 9, len(all_cases)
+                assert len(all_cases) == 12, len(all_cases)
                 drafts = [item for item in all_cases if '录制流量' in item['tags']]
                 assert len(drafts) == 2 and all('断言待校验' in item['tags'] for item in drafts)
                 assert 'secret-traffic-token' not in json.dumps(all_cases, ensure_ascii=False)

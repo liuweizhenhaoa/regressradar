@@ -86,3 +86,15 @@ curl http://127.0.0.1:8767/api/health
 - 自监控 UI（第 3 批补充）：设置页「自监控」面板（`web/src/SelfCheckPanel`，`web/src/SelfCheck.tsx`）拉取 `GET /api/selfcheck` 只读展示：模式/执行器开关/数据库类型与可读写、执行队列 queued/running/completed、定时巡检套件数与到期名单、服务端中文告警与检查时间，带手动刷新。
 - 录制流量 CLI（第 3 批补充）：`bin/radarctl import-traffic --system <id> [--module <id>] (--file <har> | --text <json>)`，走 `POST /api/cases/drafts/from-traffic`；人类输出列出跳过条目与草稿明细，`--json` 为全局参数。已在 8767 实测（生成 + 跳过回报 + 缺来源用法错误 exit=2），测试草稿已清理。
 - 尚未完成（留待后续）：套件层面独立的定时策略编辑（当前仅固定间隔分钟）、场景步骤内展开数据集。
+
+## 2027-01-01 自动化测试能力迭代（第一梯队 T1–T4）
+
+按 `docs/backlog-testing-capabilities.md` 第一梯队全部落地，部署 8767（镜像重建，health ok）：
+
+- 失败聚类归因（T1）：`backend/attribution.py` 纯规划模块——失败按「接口 + 归一化消息特征（数字/十六进制串替换为占位符）」聚类为事件，连接超时 / DNS / 拒绝连接 / SSL / 5xx 判为疑似环境；`GET /api/runs/{id}/attribution`（未结束 409）；事件带 `rerunResultIds`，`POST /api/runs/{id}/retry` 支持 body `{resultIds}` 只重跑选中事件内的结果（非失败项 400 明确拒绝）；稳定性统计中环境类失败计入 `contractFlips` 不计入 `flips`（复用契约漂移降权，环境抖动不把用例误标 flaky）。UI：运行详情侧栏「失败归因」面板（事件列表、疑似环境标记、特征说明、事件级重跑按钮）。测试 `tests/test_attribution.py`（6 项）。
+- 异步轮询断言（T2）：断言类型 `eventually`（`poll{maxSeconds≤300, intervalSeconds≤60}` + 1–20 条子断言，子断言复用现有算子且不可再嵌套轮询；仅 HTTP 执行方式，保存与执行两处校验）。`backend/runner.py` 轮询循环：时间窗内按间隔重发请求，子断言全过即停；超时按最后一次实际响应产出失败摘要（「轮询 N 秒（M 次）仍未满足：…」）；结果带 `poll{attempts,...}` 与子断言明细 `sub`。总执行预算 = 单请求超时 + 各轮询窗口之和。演示项目新增异步接口 `GET /api/demo/orders-async/{id}`（单号编码创建时间，3 秒后 PROCESSING→SUCCESS）与演示用例。测试 `tests/test_eventually.py`（4 项）。
+- 前置造数 / 后置清理（T3）：用例级 `setup`/`teardown`（`SetupStepInput{request, assertions?, extract?}`，最多 10 步，仅 HTTP 执行方式）。`setup` 提取的变量单向传递（setup → 主请求 → teardown）；前置断言失败或请求无效 → 结果 `blocked`（「前置造数失败（第 N 步）：…」），主请求不发起；teardown 失败只记日志与明细，不影响用例结论；主请求的请求/响应快照保持对外展示口径。示例项目新增「前置造数 · 查单 · 后置清理」用例。测试 `tests/test_setup_teardown.py`（4 项）。
+- 契约级 schema 断言（T4）：断言类型 `schema`（内嵌 JSON Schema，或 `docId + operationKey` 在保存时从 OpenAPI 导入存档解析成功响应 schema）；`backend/jsonschema_lite.py` 轻量校验子集（type/required/properties/items/enum/minimum/maximum/长度/数量/pattern/additionalProperties=false/nullable，深度与规模上限，未知关键字保存时拒绝并给出中文提示）；失败摘要逐条列出违反点（路径 + 中文原因，上限 50 条）。带契约断言的用例不再生成重复的逐字段断言建议。演示项目新增契约校验用例。测试 `tests/test_schema_assertion.py`（6 项）。
+- 前端：`types.ts` 断言/结果类型扩展；用例编辑器断言类型下拉新增「轮询断言」「契约断言」（轮询窗口数字输入、类型说明、`validateCase` 客户端校验同步）与「前置造数 / 后置清理」JSON 编辑折叠区（非法 JSON 行内告警、保存落库）；运行详情失败归因面板与事件级重跑（`web/src/Runs.tsx` `AttributionPanel`）、断言明细支持轮询尝试次数 / 子断言清单 / 契约违反点、断言结果头部轮询摘要。前端域测试 207 项通过。
+- 验收：`scripts/verify_iteration4_ui.py`（7 探针：轮询/契约断言结构化编辑与保存、前置后置编辑器与校验、失败归因面板业务/环境事件与特征、事件级重跑创建新任务、轮询结果摘要展示）。后端全量 pytest 686+ 通过；`tests/test_examples.py` 示例项目计数更新为 7 用例。
+- 回归期修复：`runner.py` 断言循环 `actual` 未初始化导致 schema 失败摘要抛 UnboundLocalError；`_http` 重构后保留变量守卫（`_scope`）提前到任何传输发生前（安全边界测试回归）；`app.py` `safe_hints` 白名单补轮询/前置后置/契约校验文案。

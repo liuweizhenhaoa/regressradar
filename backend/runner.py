@@ -5,6 +5,7 @@ Newman's script sandbox is not a security boundary for malicious collections.
 
 import asyncio
 import contextlib
+import copy
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -20,6 +21,8 @@ import time
 from typing import Optional
 from urllib.parse import urljoin, urlparse
 import uuid
+
+from .jsonschema_lite import summarize as summarize_violations, validate_schema
 
 MAX_BODY = 65536
 MAX_LOGS = 100
@@ -285,6 +288,10 @@ def _assert_response(result, assertions, scope, default=True):
     for assertion in assertions or []:
         kind = assertion.get('type', '')
         operator = assertion.get('op', 'eq')
+        if kind == 'eventually':
+            # 轮询断言由 _http 的轮询循环按时间窗重发请求后自行落结果；这里跳过，
+            # 避免把窗口内某一次的响应当成最终判定。非 HTTP 执行器在 execute_case 拦截。
+            continue
         if operator == 'eq':
             name = kind + ': ' + str(assertion['path']) if kind == 'json' and assertion.get('path') else kind
         elif kind == 'json':
@@ -292,6 +299,7 @@ def _assert_response(result, assertions, scope, default=True):
         else:
             name = kind + ': ' + str(assertion['path']) if assertion.get('path') else kind
         entry = {'name': name, 'passed': False}
+        actual = None  # schema / eventually 等断言不产生单一 actual，失败摘要里由 entry 自带明细。
         try:
             expected = _resolve(assertion.get('expected'), scope)
             entry['expected'] = expected
@@ -335,6 +343,15 @@ def _assert_response(result, assertions, scope, default=True):
                     else:
                         raise ValueError('不支持的断言操作符：' + str(operator))
                     entry['actual'] = actual
+            elif kind == 'schema':
+                schema_spec = assertion.get('schema')
+                if not isinstance(schema_spec, dict):
+                    raise ValueError('契约断言缺少内嵌 schema：请提供 JSON Schema 对象，或使用按 OpenAPI 文档解析后的断言。')
+                data = json.loads(response['body'])
+                violations = validate_schema(data, schema_spec)
+                passed = not violations
+                entry['violations'] = violations[:10]
+                entry['actual'] = ('契约违反 %d 处' % len(violations)) if violations else '契约校验通过'
             elif kind == 'duration':
                 actual = response.get('elapsedMs')
                 low, high = expected
@@ -362,6 +379,8 @@ def _assert_response(result, assertions, scope, default=True):
 
 
 def _assertion_failure_message(kind, operator, expected, actual, entry):
+    if kind == 'schema':
+        return '契约校验未通过：%s' % summarize_violations(entry.get('violations') or [])
     if kind == 'json':
         path = entry['name'].split(': ', 1)[1] if ': ' in entry['name'] else ''
         if operator == 'exists':
@@ -397,13 +416,21 @@ def _extract(result, extracts):
         raise ValueError('响应变量提取失败：' + str(exc)) from exc
 
 
-async def _http(case, environment, variables, result, timeout, run_batch_no=None):
-    try:
-        import httpx
-    except ImportError as exc:
-        raise Blocked('HTTP 执行器缺少 httpx 依赖') from exc
+def _extract_into(target, response, extracts):
+    """把提取变量写入外部作用域（前置造数 / 后置清理的变量单向传递用）。"""
+    if not extracts:
+        return
+    data = json.loads(response.get('body') or '')
+    for item in extracts:
+        if not item.get('name'):
+            raise ValueError('提取变量名不能为空')
+        target[item['name']] = _json_path(data, item.get('path', '$'))
+
+
+def _prepare_request(request, environment, variables, result, run_batch_no=None):
+    """解析一个请求（变量替换 + 批次头），并写入 result['request'] 展示快照。"""
     scope = _scope(environment, variables, run_batch_no)
-    request = _resolve(case['request'], scope)
+    request = _resolve(request, scope)
     url = _url(request['url'], scope)
     headers = {str(key): str(value) for key, value in (request.get('headers') or {}).items()}
     headers = _batch_headers(headers, run_batch_no)
@@ -414,20 +441,141 @@ async def _http(case, environment, variables, result, timeout, run_batch_no=None
     shown = body.decode('utf-8', errors='replace') if isinstance(body, bytes) else body
     result['request'] = {'method': method, 'url': url, 'headers': headers,
                          'body': shown[:MAX_BODY] if shown is not None else None}
+    return scope, method, url, headers, body
+
+
+async def _send_stream(client, method, url, headers, body, result):
+    """发一次请求并把响应写入 result['response']，返回响应快照。"""
     started = time.monotonic()
+    async with client.stream(method, url, headers=headers, content=body) as response:
+        chunks = bytearray()
+        async for chunk in response.aiter_bytes():
+            chunks.extend(chunk[:MAX_BODY + 1 - len(chunks)])
+            if len(chunks) > MAX_BODY:
+                _log(result, 'Response body truncated at %s bytes.' % MAX_BODY)
+                break
+        return {'status': response.status_code, 'headers': dict(response.headers),
+                'body': bytes(chunks[:MAX_BODY]).decode(response.encoding or 'utf-8', errors='replace'),
+                'elapsedMs': round((time.monotonic() - started) * 1000, 2)}
+
+
+def _evaluate_assertions(response, assertions, scope, prefix=''):
+    """在独立临时结果上评估一组断言（轮询 / 前置后置用），不污染主结果状态。"""
+    temp = {'status': 'passed', 'assertions': [], 'response': response, 'logs': []}
+    _assert_response(temp, assertions, scope)
+    entries = temp['assertions']
+    if prefix:
+        for entry in entries:
+            entry['name'] = prefix + (entry.get('name') or '')
+    return temp['status'] == 'passed', entries
+
+
+async def _poll_http(client, method, url, headers, body, poll_assertions, scope, result):
+    """轮询断言执行：时间窗内按间隔重发请求，直到子断言全部通过或超时。
+
+    超时按最后一次实际响应产出失败摘要（人话化复用既有断言消息）；每条轮询
+    断言落一个聚合条目，子断言明细收在 sub 里供详情查看。
+    """
+    poll = poll_assertions[0].get('poll') or {}
+    max_seconds = int(poll.get('maxSeconds') or 10)
+    interval = int(poll.get('intervalSeconds') or 1)
+    deadline = time.monotonic() + max_seconds
+    attempts = 0
+    verdicts = {}
+    while True:
+        attempts += 1
+        result['response'] = await _send_stream(client, method, url, headers, body, result)
+        all_ok = True
+        for assertion in poll_assertions:
+            ok, entries = _evaluate_assertions(result['response'], assertion.get('assertions') or [], scope)
+            verdicts[id(assertion)] = (ok, entries)
+            all_ok = all_ok and ok
+        if all_ok or time.monotonic() >= deadline:
+            break
+        await asyncio.sleep(interval)
+    for assertion in poll_assertions:
+        ok, entries = verdicts[id(assertion)]
+        entry = {'name': 'eventually: 轮询断言（最长 %s 秒 · 间隔 %s 秒）' % (max_seconds, interval),
+                 'passed': ok, 'attempts': attempts, 'expected': '时间窗内全部子断言通过',
+                 'sub': entries}
+        if ok:
+            entry['actual'] = '第 %s 次尝试通过' % attempts
+        else:
+            failed = next((item for item in entries if not item.get('passed')), {})
+            message = '轮询 %s 秒（%s 次）仍未满足：%s' % (
+                max_seconds, attempts, failed.get('message') or '子断言未通过')
+            entry['actual'] = '最后一次响应 HTTP %s' % (result.get('response') or {}).get('status')
+            entry['message'] = message[:MAX_LOG_LENGTH]
+            entry['error'] = entry['message']
+        result['assertions'].append(entry)
+    result['poll'] = {'attempts': attempts, 'maxSeconds': max_seconds, 'intervalSeconds': interval}
+
+
+async def _http(case, environment, variables, result, timeout, run_batch_no=None):
+    try:
+        import httpx
+    except ImportError as exc:
+        raise Blocked('HTTP 执行器缺少 httpx 依赖') from exc
+    setup_steps = case.get('setup') or []
+    teardown_steps = case.get('teardown') or []
+    poll_assertions = [a for a in case.get('assertions') or [] if a.get('type') == 'eventually']
+    # flow 是步骤间单向传递的变量作用域：setup 提取 → 主请求 → teardown。
+    flow = dict(variables or {})
+    main_request_snapshot = None
+    main_response = None
+    # 在任何传输发生前先做保留变量守卫（_scope 对保留 secret 抛 Blocked），
+    # 保证历史快照里的私有地址不会触发网络边界。
+    _scope(environment, flow, run_batch_no)
     async with httpx.AsyncClient(timeout=timeout, trust_env=False, follow_redirects=False) as client:
-        async with client.stream(method, url, headers=headers, content=body) as response:
-            chunks = bytearray()
-            async for chunk in response.aiter_bytes():
-                chunks.extend(chunk[:MAX_BODY + 1 - len(chunks)])
-                if len(chunks) > MAX_BODY:
-                    _log(result, 'Response body truncated at %s bytes.' % MAX_BODY)
-                    break
-            result['response'] = {'status': response.status_code, 'headers': dict(response.headers),
-                                  'body': bytes(chunks[:MAX_BODY]).decode(response.encoding or 'utf-8', errors='replace'),
-                                  'elapsedMs': round((time.monotonic() - started) * 1000, 2)}
-    _assert_response(result, case.get('assertions'), scope)
-    _extract(result, case.get('extract'))
+        for index, step in enumerate(setup_steps):
+            try:
+                scope, method, url, headers, body = _prepare_request(
+                    step.get('request') or {}, environment, flow, result, run_batch_no)
+            except Exception as exc:
+                raise Blocked('前置造数第 %d 步请求无效：%s' % (index + 1, str(exc)[:300])) from exc
+            result['response'] = await _send_stream(client, method, url, headers, body, result)
+            passed, entries = _evaluate_assertions(result['response'], step.get('assertions'), scope,
+                                                   prefix='前置 %d · ' % (index + 1))
+            result['assertions'].extend(entries)
+            if not passed:
+                first = next((item.get('message') for item in entries if not item.get('passed')), '')
+                raise Blocked('前置造数失败（第 %d 步）：%s 主请求未发起，该结果标记为 blocked。'
+                              % (index + 1, str(first)[:300] or '断言未通过。'))
+            try:
+                _extract_into(flow, result['response'], step.get('extract'))
+            except Exception as exc:
+                raise Blocked('前置造数失败（第 %d 步）：%s' % (index + 1, str(exc)[:300])) from exc
+        scope, method, url, headers, body = _prepare_request(
+            case.get('request') or {}, environment, flow, result, run_batch_no)
+        if poll_assertions:
+            await _poll_http(client, method, url, headers, body, poll_assertions, scope, result)
+        else:
+            result['response'] = await _send_stream(client, method, url, headers, body, result)
+        # 主请求的请求 / 响应是对外展示的快照：前置后置步骤的请求响应只保留断言明细。
+        main_request_snapshot = copy.deepcopy(result['request'])
+        main_response = copy.deepcopy(result['response'])
+        _assert_response(result, case.get('assertions'), scope)
+        _extract(result, case.get('extract'))
+        flow.update(result.get('variables') or {})
+        for index, step in enumerate(teardown_steps):
+            try:
+                scope_t, method_t, url_t, headers_t, body_t = _prepare_request(
+                    step.get('request') or {}, environment, flow, result, run_batch_no)
+            except Exception as exc:
+                _log(result, '后置清理第 %d 步请求无效：%s（不影响用例结论）' % (index + 1, str(exc)[:300]))
+                continue
+            result['response'] = await _send_stream(client, method_t, url_t, headers_t, body_t, result)
+            passed, entries = _evaluate_assertions(result['response'], step.get('assertions'), scope_t)
+            if not passed:
+                failed = next((item for item in entries if not item.get('passed')), {})
+                _log(result, '后置清理第 %d 步未通过：%s（不影响用例结论，请检查清理接口）'
+                     % (index + 1, str(failed.get('message'))[:300] or '断言未通过'))
+            else:
+                with contextlib.suppress(Exception):
+                    _extract_into(flow, result['response'], step.get('extract'))
+    if main_request_snapshot is not None:
+        result['request'] = main_request_snapshot
+        result['response'] = main_response
 
 
 async def _terminate(process):
@@ -703,6 +851,9 @@ async def execute_case(case: dict, environment: dict, collection: Optional[dict]
         automation = str(case.get('automation') or '').lower()
         if str(case.get('type') or '').upper() in ('MANUAL', 'UNIT') or automation not in ('http', 'postman', 'browser'):
             raise Blocked('手动 / UNIT 用例或未配置执行方式的用例不能自动执行')
+        assertions = case.get('assertions') or []
+        if any(a.get('type') == 'eventually' for a in assertions) and automation != 'http':
+            raise Blocked('轮询断言（eventually）仅支持 HTTP 执行方式')
         request = case.get('request') or {}
         if automation == 'http' and not request.get('url'):
             raise Blocked('HTTP 请求 URL 未配置')
@@ -714,6 +865,9 @@ async def execute_case(case: dict, environment: dict, collection: Optional[dict]
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError('超时必须是正数（秒）')
         timeout = min(MAX_TIMEOUT, timeout)
+        # 轮询断言把执行时间拉长：总预算 = 单请求超时 + 各轮询断言的最长等待之和。
+        poll_budget = sum(int((a.get('poll') or {}).get('maxSeconds') or 0)
+                          for a in assertions if a.get('type') == 'eventually')
         if automation == 'http':
             operation = _http(case, environment, variables, result, timeout, run_batch_no)
         elif automation == 'postman':
@@ -725,6 +879,8 @@ async def execute_case(case: dict, environment: dict, collection: Optional[dict]
         # short cleanup grace so an assertion failure is not reported as timeout.
         if automation == 'browser':
             await _controlled(operation, timeout + 5, cancel_event, 1.5)
+        elif automation == 'http' and poll_budget:
+            await _controlled(operation, timeout + poll_budget, cancel_event)
         else:
             await _controlled(operation, timeout, cancel_event)
     except Blocked as exc:

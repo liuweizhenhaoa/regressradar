@@ -27,7 +27,7 @@ import { useAction, useData, useStore } from './store';
 import { api } from './api';
 import { BrowserStepRows, ExtractRows, StringMapRows } from './rowEditors';
 import { Alert, Button, EditableTitle, Field, FormFooter, Modal, SelectField, TextArea, TextField, options, useUnsavedChanges } from './ui';
-import type { Assertion, AssertionOp, AssertionSuggestionPayload, BrowserStep, Extract, TestCase } from './types';
+import type { Assertion, AssertionOp, AssertionSuggestionPayload, BrowserStep, Extract, SetupStep, TestCase } from './types';
 const defaults: Omit<TestCase, 'id'> = {
   title: '',
   systemId: '',
@@ -83,7 +83,7 @@ function AssertionRows({
         JSON 路径的期望值使用 JSON 字面量：数字 2、布尔 true / false、null、字符串 "2"、对象 {`{"id":2}`}、数组
         [1,2]；字符串必须带双引号。状态码为数字，包含文本无需引号。比较方式还支持：存在且非空（true / false）、
         类型为（"string" / "integer" / "number" / "boolean" / "array" / "object" / "null"）、属于枚举（["A","B"]）、
-        大于等于 / 小于等于（数字边界）、正则匹配（"^ord-\d+$"）。
+        大于等于 / 小于等于（数字边界）、正则匹配（"^ord-\d+$"）。异步接口选「轮询断言」，接口契约选「契约断言」。
       </span>
       <div className="row-editor" role="group" aria-label="断言结构化编辑">
         {rows.map((a, i) => (
@@ -102,7 +102,11 @@ function AssertionRows({
                         ? { type: 'json', path: a.path || '', expected: a.expected === undefined ? '' : a.expected }
                         : e.target.value === 'duration'
                           ? { type: 'duration', expected: [0, 1000] }
-                          : { type: 'contains', expected: typeof a.expected === 'string' ? a.expected : '' },
+                          : e.target.value === 'eventually'
+                            ? { type: 'eventually', poll: { maxSeconds: 30, intervalSeconds: 2 }, assertions: [{ type: 'status', expected: 200 }] }
+                            : e.target.value === 'schema'
+                              ? { type: 'schema', schema: { type: 'object' } }
+                              : { type: 'contains', expected: typeof a.expected === 'string' ? a.expected : '' },
                   );
                 }}
               >
@@ -110,6 +114,8 @@ function AssertionRows({
                 <option value="contains">包含文本</option>
                 <option value="json">JSON 路径</option>
                 <option value="duration">耗时区间（毫秒）</option>
+                <option value="eventually">轮询断言（异步接口）</option>
+                <option value="schema">契约断言（schema）</option>
               </select>
               {a.type === 'json' && (
                 <input
@@ -135,14 +141,36 @@ function AssertionRows({
                   <option value="matches">正则匹配</option>
                 </select>
               )}
-              <input
-                aria-label={`断言 ${i + 1} 期望值`}
-                aria-invalid={invalidInputs[i] !== undefined}
-                type={a.type === 'status' ? 'number' : 'text'}
-                placeholder={a.type === 'status' ? '200' : a.type === 'json' ? (a.op === 'exists' ? 'true 或 false' : a.op === 'type' ? '"string" 等类型名' : a.op === 'in' ? '["PAID", "PENDING"]' : a.op === 'gte' || a.op === 'lte' ? '0' : a.op === 'matches' ? '"^ord-[0-9]+$"' : 'JSON 字面量，如 2、true、"ok"') : a.type === 'duration' ? '[4500, 15000]' : '期望内容'}
-                value={invalidInputs[i] ?? (a.type === 'json' || a.type === 'duration' ? (JSON.stringify(a.expected) ?? '') : String(a.expected ?? ''))}
-                onChange={(e) => changeExpected(i, e.target.value)}
-              />
+              {a.type === 'eventually' && (
+                <>
+                  <input
+                    aria-label={`断言 ${i + 1} 最长等待（秒）`}
+                    type="number"
+                    min={1}
+                    max={300}
+                    value={a.poll?.maxSeconds ?? 30}
+                    onChange={(e) => patchRow(i, { ...a, poll: { maxSeconds: Math.max(1, Math.min(300, Number(e.target.value) || 30)), intervalSeconds: a.poll?.intervalSeconds ?? 2 } })}
+                  />
+                  <input
+                    aria-label={`断言 ${i + 1} 轮询间隔（秒）`}
+                    type="number"
+                    min={1}
+                    max={60}
+                    value={a.poll?.intervalSeconds ?? 2}
+                    onChange={(e) => patchRow(i, { ...a, poll: { maxSeconds: a.poll?.maxSeconds ?? 30, intervalSeconds: Math.max(1, Math.min(60, Number(e.target.value) || 2)) } })}
+                  />
+                </>
+              )}
+              {a.type !== 'eventually' && a.type !== 'schema' && (
+                <input
+                  aria-label={`断言 ${i + 1} 期望值`}
+                  aria-invalid={invalidInputs[i] !== undefined}
+                  type={a.type === 'status' ? 'number' : 'text'}
+                  placeholder={a.type === 'status' ? '200' : a.type === 'json' ? (a.op === 'exists' ? 'true 或 false' : a.op === 'type' ? '"string" 等类型名' : a.op === 'in' ? '["PAID", "PENDING"]' : a.op === 'gte' || a.op === 'lte' ? '0' : a.op === 'matches' ? '"^ord-[0-9]+$"' : 'JSON 字面量，如 2、true、"ok"') : a.type === 'duration' ? '[4500, 15000]' : '期望内容'}
+                  value={invalidInputs[i] ?? (a.type === 'json' || a.type === 'duration' ? (JSON.stringify(a.expected) ?? '') : String(a.expected ?? ''))}
+                  onChange={(e) => changeExpected(i, e.target.value)}
+                />
+              )}
               <Button
                 variant="ghost icon"
                 aria-label={`删除断言 ${i + 1}`}
@@ -160,6 +188,18 @@ function AssertionRows({
                 <Trash2 size={14} />
               </Button>
             </div>
+            {a.type === 'eventually' && (
+              <Alert type="info">
+                轮询断言会在时间窗内按间隔重发请求，直到子断言全部通过或超时（超时按最后一次响应给出失败摘要）。
+                子断言请在下方「断言 JSON」里编辑该行的 assertions 数组；子断言不能再嵌套轮询断言。
+              </Alert>
+            )}
+            {a.type === 'schema' && (
+              <Alert type="info">
+                契约断言把整个响应体按 JSON Schema 校验（支持 type / required / properties / items / enum /
+                数值与长度边界等核心子集），失败时逐条列出违反点。请在下方「断言 JSON」里编辑该行的 schema 对象。
+              </Alert>
+            )}
             {invalidInputs[i] !== undefined && (
               <Alert>断言 {i + 1} 期望值：JSON 字面量无效或数字超出范围。当前输入尚未同步到下方 JSON，请修正后再保存。</Alert>
             )}
@@ -204,6 +244,10 @@ export function CaseEditor({
   const [browser, setBrowser] = useState(pretty(item?.browserSteps || []));
   const [datasetsText, setDatasetsText] = useState(() => formatDatasetRows(item?.datasets));
   const [datasetError, setDatasetError] = useState('');
+  const [setupText, setSetupText] = useState(pretty(item?.setup || []));
+  const [teardownText, setTeardownText] = useState(pretty(item?.teardown || []));
+  const [setupError, setSetupError] = useState('');
+  const [teardownError, setTeardownError] = useState('');
   const [advanced, setAdvanced] = useState('');
   const [advancedBaseline, setAdvancedBaseline] = useState('');
   const pendingAdvanced = advanced !== advancedBaseline;
@@ -315,6 +359,10 @@ export function CaseEditor({
     setBrowser('[]');
     setDatasetsText('');
     setDatasetError('');
+    setSetupText('[]');
+    setTeardownText('[]');
+    setSetupError('');
+    setTeardownError('');
     setAdvanced('');
     setAdvancedBaseline('');
     setDraftMessage('已恢复基础信息。执行配置未保存，请重新填写请求、断言及浏览器步骤；失效的归属已清空。');
@@ -344,6 +392,8 @@ export function CaseEditor({
       ...form,
       moduleId: form.moduleId || undefined,
       datasets: datasetResult.rows,
+      setup: parseArray<SetupStep>(setupText, '前置造数步骤'),
+      teardown: parseArray<SetupStep>(teardownText, '后置清理步骤'),
       tags: parsedTags,
       request: { ...form.request, headers: parseStringMap(headers, '请求头') },
       assertions: parseArray<Assertion>(assertions, '断言'),
@@ -385,6 +435,10 @@ export function CaseEditor({
       setBrowser(pretty(next.browserSteps));
       setDatasetsText(formatDatasetRows(next.datasets));
       setDatasetError('');
+      setSetupText(pretty(next.setup || []));
+      setTeardownText(pretty(next.teardown || []));
+      setSetupError('');
+      setTeardownError('');
       setDomainId(nextDomainId);
       setAdvancedBaseline(advanced);
       setAdvancedFormBaseline(editSnapshot({ form: next, domainId: nextDomainId }));
@@ -745,7 +799,7 @@ export function CaseEditor({
                           json
                           rows={5}
                           hint={
-                            '与上方结构化编辑同步。支持 {"type":"status","expected":200}、{"type":"json","path":"data.id","expected":1}、{"type":"contains","expected":"ok"}、{"type":"duration","expected":[4500,15000]}（毫秒区间）。'
+                            '与上方结构化编辑同步。支持 {"type":"status","expected":200}、{"type":"json","path":"data.id","expected":1}、{"type":"contains","expected":"ok"}、{"type":"duration","expected":[4500,15000]}（毫秒区间）、{"type":"eventually","poll":{"maxSeconds":30,"intervalSeconds":2},"assertions":[{"type":"json","path":"data.status","op":"eq","expected":"SUCCESS"}]}（子断言不能嵌套轮询）、{"type":"schema","schema":{"type":"object","required":["code"],"properties":{"code":{"type":"integer"}}}}。'
                           }
                         />
                       </div>
@@ -775,6 +829,63 @@ export function CaseEditor({
                         </details>
                       </div>
                     </details>
+                    {form.automation === 'http' && (
+                    <details className="details">
+                      <summary>
+                        前置造数 / 后置清理（可选）
+                        {(parseRows<SetupStep>(setupText) || []).length + (parseRows<SetupStep>(teardownText) || []).length > 0 && (
+                          <span className="details-count">
+                            前置 {(parseRows<SetupStep>(setupText) || []).length} 步 · 后置 {(parseRows<SetupStep>(teardownText) || []).length} 步
+                          </span>
+                        )}
+                      </summary>
+                      <div className="details-content stack">
+                        <p className="muted text-sm">
+                          前置步骤先于主请求执行（建单、造数据），提取的变量供主请求与后置步骤用 {'{{变量名}}'} 引用；
+                          前置失败时主请求不发起，该结果标记为阻塞。后置步骤做清理（删数据），失败只记日志、不影响用例结论。
+                          仅 HTTP 执行方式支持。
+                        </p>
+                        <TextArea
+                          label="前置造数 · JSON 数组"
+                          value={setupText}
+                          onChange={(value) => {
+                            setSetupText(value);
+                            setSetupError('');
+                            try {
+                              patch('setup', parseJson(value, '前置造数'));
+                            } catch (e) {
+                              setSetupError(e instanceof Error ? e.message : 'JSON 格式无效');
+                            }
+                          }}
+                          mono
+                          json
+                          rows={5}
+                          hint={'例如 [{"request":{"method":"POST","url":"{{baseUrl}}/api/orders","headers":{"Content-Type":"application/json"},"body":"{\\"sku\\":\\"A\\"}"},"extract":[{"name":"orderId","path":"$.data.id"}]}]。request 支持变量与动态变量；assertions 与 extract 与主请求同格式（可选）。'}
+                          suggest={suggestions}
+                        />
+                        {setupError && <Alert type="warning">前置造数：{setupError}</Alert>}
+                        <TextArea
+                          label="后置清理 · JSON 数组"
+                          value={teardownText}
+                          onChange={(value) => {
+                            setTeardownText(value);
+                            setTeardownError('');
+                            try {
+                              patch('teardown', parseJson(value, '后置清理'));
+                            } catch (e) {
+                              setTeardownError(e instanceof Error ? e.message : 'JSON 格式无效');
+                            }
+                          }}
+                          mono
+                          json
+                          rows={4}
+                          hint={'例如 [{"request":{"method":"DELETE","url":"{{baseUrl}}/api/orders/{{orderId}}"}}]。建议配清理断言；失败会记录在日志里，不会判定用例失败。'}
+                          suggest={suggestions}
+                        />
+                        {teardownError && <Alert type="warning">后置清理：{teardownError}</Alert>}
+                      </div>
+                    </details>
+                    )}
                   </div>
                 </fieldset>
               </>

@@ -2,6 +2,8 @@
 
 > 2026-12-31 整理。基线：本轮迭代后已具备断言建议、三种用例草稿来源（OpenAPI / 录制流量 / 失败样本）、数据驱动（用例级）、测试套件（冒烟/回归/定时巡检）、PR 门禁（含 flaky 隔离）、覆盖缺口、缺陷单回执、失败摘要人话化、示例项目、自监控与备份演练。
 > 下一阶段的短板集中在三处：失败之后的定位效率、验证深度、测试数据管理。按杠杆排序列入本 backlog。
+>
+> **2027-01-01 更新：第一梯队 T1–T4 已全部落地。** 实现位置：`backend/attribution.py` + `GET /api/runs/{id}/attribution` + 运行详情「失败归因」面板（事件级重跑复用 retry，环境类失败计入 `contractFlips` 不计入 `flips`）；`eventually` 轮询断言（`backend/runner.py` 轮询循环，超时按最后一次响应给失败摘要）；用例级 `setup`/`teardown`（前置失败标 blocked、后置失败只记日志）；`schema` 契约断言（`backend/jsonschema_lite.py` 轻量校验子集，失败逐条列违反点，保存时解析 docId+operationKey）。示例项目新增轮询 / 前置后置 / 契约三条演示用例与异步演示接口 `/api/demo/orders-async/{id}`。测试：`tests/test_attribution.py`、`test_eventually.py`、`test_setup_teardown.py`、`test_schema_assertion.py`；UI 验收 `scripts/verify_iteration4_ui.py`（7 探针）。
 
 ## 第一梯队
 

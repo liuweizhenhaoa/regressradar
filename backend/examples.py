@@ -4,16 +4,21 @@
 - 数据驱动用例按两组入参各跑一次（查询订单）；
 - 异常用例验证 404 与业务码；
 - 创建订单后由回归场景提取 orderId 再回查；
+- 轮询断言用异步演示接口（创建 3 秒后到达终态）验证 eventually；
+- 前置造数用例走「建单 → 查单 → 删单」闭环；契约用例整体校验响应 schema；
 - 套件「示例 · 下单冒烟」一键发起。
 
 纯规划 + 直接落库；不覆盖同名示例：已存在 code=demo-mall 的系统时返回 409 提示。
 """
+import re
 import secrets
+import time
 
 DEMO_SYSTEM_CODE = 'demo-mall'
 DEMO_TAG = '示例'
 EXISTING_ORDER_IDS = {'1001': {'amount': 99.0, 'sku': 'SKU-001', 'quantity': 1, 'status': 'PAID'},
                       '1002': {'amount': 199.5, 'sku': 'SKU-002', 'quantity': 2, 'status': 'PAID'}}
+ASYNC_SETTLE_SECONDS = 3
 
 
 def demo_order(order_id):
@@ -41,6 +46,29 @@ def create_demo_order(payload):
     order_id = 'D' + secrets.token_hex(3).upper()
     return 201, {'code': 0, 'message': 'ok',
                  'data': {'id': order_id, 'sku': sku.strip(), 'quantity': quantity, 'status': 'CREATED'}}
+
+
+def demo_async_order(order_id):
+    """内置演示异步接口（无状态）：单号内编码创建时间，ASYNC_SETTLE_SECONDS 秒后到达终态。
+
+    单号格式 DA + 10-13 位十进制 Unix 秒（用例里直接写 DA{{$timestamp}} 即可）。
+    """
+    match = re.fullmatch(r'DA(\d{10,13})', order_id or '')
+    if not match:
+        return 404, {'code': 40400, 'message': '订单不存在', 'data': None}
+    created = int(match.group(1))
+    elapsed = time.time() - created
+    status = 'SUCCESS' if elapsed >= ASYNC_SETTLE_SECONDS else 'PROCESSING'
+    return 200, {'code': 0, 'message': 'ok',
+                 'data': {'id': order_id, 'status': status,
+                          'elapsedSeconds': round(max(elapsed, 0.0), 1)}}
+
+
+def delete_demo_order(order_id):
+    """内置演示接口：删除订单（无状态，回执确认语义）。"""
+    if order_id in EXISTING_ORDER_IDS or (isinstance(order_id, str) and order_id.startswith('D') and len(order_id) >= 5):
+        return 200, {'code': 0, 'message': 'ok', 'data': {'id': order_id, 'deleted': True}}
+    return 404, {'code': 40400, 'message': '订单不存在', 'data': None}
 
 
 def demo_project(base_url):
@@ -110,6 +138,57 @@ def demo_project(base_url):
                 'steps': '由回归场景把上一步创建出的单号（提取为 orderId）用 {{orderId}} 回查。',
                 'expected': '返回 200，data.id 存在。',
             },
+            {
+                'key': 'query-async-eventually', 'module': 'query', 'title': '查询异步订单（轮询断言）', 'priority': 'P1',
+                'request': {'method': 'GET', 'url': '{{baseUrl}}/api/demo/orders-async/DA{{$timestamp}}'},
+                'assertions': [
+                    {'type': 'status', 'expected': 200},
+                    {'type': 'eventually', 'poll': {'maxSeconds': 10, 'intervalSeconds': 1},
+                     'assertions': [{'type': 'json', 'path': 'data.status', 'op': 'eq', 'expected': 'SUCCESS'}]},
+                ],
+                'steps': 'GET /api/demo/orders-async/DA{{$timestamp}}：演示接口创建 3 秒后由 PROCESSING 变为 SUCCESS。',
+                'expected': '轮询窗口（最长 10 秒、间隔 1 秒）内 data.status 变为 SUCCESS。',
+            },
+            {
+                'key': 'setup-teardown', 'module': 'create', 'title': '前置造数 · 查单 · 后置清理', 'priority': 'P1',
+                'request': {'method': 'GET', 'url': '{{baseUrl}}/api/demo/orders/{{orderId}}'},
+                'setup': [
+                    {'request': {'method': 'POST', 'url': '{{baseUrl}}/api/demo/orders',
+                                 'headers': {'Content-Type': 'application/json'},
+                                 'body': '{"sku": "SKU-SETUP", "quantity": 1}'},
+                     'extract': [{'name': 'orderId', 'path': '$.data.id'}]},
+                ],
+                'assertions': [
+                    {'type': 'status', 'expected': 200},
+                    {'type': 'json', 'path': 'data.id', 'op': 'exists', 'expected': True},
+                ],
+                'teardown': [
+                    {'request': {'method': 'DELETE', 'url': '{{baseUrl}}/api/demo/orders/{{orderId}}'}},
+                ],
+                'steps': '前置 POST 建单并提取单号 → 主请求查该单 → 后置 DELETE 清理。',
+                'expected': '前置 201，主请求 200 且 data.id 存在，后置清理返回 deleted=true。',
+            },
+            {
+                'key': 'query-contract', 'module': 'query', 'title': '查询订单 · 契约校验（schema 断言）', 'priority': 'P1',
+                'request': {'method': 'GET', 'url': '{{baseUrl}}/api/demo/orders/1001'},
+                'assertions': [
+                    {'type': 'status', 'expected': 200},
+                    {'type': 'schema', 'schema': {
+                        'type': 'object',
+                        'required': ['code', 'message', 'data'],
+                        'properties': {
+                            'code': {'type': 'integer'},
+                            'message': {'type': 'string'},
+                            'data': {'type': 'object', 'required': ['id', 'amount', 'sku', 'quantity', 'status'],
+                                     'properties': {'id': {'type': 'string'}, 'amount': {'type': 'number'},
+                                                    'sku': {'type': 'string'}, 'quantity': {'type': 'integer'},
+                                                    'status': {'type': 'string'}}},
+                        },
+                    }},
+                ],
+                'steps': 'GET /api/demo/orders/1001，响应体整体按契约 schema 校验。',
+                'expected': '契约校验通过：code/message/data 必填且类型正确，data 内字段齐备。',
+            },
         ],
         'scenario': {'name': '下单并回查', 'description': '创建订单 → 提取 orderId → 回查订单详情',
                      'priority': 'P0'},
@@ -152,6 +231,7 @@ def apply_demo_project(store, base_url):
             'automation': 'http', 'request': {'method': 'GET', 'url': '', 'headers': {}, 'body': '', 'timeout': 30, **case['request']},
             'assertions': case['assertions'], 'extract': [], 'browserSteps': [],
             'datasets': case.get('datasets', []),
+            'setup': case.get('setup', []), 'teardown': case.get('teardown', []),
         }
         cases[case['key']] = store.put('cases', payload)
     scenario = store.put('scenarios', {

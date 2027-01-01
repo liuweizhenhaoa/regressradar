@@ -168,6 +168,12 @@ export function suggestionReason(payload: AssertionSuggestionPayload, index: num
 export function assertionBrief(assertion: Assertion): string {
   const path = assertion.path ? ` ${assertion.path}` : '';
   const op = assertion.op || 'eq';
+  if (assertion.type === 'eventually') {
+    const poll = assertion.poll || { maxSeconds: 10, intervalSeconds: 1 };
+    const sub = (assertion.assertions || []).map((item) => assertionBrief(item)).join(' 且 ');
+    return `轮询 ${poll.maxSeconds}s/${poll.intervalSeconds}s ${sub || '（未配置子断言）'}`;
+  }
+  if (assertion.type === 'schema') return '契约 schema 校验';
   if (assertion.type === 'json') {
     if (op === 'exists') return `json${path} ${assertion.expected ? '存在' : '缺失'}`;
     if (op === 'type') return `json${path} 类型 ${String(assertion.expected)}`;
@@ -211,18 +217,25 @@ export interface CalibrationItemDiff {
 function assertionSignature(assertion: Assertion): string {
   return JSON.stringify([assertion.type, assertion.path || '', assertion.op || 'eq', assertion.expected]);
 }
+/** 校准差异签名：轮询 / 契约断言把子断言与 schema 纳入签名，避免结构性修改被误判为无变化。 */
+function assertionFullSignature(assertion: Assertion): string {
+  if (assertion.type === 'eventually' || assertion.type === 'schema') {
+    return JSON.stringify([assertion.type, assertion.poll || null, assertion.assertions || null, assertion.schema || null]);
+  }
+  return assertionSignature(assertion);
+}
 export function calibrationItemDiff(item: CalibrationBatchItem): CalibrationItemDiff {
   const before = item.before.assertions || [];
   const after = item.after.assertions || [];
   const remaining = new Map<string, number>();
   for (const assertion of before) {
-    const key = assertionSignature(assertion);
+    const key = assertionFullSignature(assertion);
     remaining.set(key, (remaining.get(key) || 0) + 1);
   }
   const added: Assertion[] = [];
   let kept = 0;
   for (const assertion of after) {
-    const key = assertionSignature(assertion);
+    const key = assertionFullSignature(assertion);
     const count = remaining.get(key) || 0;
     if (count > 0) {
       remaining.set(key, count - 1);
@@ -468,6 +481,29 @@ export function validateCase(value: unknown): string[] {
     if (!Array.isArray(value.assertions)) errors.push('断言必须为数组。');
     else
       for (const a of value.assertions) {
+        // 轮询断言不带 expected：期望写在子断言里；契约断言不带 expected：约束写在 schema 里。
+        if (a.type === 'eventually') {
+          const poll = isRecord(a.poll) ? a.poll : null;
+          const maxSeconds = poll ? Number(poll.maxSeconds) : NaN;
+          const intervalSeconds = poll ? Number(poll.intervalSeconds) : NaN;
+          if (
+            !Number.isFinite(maxSeconds) ||
+            maxSeconds < 1 ||
+            maxSeconds > 300 ||
+            !Number.isFinite(intervalSeconds) ||
+            intervalSeconds < 1 ||
+            intervalSeconds > 60
+          ) {
+            errors.push('轮询断言需要 poll（最长等待 1–300 秒、间隔 1–60 秒）。');
+          } else if (!Array.isArray(a.assertions) || a.assertions.length === 0 || a.assertions.length > 20) {
+            errors.push('轮询断言必须包含 1–20 条子断言，且子断言不能再嵌套轮询断言。');
+          }
+          continue;
+        }
+        if (a.type === 'schema') {
+          if (!isRecord(a.schema)) errors.push('契约断言需要内嵌 schema（JSON Schema 对象）。');
+          continue;
+        }
         if (!isRecord(a) || !['status', 'json', 'contains', 'duration'].includes(String(a.type)) || !('expected' in a))
           errors.push('每条断言需要 type（status/json/contains/duration）和 expected。');
         else if (a.type === 'json' && !a.path) errors.push('JSON 断言需要 path。');
