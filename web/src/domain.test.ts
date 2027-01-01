@@ -203,6 +203,23 @@ describe('case stability summary', () => {
     assert.ok(text.includes('疑似不稳定（flaky）用例'));
     assert.ok(text.includes('另有 2 次通过/失败切换由环境契约切换解释'));
   });
+  it('explains in-run retry passes as a unified instability signal', () => {
+    const text = stabilitySummary(stabilityFixture({ flips: 0, flaky: true, retryPasses: 1 }));
+    assert.ok(text.includes('通过/失败切换 0 次'));
+    assert.ok(text.includes('另有 1 次执行内重试后才通过（结果带 flaky 标记）'));
+    assert.ok(text.includes('与跨执行切换同口径计入不稳定判定'));
+    assert.ok(text.includes('疑似不稳定（flaky）用例'));
+  });
+  it('omits the retry clause when there are no retry passes', () => {
+    assert.ok(!stabilitySummary(stabilityFixture()).includes('重试后才通过'));
+    assert.ok(!stabilitySummary(stabilityFixture({ retryPasses: 0 })).includes('重试后才通过'));
+  });
+  it('combines retry passes with contract-drift explanation', () => {
+    const text = stabilitySummary(stabilityFixture({ flips: 0, flaky: true, retryPasses: 2, contractFlips: 3 }));
+    assert.ok(text.includes('另有 2 次执行内重试后才通过'));
+    assert.ok(text.includes('另有 3 次通过/失败切换由环境契约切换解释'));
+    assert.ok(text.indexOf('重试后才通过') < text.indexOf('环境契约切换解释'));
+  });
 });
 
 describe('case stability window', () => {
@@ -1570,6 +1587,24 @@ describe('metrics: trend, calibration progress and flaky leaderboard', () => {
     );
     assert.deepEqual(board.map((item) => item.caseId), ['flaky2', 'flaky1', 'wobbly']);
     assert.equal(flakyLeaderboard({} as never).length, 0);
+  });
+  it('includes single-execution retry-pass cases and ranks by combined instability signals', () => {
+    const stat = (over: Partial<Record<string, unknown>>) => ({
+      executions: 4, passed: 3, failed: 1, passRate: 0.75, flips: 0, flaky: false,
+      recent: [], lastStatus: 'passed', lastRunId: 'r', ...over,
+    });
+    const board = flakyLeaderboard(
+      {
+        // 只执行过一次但靠重试才通过：旧口径被挡在榜外，新口径必须进榜且排最前。
+        retriedOnce: stat({ executions: 1, passed: 1, failed: 0, passRate: 1, retryPasses: 1, flaky: true }),
+        // 无翻转但重试通过 2 次：按 flips+retryPasses 合计排在单次业务翻转之前。
+        retriedTwice: stat({ retryPasses: 2, flaky: true }),
+        wobbly: stat({ flips: 1, passRate: 0.6 }),
+        stable: stat({}),
+      } as never,
+      3,
+    );
+    assert.deepEqual(board.map((item) => item.caseId), ['retriedTwice', 'retriedOnce', 'wobbly']);
   });
 });
 

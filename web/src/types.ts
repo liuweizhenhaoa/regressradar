@@ -572,6 +572,8 @@ export interface CaseStability {
   flaky: boolean;
   /** 契约漂移降权翻转次数：环境契约切换解释的通过/失败切换，不计入 flips/flaky；无降权时后端不下发。 */
   contractFlips?: number;
+  /** 执行内重试后通过的次数（result.flaky）：与跨执行翻转统一计入 flaky 判定；为 0 时后端不下发。 */
+  retryPasses?: number;
   recent: string[];
   lastStatus: string;
   lastRunId: string;

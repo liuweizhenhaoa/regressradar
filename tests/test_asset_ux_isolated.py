@@ -341,6 +341,20 @@ class AssetUX(unittest.TestCase):
         expect(side.get_by_text('近 7 天窗口', exact=False)).to_have_count(0)
         self.assertEqual(self.stability_queries[-1], 'limit=10')
 
+    def test_case_stability_retry_pass_unified_signal(self):
+        # G4-4：执行内重试后通过（retryPasses）与跨执行翻转统一口径——
+        # flips=0 也标 flaky，列表标签与侧栏摘要都解释重试通过来源。
+        self.stability_items['c1'] = dict(executions=2, passed=2, failed=0, passRate=1.0, flips=0, flaky=True,
+                                          retryPasses=1, recent=['passed', 'passed'], lastStatus='passed', lastRunId='r1')
+        self.go('/cases')
+        rows = self.main.locator('tbody tr')
+        expect(rows.first.get_by_text('不稳定 · 失败先复跑', exact=True)).to_be_visible()
+        rows.first.get_by_role('button', name='订单查询成功', exact=True).click()
+        side = self.main.locator('.md-side')
+        expect(side.get_by_text('另有 1 次执行内重试后才通过（结果带 flaky 标记），与跨执行切换同口径计入不稳定判定。',
+                                exact=False)).to_be_visible()
+        expect(side.get_by_text('疑似不稳定（flaky）用例', exact=False)).to_be_visible()
+
     def test_environment_probe_button_and_verified_badge(self):
         self.data['environments'] = [dict(id='e1', name='订单环境', systemId='s1', baseUrl='http://orders.test',
                                           variables={}, secretKeys=[], changeLog=[])]

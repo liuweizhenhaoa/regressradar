@@ -1606,6 +1606,11 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
         环境契约切换不是业务反复横跳，不应把用例误标 flaky。通过率与执行次数
         等原始统计不受降权影响；无降权时响应不带 contractFlips，契约保持原样。
 
+        重试通过口径打通：结果 flaky=True（本次执行内失败后重试通过，worker 标记）
+        计为 retryPasses，同样是不稳定信号——flaky = flips>=2 或 retryPasses>0。
+        跨执行翻转看不见「一次执行内先败后过」，两套口径在此统一进稳定性摘要；
+        无重试通过时响应不带 retryPasses，契约保持原样。
+
         可选 days（钳制 1–365）：改为按时间窗聚合窗口内全部已完成执行（忽略 limit），
         响应带 windowDays 而不带 limit；窗口按 finishedAt（缺失退回 createdAt）
         与当前 UTC 时间比较，把「当下稳不稳」与更早的历史翻转分开。
@@ -1640,17 +1645,19 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
                     if case_id in cases and status in ('passed', 'failed', 'error', 'blocked'):
                         drift = bool(entry.get('contractHint')) or (
                             status in ('failed', 'error') and is_environment_failure(entry))
-                        per_run[case_id] = (status, drift)
-            for case_id, (status, drift) in per_run.items():
-                history.setdefault(case_id, []).append((when, status, run['id'], drift))
+                        retry_pass = status == 'passed' and bool(entry.get('flaky'))
+                        per_run[case_id] = (status, drift, retry_pass)
+            for case_id, (status, drift, retry_pass) in per_run.items():
+                history.setdefault(case_id, []).append((when, status, run['id'], drift, retry_pass))
             if cutoff is None and considered >= window:
                 break
         items = {}
         for case_id, records in history.items():
             records.sort(key=lambda item: item[0])
-            statuses = [status for _, status, _, _ in records]
+            statuses = [status for _, status, _, _, _ in records]
             total = len(statuses)
             passed = statuses.count('passed')
+            retry_passes = sum(1 for record in records if record[4])
             flips = 0
             contract_flips = 0
             for before, after in zip(records, records[1:]):
@@ -1663,11 +1670,14 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
                 else:
                     flips += 1
             item = {'executions': total, 'passed': passed, 'failed': total - passed,
-                    'passRate': round(passed / total, 4), 'flips': flips, 'flaky': flips >= 2,
+                    'passRate': round(passed / total, 4), 'flips': flips,
+                    'flaky': flips >= 2 or retry_passes > 0,
                     'recent': statuses[-10:][::-1], 'lastStatus': statuses[-1],
                     'lastRunId': records[-1][2]}
             if contract_flips:
                 item['contractFlips'] = contract_flips
+            if retry_passes:
+                item['retryPasses'] = retry_passes
             item['quarantined'] = bool(cases.get(case_id, {}).get('quarantined'))
             items[case_id] = item
         if window_days is None:

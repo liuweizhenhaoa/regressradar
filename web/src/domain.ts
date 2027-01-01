@@ -737,11 +737,14 @@ export function runDiffSummary(diff: RunDiff): string {
 export function stabilitySummary(item: CaseStability): string {
   const rate = Math.round(item.passRate * 100);
   const base = `最近 ${item.executions} 次执行：通过 ${item.passed} 次（${rate}%），通过/失败切换 ${item.flips} 次`;
+  const retry = item.retryPasses
+    ? `另有 ${item.retryPasses} 次执行内重试后才通过（结果带 flaky 标记），与跨执行切换同口径计入不稳定判定。`
+    : '';
   const drift = item.contractFlips
     ? `另有 ${item.contractFlips} 次通过/失败切换由环境契约切换解释（结果带契约漂移诊断），已降权不计入切换次数与 flaky 判定。`
     : '';
-  if (item.flaky) return `${base}。${drift}结果反复横跳，疑似不稳定（flaky）用例：失败先复跑确认，再判定是否业务回归。`;
-  return `${base}。${drift}`;
+  if (item.flaky) return `${base}。${retry}${drift}结果反复横跳，疑似不稳定（flaky）用例：失败先复跑确认，再判定是否业务回归。`;
+  return `${base}。${retry}${drift}`;
 }
 // 稳定性统计窗口：默认按最近 N 次；时间窗把「当下稳不稳」与更早的历史翻转分开。
 export const stabilityWindows = [
@@ -1326,8 +1329,13 @@ export function flakyLeaderboard(
   limit = 8,
 ): { caseId: string; stat: CaseStability }[] {
   return Object.entries(items)
-    .filter(([, stat]) => stat.executions >= 2)
-    .sort((a, b) => Number(b[1].flaky) - Number(a[1].flaky) || b[1].flips - a[1].flips || a[1].passRate - b[1].passRate)
+    .filter(([, stat]) => stat.executions >= 2 || (stat.retryPasses ?? 0) > 0)
+    .sort(
+      (a, b) =>
+        Number(b[1].flaky) - Number(a[1].flaky) ||
+        b[1].flips + (b[1].retryPasses ?? 0) - (a[1].flips + (a[1].retryPasses ?? 0)) ||
+        a[1].passRate - b[1].passRate,
+    )
     .slice(0, limit)
     .map(([caseId, stat]) => ({ caseId, stat }));
 }

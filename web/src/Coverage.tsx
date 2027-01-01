@@ -700,7 +700,7 @@ export function CoveragePage() {
                     );
                   })()}
               </Panel>
-              <Panel title="不稳定用例榜" extra={<Badge>近 {days} 天 · 按翻转次数</Badge>}>
+              <Panel title="不稳定用例榜" extra={<Badge>近 {days} 天 · 按切换与重试通过</Badge>}>
                 {flakeError && <Alert>稳定性统计加载失败：{flakeError}</Alert>}
                 {!flakeError &&
                   (() => {
@@ -710,7 +710,7 @@ export function CoveragePage() {
                         <p className="muted text-sm">
                           {flakeRuns === 0
                             ? '窗口内暂无已完成执行，暂无稳定性排名。'
-                            : '窗口内没有执行 ≥ 2 次的用例，尚未形成稳定性榜单。'}
+                            : '窗口内没有执行 ≥ 2 次或重试后才通过的用例，尚未形成稳定性榜单。'}
                         </p>
                       );
                     }
@@ -746,6 +746,9 @@ export function CoveragePage() {
                                   <td>{Math.round(stat.passRate * 100)}%</td>
                                   <td>
                                     {stat.flips} 次
+                                    {stat.retryPasses ? (
+                                      <div className="cell-sub">另有 {stat.retryPasses} 次重试后通过（同口径计入）</div>
+                                    ) : null}
                                     {stat.contractFlips ? (
                                       <div className="cell-sub">另有 {stat.contractFlips} 次契约漂移已降权</div>
                                     ) : null}

@@ -343,3 +343,110 @@ def test_days_window_also_downweights_contract_flips(tmp_path):
         item = payload['items']['a']
         assert payload['windowDays'] == 7 and payload['runsConsidered'] == 4
         assert item['flips'] == 0 and item['flaky'] is False and item['contractFlips'] == 3
+
+def _retry_pass_result(case_id):
+    """worker 口径：执行内失败后重试通过，最终 passed 且带 flaky=True。"""
+    result = _result(case_id, 'passed')
+    result['flaky'] = True
+    result['attempts'] = [_result(case_id, 'failed'), _result(case_id, 'passed')]
+    return result
+
+
+def test_retry_pass_marks_flaky_without_cross_run_flips(tmp_path):
+    app, client = _app(tmp_path)
+    with client:
+        store = app.state.store
+        _seed_case(store, 'a')
+        # 两次都 passed（其中一次靠重试）：跨执行 flips=0，旧口径漏标；新口径 retryPasses 计入。
+        _seed_run(store, 'r1', 'passed', 1000.0, [_result('a', 'passed')], hours=2)
+        _seed_run(store, 'r2', 'passed', 2000.0, [_retry_pass_result('a')], hours=1)
+        item = client.get('/api/cases/stability').json()['items']['a']
+        assert item['flips'] == 0 and item['retryPasses'] == 1
+        assert item['flaky'] is True
+        # 原始统计不受影响：重试通过仍算 passed。
+        assert item['executions'] == 2 and item['passed'] == 2 and item['passRate'] == 1.0
+
+
+def test_single_execution_retry_pass_also_flags(tmp_path):
+    app, client = _app(tmp_path)
+    with client:
+        store = app.state.store
+        _seed_case(store, 'a')
+        _seed_run(store, 'r1', 'passed', 1000.0, [_retry_pass_result('a')], hours=1)
+        item = client.get('/api/cases/stability').json()['items']['a']
+        assert item['executions'] == 1 and item['flips'] == 0
+        assert item['retryPasses'] == 1 and item['flaky'] is True
+
+
+def test_no_retry_pass_keeps_payload_shape(tmp_path):
+    app, client = _app(tmp_path)
+    with client:
+        store = app.state.store
+        _seed_case(store, 'a')
+        # flaky=False 的普通通过结果不下发 retryPasses，契约保持原样。
+        plain = _result('a', 'passed')
+        plain['flaky'] = False
+        _seed_run(store, 'r1', 'passed', 1000.0, [plain], hours=2)
+        _seed_run(store, 'r2', 'failed', 2000.0, [_result('a', 'failed')], hours=1)
+        item = client.get('/api/cases/stability').json()['items']['a']
+        assert 'retryPasses' not in item
+        assert item['flips'] == 1 and item['flaky'] is False
+
+
+def test_failed_final_with_flaky_flag_not_counted_as_retry_pass(tmp_path):
+    app, client = _app(tmp_path)
+    with client:
+        store = app.state.store
+        _seed_case(store, 'a')
+        # 防御：只有「最终 passed」才算重试通过；失败结果即便误带 flaky 也不计。
+        odd = _result('a', 'failed')
+        odd['flaky'] = True
+        _seed_run(store, 'r1', 'failed', 1000.0, [odd], hours=2)
+        _seed_run(store, 'r2', 'passed', 2000.0, [_result('a', 'passed')], hours=1)
+        item = client.get('/api/cases/stability').json()['items']['a']
+        assert 'retryPasses' not in item
+        assert item['flips'] == 1 and item['flaky'] is False
+
+
+def test_scenario_step_retry_pass_counted_and_deduped_per_run(tmp_path):
+    app, client = _app(tmp_path)
+    with client:
+        store = app.state.store
+        _seed_case(store, 'a')
+        # 同一 run 内独立结果 + 场景步骤重复出现：按最后一条计，retryPasses 只记 1。
+        scenario = {'id': 'r-scenario', 'scenarioId': 's1', 'name': '场景', 'status': 'passed',
+                    'assertions': [], 'steps': [_retry_pass_result('a')]}
+        _seed_run(store, 'r1', 'passed', 1000.0, [_result('a', 'passed'), scenario], hours=1)
+        item = client.get('/api/cases/stability').json()['items']['a']
+        assert item['executions'] == 1 and item['retryPasses'] == 1 and item['flaky'] is True
+
+
+def test_days_window_counts_retry_passes(tmp_path):
+    app, client = _app(tmp_path)
+    with client:
+        store = app.state.store
+        _seed_case(store, 'a')
+        _seed_run(store, 'old', 'passed', 1000.0, [_retry_pass_result('a')], hours=24 * 20)
+        _seed_run(store, 'r1', 'passed', 2000.0, [_result('a', 'passed')], hours=24 * 3)
+        _seed_run(store, 'r2', 'passed', 3000.0, [_retry_pass_result('a')], hours=2)
+        payload = client.get('/api/cases/stability?days=7').json()
+        item = payload['items']['a']
+        assert payload['windowDays'] == 7 and payload['runsConsidered'] == 2
+        assert item['retryPasses'] == 1 and item['flaky'] is True and item['flips'] == 0
+        # 窗口外的重试通过不计入。
+        wide = client.get('/api/cases/stability?days=30').json()['items']['a']
+        assert wide['retryPasses'] == 2
+
+
+def test_retry_pass_and_contract_flips_coexist(tmp_path):
+    app, client = _app(tmp_path)
+    with client:
+        store = app.state.store
+        _seed_case(store, 'a')
+        # 契约漂移翻转照旧降权；重试通过独立计数并触发 flaky。
+        _seed_run(store, 'r1', 'passed', 1000.0, [_result('a', 'passed')], hours=3)
+        _seed_run(store, 'r2', 'failed', 2000.0, [_drift_result('a')], hours=2)
+        _seed_run(store, 'r3', 'passed', 3000.0, [_retry_pass_result('a')], hours=1)
+        item = client.get('/api/cases/stability').json()['items']['a']
+        assert item['flips'] == 0 and item['contractFlips'] == 2
+        assert item['retryPasses'] == 1 and item['flaky'] is True
