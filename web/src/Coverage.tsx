@@ -16,7 +16,7 @@ import {
   trendWindowStats,
 } from './domain';
 import type { CoverageStat } from './domain';
-import type { CaseStability, CoverageGaps, MetricsTrends } from './types';
+import type { CaseStability, CoverageGaps, MetricsTrends, RequirementCoverage } from './types';
 import { useData, useStore } from './store';
 import { CapabilitySide } from './Systems';
 import { Alert, Badge, Button, DetailSide, Empty, Loading, PageHeader, Panel, RailFacts, SelectField, useSelection } from './ui';
@@ -75,6 +75,24 @@ export function CoveragePage() {
   const [gaps, setGaps] = useState<CoverageGaps | null>(null);
   const [gapsError, setGapsError] = useState('');
   const [gapsOpen, setGapsOpen] = useState(false);
+  const [requirements, setRequirements] = useState<RequirementCoverage | null>(null);
+  const [reqError, setReqError] = useState('');
+  const reqFilter = params.get('req') || '';
+  useEffect(() => {
+    const controller = new AbortController();
+    setRequirements(null);
+    setReqError('');
+    api<RequirementCoverage>(`/coverage/requirements${systemId ? `?systemId=${encodeURIComponent(systemId)}` : ''}`, {
+      signal: controller.signal,
+    })
+      .then((next) => {
+        if (!controller.signal.aborted) setRequirements(next);
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) setReqError(errorMessage(err));
+      });
+    return () => controller.abort();
+  }, [systemId, data, tick]);
   useEffect(() => {
     const controller = new AbortController();
     setGaps(null);
@@ -756,6 +774,88 @@ export function CoveragePage() {
             </div>
           </>
         )}
+
+            <Panel
+              title="需求 / 单据覆盖矩阵"
+              extra={
+                <span className="muted text-sm">
+                  {requirements ? `${requirements.total} 个单据 · ${requirements.unassignedCount} 条用例未关联` : '按用例单据号汇总'}
+                </span>
+              }
+              padded={false}
+            >
+              <div className="panel-body stack">
+                <div className="toolbar">
+                  <input
+                    aria-label="按单据号筛选"
+                    placeholder="输入需求 / 单据号筛选，如 REQ-DEMO-001"
+                    value={reqFilter}
+                    onChange={(e) => update({ req: e.target.value })}
+                  />
+                  {reqFilter && (
+                    <Button variant="ghost small" onClick={() => update({ req: '' })}>
+                      清除筛选
+                    </Button>
+                  )}
+                </div>
+                {reqError && <Alert>需求覆盖统计加载失败：{reqError}</Alert>}
+                {!requirements && !reqError && <Loading text="正在汇总单据覆盖…" />}
+                {requirements && (() => {
+                  const items = requirements.items.filter((item) => !reqFilter || item.requirementKey.toLowerCase().includes(reqFilter.toLowerCase()));
+                  return items.length ? (
+                    <div className="table-scroll">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>需求 / 单据号</th>
+                            <th>用例数</th>
+                            <th>通过</th>
+                            <th>失败 / 阻塞</th>
+                            <th>未执行</th>
+                            <th>已执行覆盖率</th>
+                            <th>关联用例</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {items.map((item) => (
+                            <tr key={item.requirementKey}>
+                              <td className="mono">{item.requirementKey}</td>
+                              <td>{item.caseCount}</td>
+                              <td>{item.passed}</td>
+                              <td>
+                                {item.failed + item.blocked}
+                                {(item.failed > 0 || item.blocked > 0) && <Badge value="failed">需关注</Badge>}
+                              </td>
+                              <td>{item.unexecuted}</td>
+                              <td>{Math.round(item.coverageRate * 100)}%</td>
+                              <td>
+                                <details className="details">
+                                  <summary>查看 {item.cases.length} 条用例</summary>
+                                  <div className="details-content stack">
+                                    {item.cases.map((entry) => (
+                                      <div className="inline text-sm wrap" key={entry.caseId}>
+                                        <Link to={`/cases/${entry.caseId}`}>{entry.title}</Link>
+                                        <Badge value={entry.status === 'unexecuted' ? undefined : entry.status}>
+                                          {entry.status === 'unexecuted' ? '未执行' : entry.status}
+                                        </Badge>
+                                      </div>
+                                    ))}
+                                  </div>
+                                </details>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <p className="muted text-sm">
+                      {reqFilter ? '没有匹配该单据号的用例关联。' : '当前范围没有带需求 / 单据号的用例；可在用例编辑器的「需求 / 单据号」中补充。'}
+                    </p>
+                  );
+                })()}
+              </div>
+            </Panel>
       </div>
     </>
   );

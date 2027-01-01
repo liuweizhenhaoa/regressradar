@@ -8,6 +8,7 @@ import { CaseEditor } from './CaseEditor';
 import { QuickRun } from './QuickRun';
 import {
   automationLabel,
+  assertionBrief,
   assertionLabel,
   calibrationBatchBrief,
   overdueCalibrationNotice,
@@ -47,7 +48,7 @@ import {
   useBackToList,
   useSelection,
 } from './ui';
-import type { CalibrationBatch, CalibrationUndoResult, CaseAttention, CaseStability, CaseStabilityMeta, TestCase } from './types';
+import type { CalibrationBatch, CalibrationUndoResult, CaseAttention, CaseRevision, CaseStability, CaseStabilityMeta, TestCase } from './types';
 type LastRun = { runId: string; runName: string; status: string; at: string };
 export function CasesPage() {
   const data = useData();
@@ -387,7 +388,7 @@ export function CasesPage() {
         calibrationResult ||
         undoReport ||
         (latestBatch && latestBatch.status === 'active') ||
-        (attention && attention.overdueCount > 0)) && (
+        (attention && (attention.overdueCount > 0 || (attention.weakCount || 0) > 0))) && (
         <div className="banner" ref={noticeRef} tabIndex={-1} aria-label="用例操作反馈">
           {attention && attention.overdueCount > 0 && (
             <Alert
@@ -407,6 +408,16 @@ export function CasesPage() {
                   .map((item) => `${item.title}（${item.owner || '未指定责任人'} · ${item.ageDays} 天）`)
                   .join('、')}
                 {attention.overdueCount > 3 ? ` 等 ${attention.overdueCount} 条` : ''}
+              </span>
+            </Alert>
+          )}
+          {attention && (attention.weakCount || 0) > 0 && (
+            <Alert type="info">
+              断言过弱：{attention.weakCount || 0} 条已校准用例仅校验状态码或响应内容不足，建议补齐 JSON / 契约 / 数据库断言。
+              <span className="muted text-sm">
+                {' '}
+                {(attention.weakAssertions || []).slice(0, 3).map((item) => item.title).join('、')}
+                {(attention.weakCount || 0) > 3 ? ` 等 ${attention.weakCount} 条` : ''}
               </span>
             </Alert>
           )}
@@ -943,6 +954,7 @@ function CaseSide({
           items={[
             ['优先级', <Badge value={item.priority} />],
             ['责任人', item.owner ? item.owner : <span className="muted">未指定</span>],
+            ['需求 / 单据', item.requirementKey ? <Link to={`/coverage?req=${encodeURIComponent(item.requirementKey)}`}>{item.requirementKey}</Link> : <span className="muted">未关联</span>],
             ['类型', <Badge>{item.type}</Badge>],
             ['执行方式', <Badge>{automationLabel(item.automation)}</Badge>],
             ['断言 / 提取', `${item.assertions.length} / ${item.extract.length}`],
@@ -1073,6 +1085,14 @@ export function CaseDetail() {
   const [lastRunState, setLastRunState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [lastRunError, setLastRunError] = useState('');
   const [retry, setRetry] = useState(0);
+  const [revisions, setRevisions] = useState<CaseRevision[] | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    api<{ items: CaseRevision[] }>(`/cases/${id}/revisions`, { signal: controller.signal })
+      .then((r) => { if (!controller.signal.aborted) setRevisions(r.items); })
+      .catch(() => { if (!controller.signal.aborted) setRevisions([]); });
+    return () => controller.abort();
+  }, [id, data.cases]);
   useEffect(() => {
     const controller = new AbortController();
     setLastRunState('loading');
@@ -1235,11 +1255,7 @@ export function CaseDetail() {
                   {item.assertions.map((a, i) => (
                     <div className="assertion" key={i}>
                       <Badge>{assertionLabel(a.type === 'json' && a.op === 'ne' ? 'json≠' : a.type)}</Badge>
-                      <div className="wrap">
-                        <span className="mono">{a.path || '响应整体'}</span>
-                        <span className="muted">{a.op === 'ne' ? ' 期望不等于 ' : ' 期望 '}</span>
-                        <span className="mono">{typeof a.expected === 'string' ? a.expected : JSON.stringify(a.expected)}</span>
-                      </div>
+                      <span className="mono wrap">{assertionBrief(a)}</span>
                     </div>
                   ))}
                   <details className="details">
@@ -1274,6 +1290,36 @@ export function CaseDetail() {
               )}
             </Panel>
           </div>
+          <Panel title="变更历史" extra={revisions && revisions.length ? <Badge>{revisions.length} 次</Badge> : undefined}>
+            {revisions === null ? (
+              <p className="muted text-sm">载入中…</p>
+            ) : revisions.length === 0 ? (
+              <p className="muted text-sm">尚无字段变更记录。编辑并保存用例后会自动记录改动与断言放松情况。</p>
+            ) : (
+              <div className="stack">
+                {revisions.map((rev) => (
+                  <details className="details" key={rev.id}>
+                    <summary>
+                      {formatDate(rev.createdAt)} · {rev.actor}
+                      {rev.assertionRelaxed && <span className="text-danger"> · 断言放松</span>}
+                      <span className="details-count">{rev.changes.length} 个字段</span>
+                    </summary>
+                    <div className="details-content stack">
+                      {rev.assertionRelaxed && rev.relaxationReasons.length > 0 && (
+                        <Alert type="warning">断言放松：{rev.relaxationReasons.join('；')}</Alert>
+                      )}
+                      {rev.changes.map((change) => (
+                        <div className="text-sm wrap" key={change.field}>
+                          <strong>{change.field}</strong>：<span className="mono muted">{change.before}</span> →{' '}
+                          <span className="mono">{change.after}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </details>
+                ))}
+              </div>
+            )}
+          </Panel>
         </div>
         <div className="rail">
           <Panel title="用例概要">
@@ -1287,6 +1333,16 @@ export function CaseDetail() {
               <div>
                 <dt>责任人</dt>
                 <dd>{item.owner ? item.owner : <span className="muted">未指定</span>}</dd>
+              </div>
+              <div>
+                <dt>需求 / 单据</dt>
+                <dd>
+                  {item.requirementKey ? (
+                    <Link to={`/coverage?req=${encodeURIComponent(item.requirementKey)}`}>{item.requirementKey}</Link>
+                  ) : (
+                    <span className="muted">未关联</span>
+                  )}
+                </dd>
               </div>
               <div>
                 <dt>类型</dt>

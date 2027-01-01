@@ -6,6 +6,7 @@
 - 创建订单后由回归场景提取 orderId 再回查；
 - 轮询断言用异步演示接口（创建 3 秒后到达终态）验证 eventually；
 - 前置造数用例走「建单 → 查单 → 删单」闭环；契约用例整体校验响应 schema；
+- 数据库断言用例查询示例 SQLite 只读快照，验证落库状态；用例带需求单据号供覆盖矩阵演示；
 - 套件「示例 · 下单冒烟」一键发起。
 
 纯规划 + 直接落库；不覆盖同名示例：已存在 code=demo-mall 的系统时返回 409 提示。
@@ -71,6 +72,25 @@ def delete_demo_order(order_id):
     return 404, {'code': 40400, 'message': '订单不存在', 'data': None}
 
 
+def ensure_demo_db(data_dir):
+    """初始化示例只读 SQLite 快照库（服务 data_dir 下），幂等；返回文件路径。"""
+    import sqlite3
+    from pathlib import Path
+    path = Path(data_dir).resolve() / 'demo.sqlite3'
+    conn = sqlite3.connect(str(path))
+    try:
+        conn.execute('CREATE TABLE IF NOT EXISTS demo_orders ('
+                     'id TEXT PRIMARY KEY, sku TEXT NOT NULL, amount REAL NOT NULL, '
+                     'quantity INTEGER NOT NULL, status TEXT NOT NULL)')
+        for order_id, data in EXISTING_ORDER_IDS.items():
+            conn.execute('INSERT OR REPLACE INTO demo_orders VALUES (?, ?, ?, ?, ?)',
+                         (order_id, data['sku'], data['amount'], data['quantity'], data['status']))
+        conn.commit()
+    finally:
+        conn.close()
+    return path
+
+
 def demo_project(base_url):
     """返回待落库的示例项目定义；base_url 为内置演示接口所在服务地址。"""
     base_url = base_url.rstrip('/')
@@ -88,7 +108,7 @@ def demo_project(base_url):
         'environment': {'name': '示例环境（内置演示接口）', 'baseUrl': base_url, 'variables': {}},
         'cases': [
             {
-                'key': 'query-dataset', 'module': 'query', 'title': '查询订单（按入参展开）',
+                'key': 'query-dataset', 'module': 'query', 'title': '查询订单（按入参展开）', 'requirementKey': 'REQ-DEMO-001',
                 'owner': '示例', 'priority': 'P0',
                 'request': {'method': 'GET', 'url': '{{baseUrl}}/api/demo/orders/{{orderId}}'},
                 'assertions': [
@@ -105,7 +125,7 @@ def demo_project(base_url):
                 'expected': '两次都返回 200，data.id 存在且 data.status 为 PAID。',
             },
             {
-                'key': 'query-missing', 'module': 'query', 'title': '查询不存在的订单', 'priority': 'P1',
+                'key': 'query-missing', 'module': 'query', 'title': '查询不存在的订单', 'priority': 'P1', 'requirementKey': 'REQ-DEMO-001',
                 'request': {'method': 'GET', 'url': '{{baseUrl}}/api/demo/orders/9999'},
                 'assertions': [
                     {'type': 'status', 'expected': 404},
@@ -116,7 +136,7 @@ def demo_project(base_url):
                 'expected': '返回 404，业务码 40400，data 为 null。',
             },
             {
-                'key': 'create-order', 'module': 'create', 'title': '创建订单', 'priority': 'P0',
+                'key': 'create-order', 'module': 'create', 'title': '创建订单', 'priority': 'P0', 'requirementKey': 'REQ-DEMO-002',
                 'request': {'method': 'POST', 'url': '{{baseUrl}}/api/demo/orders',
                             'headers': {'Content-Type': 'application/json'},
                             'body': '{"sku": "SKU-DEMO", "quantity": 2}'},
@@ -129,7 +149,7 @@ def demo_project(base_url):
                 'expected': '返回 201，生成 D 开头的单号，状态 CREATED。',
             },
             {
-                'key': 'query-by-id', 'module': 'query', 'title': '按单号回查订单', 'priority': 'P1',
+                'key': 'query-by-id', 'module': 'query', 'title': '按单号回查订单', 'priority': 'P1', 'requirementKey': 'REQ-DEMO-001',
                 'request': {'method': 'GET', 'url': '{{baseUrl}}/api/demo/orders/{{orderId}}'},
                 'assertions': [
                     {'type': 'status', 'expected': 200},
@@ -139,7 +159,7 @@ def demo_project(base_url):
                 'expected': '返回 200，data.id 存在。',
             },
             {
-                'key': 'query-async-eventually', 'module': 'query', 'title': '查询异步订单（轮询断言）', 'priority': 'P1',
+                'key': 'query-async-eventually', 'module': 'query', 'title': '查询异步订单（轮询断言）', 'priority': 'P1', 'requirementKey': 'REQ-DEMO-001',
                 'request': {'method': 'GET', 'url': '{{baseUrl}}/api/demo/orders-async/DA{{$timestamp}}'},
                 'assertions': [
                     {'type': 'status', 'expected': 200},
@@ -150,7 +170,7 @@ def demo_project(base_url):
                 'expected': '轮询窗口（最长 10 秒、间隔 1 秒）内 data.status 变为 SUCCESS。',
             },
             {
-                'key': 'setup-teardown', 'module': 'create', 'title': '前置造数 · 查单 · 后置清理', 'priority': 'P1',
+                'key': 'setup-teardown', 'module': 'create', 'title': '前置造数 · 查单 · 后置清理', 'priority': 'P1', 'requirementKey': 'REQ-DEMO-002',
                 'request': {'method': 'GET', 'url': '{{baseUrl}}/api/demo/orders/{{orderId}}'},
                 'setup': [
                     {'request': {'method': 'POST', 'url': '{{baseUrl}}/api/demo/orders',
@@ -169,7 +189,7 @@ def demo_project(base_url):
                 'expected': '前置 201，主请求 200 且 data.id 存在，后置清理返回 deleted=true。',
             },
             {
-                'key': 'query-contract', 'module': 'query', 'title': '查询订单 · 契约校验（schema 断言）', 'priority': 'P1',
+                'key': 'query-contract', 'module': 'query', 'title': '查询订单 · 契约校验（schema 断言）', 'priority': 'P1', 'requirementKey': 'REQ-DEMO-001',
                 'request': {'method': 'GET', 'url': '{{baseUrl}}/api/demo/orders/1001'},
                 'assertions': [
                     {'type': 'status', 'expected': 200},
@@ -189,6 +209,17 @@ def demo_project(base_url):
                 'steps': 'GET /api/demo/orders/1001，响应体整体按契约 schema 校验。',
                 'expected': '契约校验通过：code/message/data 必填且类型正确，data 内字段齐备。',
             },
+            {
+                'key': 'query-db-assertion', 'module': 'query', 'title': '查询订单 · 数据库落库断言', 'priority': 'P1', 'requirementKey': 'REQ-DEMO-001',
+                'request': {'method': 'GET', 'url': '{{baseUrl}}/api/demo/orders/1001'},
+                'assertions': [
+                    {'type': 'status', 'expected': 200},
+                    {'type': 'sql', 'connection': 'demo', 'sql': "SELECT status FROM demo_orders WHERE id = '1001'",
+                     'expected': 'PAID'},
+                ],
+                'steps': 'GET /api/demo/orders/1001 后，只读查询示例库 demo_orders 核对落库状态。',
+                'expected': '接口返回 200，库中 1001 订单状态为 PAID。',
+            },
         ],
         'scenario': {'name': '下单并回查', 'description': '创建订单 → 提取 orderId → 回查订单详情',
                      'priority': 'P0'},
@@ -199,9 +230,10 @@ def demo_project(base_url):
     }
 
 
-def apply_demo_project(store, base_url):
+def apply_demo_project(store, base_url, data_dir=None):
     """把示例项目写入工作区，返回创建摘要（各资产 id 与数量）。"""
     project = demo_project(base_url)
+    demo_db = ensure_demo_db(data_dir or store.config.data_dir)
     existing = next((item for item in store.list('systems') if item.get('code') == project['code']), None)
     if existing:
         raise ValueError('示例项目「%s」已存在（系统：%s），无需重复载入。' % (project['name'], existing['name']))
@@ -220,14 +252,16 @@ def apply_demo_project(store, base_url):
         })
     environment = store.put('environments', {
         'name': project['environment']['name'], 'systemId': system['id'],
-        'baseUrl': project['environment']['baseUrl'], 'variables': {}, 'secrets': {},
+        'baseUrl': project['environment']['baseUrl'], 'variables': {},
+        'secrets': {'db.demo': 'sqlite:///' + str(demo_db)},
     })
     cases = {}
     for case in project['cases']:
         payload = {
             'title': case['title'], 'systemId': system['id'], 'moduleId': modules[case['module']]['id'],
             'type': 'API', 'priority': case['priority'], 'owner': case.get('owner') or '',
-            'tags': [DEMO_TAG], 'steps': case.get('steps', ''), 'expected': case.get('expected', ''),
+            'tags': [DEMO_TAG], 'requirementKey': case.get('requirementKey', ''),
+            'steps': case.get('steps', ''), 'expected': case.get('expected', ''),
             'automation': 'http', 'request': {'method': 'GET', 'url': '', 'headers': {}, 'body': '', 'timeout': 30, **case['request']},
             'assertions': case['assertions'], 'extract': [], 'browserSteps': [],
             'datasets': case.get('datasets', []),

@@ -113,6 +113,12 @@ function AssertionDetail({ assertion }: { assertion: ResultAssertion }) {
           )}
         </p>
       )}
+      {assertion.sql && (
+        <p className="text-sm muted wrap">
+          只读查询 <code>{assertion.sql}</code>
+          {assertion.query && ` · 返回 ${assertion.query.rowCount} 行 / ${assertion.query.columns.length} 列 · ${assertion.query.elapsedMs}ms`}
+        </p>
+      )}
       {typeof assertion.attempts === 'number' && (
         <p className="text-sm muted">共发起 {assertion.attempts} 次请求（时间窗内轮询）</p>
       )}

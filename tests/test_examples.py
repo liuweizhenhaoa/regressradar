@@ -34,7 +34,7 @@ def test_demo_project_loads_and_is_idempotent(tmp_path):
         loaded = client.post('/api/examples/demo')
         assert loaded.status_code == 200, loaded.text
         result = loaded.json()
-        assert result['counts'] == {'modules': 2, 'cases': 7, 'scenarios': 1, 'suites': 1, 'environments': 1}
+        assert result['counts'] == {'modules': 2, 'cases': 8, 'scenarios': 1, 'suites': 1, 'environments': 1}
         assert result['environmentBaseUrl'] == 'http://127.0.0.1:8765'
         again = client.post('/api/examples/demo')
         assert again.status_code == 409 and '已存在' in again.json()['detail']
@@ -42,7 +42,11 @@ def test_demo_project_loads_and_is_idempotent(tmp_path):
         system = next(item for item in bootstrap['systems'] if item['code'] == 'demo-mall')
         assert system['name'] == '示例 · 商城订单'
         cases = [item for item in bootstrap['cases'] if item['systemId'] == system['id']]
-        assert len(cases) == 7 and all(item['tags'] == ['示例'] for item in cases)
+        assert len(cases) == 8 and all(item['tags'] == ['示例'] for item in cases)
+        assert any(item['title'].endswith('数据库落库断言') for item in cases)
+        assert {item['requirementKey'] for item in cases} == {'REQ-DEMO-001', 'REQ-DEMO-002'}
+        env_public = client.get('/api/environments/%s' % result['environmentId']).json()
+        assert 'sqlite:///' not in str(env_public) and 'db.demo' in str(env_public)
         dataset_case = next(item for item in cases if '按入参展开' in item['title'])
         assert [row['label'] for row in dataset_case['datasets']] == ['普通订单', '大额订单']
         assert dataset_case['datasets'][0]['values'] == {'orderId': '1001'}

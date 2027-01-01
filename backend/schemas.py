@@ -118,7 +118,7 @@ warnings.filterwarnings('ignore', message=r'.*Field name "schema" in "AssertionI
 
 
 class AssertionInput(Input):
-    type: Literal['status', 'json', 'contains', 'duration', 'eventually', 'schema']
+    type: Literal['status', 'json', 'contains', 'duration', 'eventually', 'schema', 'sql']
     path: Optional[str] = None
     expected: Any = None
     # eq/ne：等于 / 不等于（原语义）；exists / type / in / gte / lte / matches：
@@ -136,11 +136,14 @@ class AssertionInput(Input):
     schema: Optional[Dict[str, Any]] = None
     docId: Optional[Identifier] = None
     operationKey: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)]] = None
+    # 数据库断言（sql）：read-only SELECT 查询，连接取环境密钥 db.<connection>。
+    sql: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]] = None
+    connection: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=80)]] = None
 
     @model_validator(mode='after')
     def op_only_for_json(self):
-        if self.op != 'eq' and self.type != 'json':
-            raise ValueError('只有 JSON 断言支持 ne（不等于）比较及 exists/type/in/gte/lte/matches 操作符。')
+        if self.op != 'eq' and self.type not in ('json', 'sql'):
+            raise ValueError('只有 JSON 断言支持 ne（不等于）比较及 exists/type/in/gte/lte/matches 操作符；数据库断言同样支持。')
         return self
 
     @model_validator(mode='after')
@@ -176,6 +179,18 @@ class AssertionInput(Input):
         return self
 
     @model_validator(mode='after')
+    def sql_shape(self):
+        if self.type != 'sql':
+            return self
+        from backend.sql_assertion import connection_key, validate_sql
+        problem = validate_sql(self.sql)
+        if problem:
+            raise ValueError(problem)
+        if not connection_key(self.connection or ''):
+            raise ValueError('数据库断言需要配置连接名（如 demo，对应环境密钥 db.demo；只允许字母、数字、下划线或连字符，最多 60 字符）。')
+        return self
+
+    @model_validator(mode='after')
     def new_types_no_expected(self):
         if self.type == 'eventually' and self.expected is not None:
             raise ValueError('轮询断言本身不带 expected；期望值写在子断言里。')
@@ -185,7 +200,7 @@ class AssertionInput(Input):
 
     @model_validator(mode='after')
     def op_expected_shape(self):
-        if self.type != 'json':
+        if self.type not in ('json', 'sql'):
             return self
         expected = self.expected
         if self.op == 'exists' and not isinstance(expected, bool):
@@ -281,6 +296,7 @@ class CaseInput(Entity):
     priority: Priority = 'P1'
     # 用例责任人（工号 / 姓名，非鉴权身份）：用于过期未校准提醒与后续分派追踪。
     owner: Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)] = ''
+    requirementKey: Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)] = ''
     tags: List[str] = Field(default_factory=list)
     steps: str = ''
     expected: str = ''
@@ -307,6 +323,8 @@ class CaseInput(Entity):
             raise ValueError('前置造数 / 后置清理仅支持 HTTP 执行方式。')
         if any(item.type == 'eventually' for item in self.assertions) and self.automation not in ('http', 'manual'):
             raise ValueError('轮询断言（eventually）仅支持 HTTP 执行方式。')
+        if any(item.type == 'sql' for item in self.assertions) and self.automation not in ('http', 'manual'):
+            raise ValueError('数据库断言（sql）仅支持 HTTP 执行方式。')
         return self
 
 
@@ -509,6 +527,35 @@ class DefectChannelInput(Input):
     issueType: Annotated[str, StringConstraints(strip_whitespace=True, max_length=50)] = ''
     token: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]] = None
     enabled: bool = True
+
+
+class ReportSubscriptionInput(Input):
+    """套件报告推送订阅：webhook 或 email；token 为 None 表示沿用已存令牌。"""
+    name: Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)] = ''
+    suiteId: OptionalIdentifier = None
+    kind: Literal['webhook', 'email'] = 'webhook'
+    target: Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)] = ''
+    token: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]] = None
+    onResult: Literal['always', 'failed', 'success'] = 'always'
+    enabled: bool = True
+
+    @model_validator(mode='after')
+    def valid_target(self):
+        from backend.notifications import validate_target
+        if self.target:
+            validate_target(self.kind, self.target)
+        return self
+
+
+class SmtpSettingsInput(Input):
+    """邮件推送的 SMTP 配置；password 为 None 表示沿用已存密码。"""
+    host: Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)] = ''
+    port: int = Field(default=465, ge=1, le=65535, strict=True)
+    user: Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)] = ''
+    password: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)]] = None
+    fromAddr: Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)] = ''
+    useTls: bool = True
+    enabled: bool = False
 
 
 class DefectCreateInput(Input):

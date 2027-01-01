@@ -1,11 +1,12 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Clock, ListChecks, Pencil, Play, Plus } from 'lucide-react';
+import { api } from './api';
 import { errorMessage } from './domain';
 import { patrolSummary, suitePurposeHint, suitePurposeLabel, suiteRunSummary } from './domain';
 import { useAction, useData, useStore } from './store';
 import { Alert, Button, DeleteButton, Empty, Field, Modal, PageHeader, Panel, SelectField, TextArea, TextField, statusLabel } from './ui';
-import type { RunSummary, TestSuite } from './types';
+import type { ReportSubscription, ReportSubscriptionsResponse, RunSummary, TestSuite } from './types';
 
 const PURPOSE_OPTIONS = [
   { id: 'smoke', name: '冒烟集 · 合并前必跑' },
@@ -29,6 +30,14 @@ export function SuitesPage() {
   const [query, setQuery] = useState('');
   const [purpose, setPurpose] = useState('');
   const [runningId, setRunningId] = useState('');
+  const [subs, setSubs] = useState<ReportSubscription[]>([]);
+  useEffect(() => {
+    const controller = new AbortController();
+    api<ReportSubscriptionsResponse>('/report-subscriptions', { signal: controller.signal })
+      .then((r) => { if (!controller.signal.aborted) setSubs(r.items); })
+      .catch(() => { if (!controller.signal.aborted) setSubs([]); });
+    return () => controller.abort();
+  }, [data.runCounts.total]);
   const suites = data.suites || [];
   const filtered = useMemo(() => {
     const keyword = query.trim().toLowerCase();
@@ -114,6 +123,7 @@ export function SuitesPage() {
                   <th>执行环境</th>
                   <th>执行策略</th>
                   <th>定时巡检</th>
+                  <th>报告推送</th>
                   <th>最近执行</th>
                   <th>操作</th>
                 </tr>
@@ -160,6 +170,16 @@ export function SuitesPage() {
                         )}
                       </td>
                       <td>
+                        {(() => {
+                          const bound = subs.filter((sub) => sub.enabled && (sub.suiteId === suite.id || !sub.suiteId));
+                          return bound.length ? (
+                            <Link to="/settings">{bound.length} 个订阅</Link>
+                          ) : (
+                            <Link to="/settings" className="muted text-sm">配置推送</Link>
+                          );
+                        })()}
+                      </td>
+                      <td>
                         {latest ? (
                           <>
                             <Link to={`/runs/${latest.id}`}>{statusLabel(latest.status)}</Link>
@@ -197,15 +217,31 @@ export function SuitesPage() {
         <SuiteEditor
           suite={editing === 'new' ? null : editing}
           onClose={() => setEditing(null)}
+          onSaved={() => {
+            void api<ReportSubscriptionsResponse>('/report-subscriptions').then((r) => setSubs(r.items)).catch(() => {});
+          }}
         />
       )}
     </>
   );
 }
 
-function SuiteEditor({ suite, onClose }: { suite: TestSuite | null; onClose: () => void }) {
+function SuiteEditor({ suite, onClose, onSaved }: { suite: TestSuite | null; onClose: () => void; onSaved?: () => void }) {
   const data = useData();
   const { save } = useStore();
+  const [subs, setSubs] = useState<ReportSubscription[]>([]);
+  const [boundSubs, setBoundSubs] = useState<string[]>([]);
+  useEffect(() => {
+    const controller = new AbortController();
+    api<ReportSubscriptionsResponse>('/report-subscriptions', { signal: controller.signal })
+      .then((r) => {
+        if (controller.signal.aborted) return;
+        setSubs(r.items);
+        if (suite) setBoundSubs(r.items.filter((item) => item.suiteId === suite.id).map((item) => item.id));
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [suite?.id]);
   const [name, setName] = useState(suite?.name || '');
   const [purpose, setPurpose] = useState(suite?.purpose || 'smoke');
   const [systemId, setSystemId] = useState(suite?.systemId || '');
@@ -258,7 +294,7 @@ function SuiteEditor({ suite, onClose }: { suite: TestSuite | null; onClose: () 
     setBusy(true);
     setError('');
     try {
-      await save('suites', {
+      const saved = await save('suites', {
         name: name.trim(),
         purpose,
         systemId,
@@ -271,6 +307,19 @@ function SuiteEditor({ suite, onClose }: { suite: TestSuite | null; onClose: () 
         failFast,
         schedule: { enabled: scheduleEnabled, intervalMinutes: clampInt(intervalMinutes, 5, 1440, 60) },
       }, suite?.id);
+      const suiteId = (saved as { id?: string } | undefined)?.id || suite?.id;
+      if (suiteId) {
+        for (const sub of subs) {
+          const shouldBind = boundSubs.includes(sub.id);
+          if (shouldBind === (sub.suiteId === suiteId)) continue;
+          await api(`/report-subscriptions/${sub.id}`, {
+            method: 'PUT',
+            body: { name: sub.name, kind: sub.kind, target: sub.target,
+                    suiteId: shouldBind ? suiteId : undefined, onResult: sub.onResult, enabled: sub.enabled },
+          });
+        }
+      }
+      onSaved?.();
       onClose();
     } catch (err) {
       setError(errorMessage(err));
@@ -375,6 +424,24 @@ function SuiteEditor({ suite, onClose }: { suite: TestSuite | null; onClose: () 
             />
           )}
         </Field>
+        {subs.length > 0 && (
+          <Field label="报告推送订阅" hint="勾选绑定到本套件；保存套件时同步绑定关系，也可到「工作区设置」新建订阅">
+            <div className="check-list" role="group" aria-label="套件报告推送订阅">
+              {subs.map((sub) => (
+                <label className="check" key={sub.id}>
+                  <input
+                    type="checkbox"
+                    checked={boundSubs.includes(sub.id)}
+                    onChange={() => setBoundSubs((prev) => prev.includes(sub.id) ? prev.filter((id) => id !== sub.id) : [...prev, sub.id])}
+                  />
+                  <span>{sub.name}</span>
+                  <span className="tag">{sub.kind === 'email' ? '邮件' : 'Webhook'}</span>
+                  <span className="muted text-sm">{sub.target}</span>
+                </label>
+              ))}
+            </div>
+          </Field>
+        )}
         {suite && (
           <p className="text-sm muted">
             当前巡检状态：{patrolSummary(suite)}

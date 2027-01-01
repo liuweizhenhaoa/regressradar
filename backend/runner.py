@@ -5,6 +5,7 @@ Newman's script sandbox is not a security boundary for malicious collections.
 
 import asyncio
 import contextlib
+from contextvars import ContextVar
 import copy
 from datetime import datetime, timezone
 import hashlib
@@ -45,6 +46,9 @@ def _log(result, message):
 
 
 BATCH_HEADER = 'X-Trade-Batch'
+# 只读数据库断言的执行上下文（环境密钥、数据目录），用 ContextVar 避免污染
+# 模板变量作用域，且在并发任务之间隔离。
+_SQL_CONTEXT = ContextVar('radar_sql_context', default=None)
 
 
 def _scope(environment, variables, run_batch_no=None):
@@ -271,6 +275,27 @@ def _json_member(actual, expected):
     return False
 
 
+def _compare_member(actual, operator, expected):
+    """JSON 与只读数据库断言共用的取值比较算子。"""
+    if operator == 'eq':
+        return actual == expected
+    if operator == 'ne':
+        return actual != expected
+    if operator == 'exists':
+        return (actual is not None) == bool(expected)
+    if operator == 'type':
+        return _json_type_match(actual, expected)
+    if operator == 'in':
+        return _json_member(actual, expected)
+    if operator == 'gte':
+        return isinstance(actual, (int, float)) and not isinstance(actual, bool) and actual >= expected
+    if operator == 'lte':
+        return isinstance(actual, (int, float)) and not isinstance(actual, bool) and actual <= expected
+    if operator == 'matches':
+        return isinstance(actual, str) and re.search(expected, actual) is not None
+    raise ValueError('不支持的断言操作符：' + str(operator))
+
+
 def _assert_response(result, assertions, scope, default=True):
     response = result.get('response')
     if not response:
@@ -292,12 +317,12 @@ def _assert_response(result, assertions, scope, default=True):
             # 轮询断言由 _http 的轮询循环按时间窗重发请求后自行落结果；这里跳过，
             # 避免把窗口内某一次的响应当成最终判定。非 HTTP 执行器在 execute_case 拦截。
             continue
-        if operator == 'eq':
-            name = kind + ': ' + str(assertion['path']) if kind == 'json' and assertion.get('path') else kind
+        if kind in ('json', 'sql') and assertion.get('path'):
+            name = kind + (OP_SYMBOLS.get(operator, '') if kind == 'json' else '') + ': ' + str(assertion['path'])
         elif kind == 'json':
-            name = 'json' + OP_SYMBOLS.get(operator, '') + (': ' + str(assertion['path']) if assertion.get('path') else '')
+            name = 'json' + OP_SYMBOLS.get(operator, '')
         else:
-            name = kind + ': ' + str(assertion['path']) if assertion.get('path') else kind
+            name = kind
         entry = {'name': name, 'passed': False}
         actual = None  # schema / eventually 等断言不产生单一 actual，失败摘要里由 entry 自带明细。
         try:
@@ -324,24 +349,7 @@ def _assert_response(result, assertions, scope, default=True):
                     entry['actual'] = actual
                 else:
                     actual = _json_path(data, assertion.get('path', '$'))
-                    if operator == 'eq':
-                        passed = actual == expected
-                    elif operator == 'ne':
-                        passed = actual != expected
-                    elif operator == 'type':
-                        passed = _json_type_match(actual, expected)
-                    elif operator == 'in':
-                        passed = _json_member(actual, expected)
-                    elif operator == 'gte':
-                        passed = (isinstance(actual, (int, float)) and not isinstance(actual, bool)
-                                  and actual >= expected)
-                    elif operator == 'lte':
-                        passed = (isinstance(actual, (int, float)) and not isinstance(actual, bool)
-                                  and actual <= expected)
-                    elif operator == 'matches':
-                        passed = isinstance(actual, str) and re.search(expected, actual) is not None
-                    else:
-                        raise ValueError('不支持的断言操作符：' + str(operator))
+                    passed = _compare_member(actual, operator, expected)
                     entry['actual'] = actual
             elif kind == 'schema':
                 schema_spec = assertion.get('schema')
@@ -352,6 +360,18 @@ def _assert_response(result, assertions, scope, default=True):
                 passed = not violations
                 entry['violations'] = violations[:10]
                 entry['actual'] = ('契约违反 %d 处' % len(violations)) if violations else '契约校验通过'
+            elif kind == 'sql':
+                from backend.sql_assertion import query_value
+                from .config import Config
+                sql_text = _resolve(assertion.get('sql'), scope)
+                scoped = dict(scope)
+                scoped['_sql_text'] = sql_text
+                entry['sql'] = str(assertion.get('sql') or '')[:500]
+                env_ctx, data_dir = _SQL_CONTEXT.get() or ({}, Config.from_env().data_dir)
+                actual, meta = query_value(assertion, scoped, env_ctx, data_dir)
+                passed = _compare_member(actual, operator, expected)
+                entry['actual'] = actual
+                entry['query'] = meta
             elif kind == 'duration':
                 actual = response.get('elapsedMs')
                 low, high = expected
@@ -381,7 +401,7 @@ def _assert_response(result, assertions, scope, default=True):
 def _assertion_failure_message(kind, operator, expected, actual, entry):
     if kind == 'schema':
         return '契约校验未通过：%s' % summarize_violations(entry.get('violations') or [])
-    if kind == 'json':
+    if kind in ('json', 'sql'):
         path = entry['name'].split(': ', 1)[1] if ': ' in entry['name'] else ''
         if operator == 'exists':
             if expected:
@@ -837,6 +857,8 @@ async def execute_case(case: dict, environment: dict, collection: Optional[dict]
                        variable_overrides: Optional[dict] = None,
                        run_batch_no: Optional[str] = None) -> dict:
     """Execute a case; variable_overrides identifies explicit values in combined variables."""
+    from .config import Config
+    sql_token = _SQL_CONTEXT.set((environment, Config.from_env().data_dir))
     start = time.monotonic()
     result = {'status': 'passed', 'durationMs': 0, 'assertions': [], 'logs': [], 'variables': {}}
     try:
@@ -847,6 +869,7 @@ async def execute_case(case: dict, environment: dict, collection: Optional[dict]
             reason = '环境缺少变量 %s，按 skipWhen 跳过' % '、'.join(missing)
             result.update(status='skipped', skipReason=reason, durationMs=0)
             _log(result, reason)
+            _SQL_CONTEXT.reset(sql_token)
             return result
         automation = str(case.get('automation') or '').lower()
         if str(case.get('type') or '').upper() in ('MANUAL', 'UNIT') or automation not in ('http', 'postman', 'browser'):
@@ -898,4 +921,5 @@ async def execute_case(case: dict, environment: dict, collection: Optional[dict]
         message = str(exc) or type(exc).__name__
         result.update(status='error', error=message[:MAX_LOG_LENGTH])
     result['durationMs'] = round((time.monotonic() - start) * 1000, 2)
+    _SQL_CONTEXT.reset(sql_token)
     return result

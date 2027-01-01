@@ -49,7 +49,7 @@ export interface EnvironmentProbe {
 }
 export type AssertionOp = 'eq' | 'ne' | 'exists' | 'type' | 'in' | 'gte' | 'lte' | 'matches';
 export interface Assertion {
-  type: 'status' | 'json' | 'contains' | 'duration' | 'eventually' | 'schema';
+  type: 'status' | 'json' | 'contains' | 'duration' | 'eventually' | 'schema' | 'sql';
   path?: string;
   /** 轮询断言与契约断言不带 expected：期望值分别写在子断言与 schema 里。 */
   expected?: unknown;
@@ -62,6 +62,9 @@ export interface Assertion {
   // 轮询断言的子断言；契约断言的 schema 是轻量 JSON Schema 子集对象。
   assertions?: Assertion[];
   schema?: Record<string, unknown>;
+  // 数据库断言（sql）：只读 SELECT 查询，连接取环境密钥 db.<connection>。
+  sql?: string;
+  connection?: string;
 }
 export interface AssertionSuggestionGroupItem {
   index: number;
@@ -142,6 +145,8 @@ export interface TestCase {
   priority: Priority;
   /** 用例责任人（工号 / 姓名，非鉴权身份）；旧记录可能缺省。 */
   owner?: string;
+  /** 需求 / 单据号：覆盖看板按此字段产出需求覆盖矩阵。 */
+  requirementKey?: string;
   tags: string[];
   steps: string;
   expected: string;
@@ -273,6 +278,9 @@ export interface ResultAssertion {
   sub?: ResultAssertion[];
   /** 契约断言：全部违反点（路径 + 原因）。 */
   violations?: string[];
+  /** 数据库断言：只读查询的 SQL 模板与执行摘要。 */
+  sql?: string;
+  query?: { columns: string[]; rowCount: number; elapsedMs: number };
 }
 export interface Result {
   id: string;
@@ -393,6 +401,94 @@ export interface OverdueSkeletonCase {
   ageDays: number;
   createdAt: string;
 }
+export interface WeakAssertionCase {
+  caseId: string;
+  title: string;
+  owner: string;
+  systemId: string;
+  moduleId?: string;
+  priority: Priority;
+  score: number;
+  summary: string;
+  reasons: string[];
+}
+export interface CaseRevisionChange {
+  field: string;
+  before: string;
+  after: string;
+}
+export interface CaseRevision {
+  id: string;
+  caseId: string;
+  caseTitle: string;
+  action: string;
+  actor: string;
+  changes: CaseRevisionChange[];
+  assertionRelaxed: boolean;
+  relaxationReasons: string[];
+  createdAt: string;
+}
+export interface ReportSubscription {
+  id: string;
+  name: string;
+  suiteId: string;
+  suiteName: string;
+  kind: 'webhook' | 'email';
+  target: string;
+  onResult: 'always' | 'failed' | 'success';
+  enabled: boolean;
+  hasToken: boolean;
+  configured: boolean;
+  lastReceipt?: { ok: boolean; delivered?: string; message: string; at: string; statusCode?: number | null } | null;
+  createdAt?: string;
+  updatedAt?: string;
+}
+export interface NotificationDelivery {
+  id: string;
+  subscriptionId: string;
+  subscriptionName: string;
+  kind: string;
+  target: string;
+  suiteId: string;
+  runId: string;
+  status: string;
+  subject: string;
+  body: string;
+  receipt: { ok: boolean; delivered?: string; message: string; at: string; statusCode?: number | null };
+  at: string;
+}
+export interface SmtpSettings {
+  host: string;
+  port: number;
+  user: string;
+  fromAddr: string;
+  useTls: boolean;
+  enabled: boolean;
+  hasPassword: boolean;
+}
+export interface ReportSubscriptionsResponse {
+  items: ReportSubscription[];
+  deliveries: NotificationDelivery[];
+  smtp: SmtpSettings;
+  onResultLabels: Record<string, string>;
+}
+export interface RequirementCoverageItem {
+  requirementKey: string;
+  caseCount: number;
+  passed: number;
+  failed: number;
+  blocked: number;
+  unexecuted: number;
+  coverageRate: number;
+  cases: { caseId: string; title: string; priority: Priority; status: string; lastRunAt?: string }[];
+}
+export interface RequirementCoverage {
+  total: number;
+  unassignedCount: number;
+  items: RequirementCoverageItem[];
+  systemId: string | null;
+  q: string;
+}
 export interface CaseAttention {
   staleDays: number;
   total: number;
@@ -401,6 +497,8 @@ export interface CaseAttention {
   calibrationProgress: number | null;
   overdueCount: number;
   overdue: OverdueSkeletonCase[];
+  weakCount?: number;
+  weakAssertions?: WeakAssertionCase[];
   ownerless: number;
   maxOverdueDays: number;
 }

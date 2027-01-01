@@ -56,10 +56,16 @@ function AssertionRows({
   invalidInputs: Record<number, string>;
   onInvalidInputsChange: (v: Record<number, string>) => void;
 }) {
-  const rows = parseRows<Assertion>(value);
-  if (!rows) return <Alert type="warning">断言 JSON 当前无法解析为结构化行，请直接编辑下方 JSON。</Alert>;
-  const commit = (next: Assertion[]) => onChange(pretty(next));
-  const patchRow = (i: number, next: Assertion) => commit(rows.map((r, n) => (n === i ? next : r)));
+  const parsedRows = parseRows<Assertion>(value);
+  const rowsRef = useRef<Assertion[]>(parsedRows || []);
+  if (parsedRows) rowsRef.current = parsedRows;
+  if (!parsedRows) return <Alert type="warning">断言 JSON 当前无法解析为结构化行，请直接编辑下方 JSON。</Alert>;
+  const rows = parsedRows;
+  const commit = (next: Assertion[]) => {
+    rowsRef.current = next;
+    onChange(pretty(next));
+  };
+  const patchRow = (i: number, next: Assertion) => commit(rowsRef.current.map((r, n) => (n === i ? next : r)));
   const clearInvalid = (i: number) => {
     const next = { ...invalidInputs };
     delete next[i];
@@ -68,7 +74,7 @@ function AssertionRows({
   const changeExpected = (i: number, text: string) => {
     let expected: unknown;
     try {
-      expected = parseAssertionExpected(rows[i].type, text);
+      expected = parseAssertionExpected(rowsRef.current[i].type, text);
     } catch {
       onInvalidInputsChange({ ...invalidInputs, [i]: text });
       return;
@@ -83,7 +89,8 @@ function AssertionRows({
         JSON 路径的期望值使用 JSON 字面量：数字 2、布尔 true / false、null、字符串 "2"、对象 {`{"id":2}`}、数组
         [1,2]；字符串必须带双引号。状态码为数字，包含文本无需引号。比较方式还支持：存在且非空（true / false）、
         类型为（"string" / "integer" / "number" / "boolean" / "array" / "object" / "null"）、属于枚举（["A","B"]）、
-        大于等于 / 小于等于（数字边界）、正则匹配（"^ord-\d+$"）。异步接口选「轮询断言」，接口契约选「契约断言」。
+        大于等于 / 小于等于（数字边界）、正则匹配（"^ord-\d+$"）。异步接口选「轮询断言」，接口契约选「契约断言」，
+        落库校验选「数据库断言」（只读 SELECT，连接取环境密钥 db.&lt;连接名&gt;）。
       </span>
       <div className="row-editor" role="group" aria-label="断言结构化编辑">
         {rows.map((a, i) => (
@@ -106,7 +113,9 @@ function AssertionRows({
                             ? { type: 'eventually', poll: { maxSeconds: 30, intervalSeconds: 2 }, assertions: [{ type: 'status', expected: 200 }] }
                             : e.target.value === 'schema'
                               ? { type: 'schema', schema: { type: 'object' } }
-                              : { type: 'contains', expected: typeof a.expected === 'string' ? a.expected : '' },
+                              : e.target.value === 'sql'
+                                ? { type: 'sql', connection: 'demo', sql: 'SELECT status FROM demo_orders WHERE id = \'1001\'', expected: 'PAID' }
+                                : { type: 'contains', expected: typeof a.expected === 'string' ? a.expected : '' },
                   );
                 }}
               >
@@ -116,6 +125,7 @@ function AssertionRows({
                 <option value="duration">耗时区间（毫秒）</option>
                 <option value="eventually">轮询断言（异步接口）</option>
                 <option value="schema">契约断言（schema）</option>
+                <option value="sql">数据库断言（只读 SELECT）</option>
               </select>
               {a.type === 'json' && (
                 <input
@@ -125,7 +135,7 @@ function AssertionRows({
                   onChange={(e) => patchRow(i, { ...a, path: e.target.value })}
                 />
               )}
-              {a.type === 'json' && (
+              {(a.type === 'json' || a.type === 'sql') && (
                 <select
                   aria-label={`断言 ${i + 1} 比较`}
                   value={a.op || 'eq'}
@@ -140,6 +150,28 @@ function AssertionRows({
                   <option value="lte">小于等于（≤）</option>
                   <option value="matches">正则匹配</option>
                 </select>
+              )}
+              {a.type === 'sql' && (
+                <>
+                  <input
+                    aria-label={`断言 ${i + 1} 连接名`}
+                    placeholder="demo（对应环境密钥 db.demo）"
+                    value={a.connection || ''}
+                    onChange={(e) => patchRow(i, { ...a, connection: e.target.value })}
+                  />
+                  <input
+                    aria-label={`断言 ${i + 1} SQL`}
+                    placeholder="SELECT status FROM demo_orders WHERE id = '1001'"
+                    value={a.sql || ''}
+                    onChange={(e) => patchRow(i, { ...a, sql: e.target.value })}
+                  />
+                  <input
+                    aria-label={`断言 ${i + 1} 列名`}
+                    placeholder="列名或 0（首列）"
+                    value={a.path || ''}
+                    onChange={(e) => patchRow(i, { ...a, path: e.target.value })}
+                  />
+                </>
               )}
               {a.type === 'eventually' && (
                 <>
@@ -166,8 +198,8 @@ function AssertionRows({
                   aria-label={`断言 ${i + 1} 期望值`}
                   aria-invalid={invalidInputs[i] !== undefined}
                   type={a.type === 'status' ? 'number' : 'text'}
-                  placeholder={a.type === 'status' ? '200' : a.type === 'json' ? (a.op === 'exists' ? 'true 或 false' : a.op === 'type' ? '"string" 等类型名' : a.op === 'in' ? '["PAID", "PENDING"]' : a.op === 'gte' || a.op === 'lte' ? '0' : a.op === 'matches' ? '"^ord-[0-9]+$"' : 'JSON 字面量，如 2、true、"ok"') : a.type === 'duration' ? '[4500, 15000]' : '期望内容'}
-                  value={invalidInputs[i] ?? (a.type === 'json' || a.type === 'duration' ? (JSON.stringify(a.expected) ?? '') : String(a.expected ?? ''))}
+                  placeholder={a.type === 'status' ? '200' : a.type === 'json' || a.type === 'sql' ? (a.op === 'exists' ? 'true 或 false' : a.op === 'type' ? '"string" 等类型名' : a.op === 'in' ? '["PAID", "PENDING"]' : a.op === 'gte' || a.op === 'lte' ? '0' : a.op === 'matches' ? '"^ord-[0-9]+$"' : 'JSON 字面量，如 2、true、"ok"') : a.type === 'duration' ? '[4500, 15000]' : '期望内容'}
+                  value={invalidInputs[i] ?? (a.type === 'json' || a.type === 'sql' || a.type === 'duration' ? (JSON.stringify(a.expected) ?? '') : String(a.expected ?? ''))}
                   onChange={(e) => changeExpected(i, e.target.value)}
                 />
               )}
@@ -182,7 +214,7 @@ function AssertionRows({
                         .map(([key, text]) => [Number(key) > i ? Number(key) - 1 : Number(key), text]),
                     ),
                   );
-                  commit(rows.filter((_, n) => n !== i));
+                  commit(rowsRef.current.filter((_, n) => n !== i));
                 }}
               >
                 <Trash2 size={14} />
@@ -198,6 +230,12 @@ function AssertionRows({
               <Alert type="info">
                 契约断言把整个响应体按 JSON Schema 校验（支持 type / required / properties / items / enum /
                 数值与长度边界等核心子集），失败时逐条列出违反点。请在下方「断言 JSON」里编辑该行的 schema 对象。
+              </Alert>
+            )}
+            {a.type === 'sql' && (
+              <Alert type="info">
+                只读数据库断言在 HTTP 请求完成后执行：连接名对应环境密钥里的 db.&lt;连接名&gt;，SQL 仅允许单条 SELECT
+                （不带分号与注释），按列名或列序号取首行值并与期望值比较；查询失败会在断言摘要中给出原因。
               </Alert>
             )}
             {invalidInputs[i] !== undefined && (
@@ -585,6 +623,12 @@ export function CaseEditor({
                     onChange={(v) => patch('owner', v)}
                     hint="用例负责人（姓名或工号，选填）：用于过期待校准提醒与后续分派追踪。"
                   />
+                  <TextField
+                    label="需求 / 单据号"
+                    value={form.requirementKey || ''}
+                    onChange={(v) => patch('requirementKey', v)}
+                    hint="关联需求或单据号（如 REQ-1024），覆盖看板按此字段产出需求覆盖矩阵。"
+                  />
                 </div>
                 {form.automation === 'manual' && (
                   <div className="form-grid">
@@ -799,7 +843,7 @@ export function CaseEditor({
                           json
                           rows={5}
                           hint={
-                            '与上方结构化编辑同步。支持 {"type":"status","expected":200}、{"type":"json","path":"data.id","expected":1}、{"type":"contains","expected":"ok"}、{"type":"duration","expected":[4500,15000]}（毫秒区间）、{"type":"eventually","poll":{"maxSeconds":30,"intervalSeconds":2},"assertions":[{"type":"json","path":"data.status","op":"eq","expected":"SUCCESS"}]}（子断言不能嵌套轮询）、{"type":"schema","schema":{"type":"object","required":["code"],"properties":{"code":{"type":"integer"}}}}。'
+                            '与上方结构化编辑同步。支持 {"type":"status","expected":200}、{"type":"json","path":"data.id","expected":1}、{"type":"contains","expected":"ok"}、{"type":"duration","expected":[4500,15000]}（毫秒区间）、{"type":"eventually","poll":{"maxSeconds":30,"intervalSeconds":2},"assertions":[{"type":"json","path":"data.status","op":"eq","expected":"SUCCESS"}]}（子断言不能嵌套轮询）、{"type":"schema","schema":{"type":"object","required":["code"],"properties":{"code":{"type":"integer"}}}}、{"type":"sql","connection":"demo","sql":"SELECT status FROM demo_orders WHERE id = \'1001\'","expected":"PAID"}（只读 SELECT）。'
                           }
                         />
                       </div>

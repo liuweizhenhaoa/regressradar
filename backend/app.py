@@ -33,8 +33,8 @@ from backend.case_import import CaseImportError, parse_cases
 from backend.schemas import (AnalyzeInput, CalibrationBatchInput, CaseDraftFromFailureInput, CaseImportInput, CaseInput, CiGateInput, CleanupInput, DefectChannelInput, DefectCreateInput, ENTITY_SCHEMAS,
                              EnvironmentBulkUpdateInput, EnvironmentInput, GitDiffInput, OpenApiImportInput,
                              PostmanImportInput, PruneInput, QuickRequestInput, RunInput, ScenarioInput,
-                             QuarantineInput, RetryRunInput, SECRET_REFERENCE, SettingsInput, SuiteRunInput, SystemInput,
-                             TrafficDraftInput, sensitive_browser_step)
+                             QuarantineInput, RetryRunInput, ReportSubscriptionInput, SECRET_REFERENCE, SettingsInput,
+                             SmtpSettingsInput, SuiteRunInput, SystemInput, TrafficDraftInput, sensitive_browser_step)
 from backend.examples import apply_demo_project, create_demo_order, delete_demo_order, demo_async_order, demo_order
 from backend.maintenance import apply_plan, build_plan as plan_cleanup
 from backend.store import Store, timestamp
@@ -899,7 +899,7 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
             'UNIT / MANUAL 尚不支持自动执行，请选择手动验证。',
             '代码路径不能是 URL：请填代码文件路径或前缀（如 services/orders/create.py 或 src/orders/），变更分析按代码路径匹配，URL 无法命中。',
             '请提供文档内容（text）或文档 URL 之一，且只能提供一个。',
-            '只有 JSON 断言支持 ne（不等于）比较及 exists/type/in/gte/lte/matches 操作符。',
+            '只有 JSON 断言支持 ne（不等于）比较及 exists/type/in/gte/lte/matches 操作符；数据库断言同样支持。',
             'exists 断言的 expected 必须是 true 或 false。',
             'type 断言的 expected 必须是 string / integer / number / boolean / array / object / null 之一。',
             'in 断言的 expected 必须是 1-50 个取值的数组（枚举集合）。',
@@ -919,9 +919,22 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
             '契约断言不带 expected；约束写在 schema 里。',
             '前置造数 / 后置清理仅支持 HTTP 执行方式。',
             '轮询断言（eventually）仅支持 HTTP 执行方式。',
+            '数据库断言（sql）仅支持 HTTP 执行方式。',
+            '数据库断言缺少 SELECT 查询语句。',
+            '数据库断言的 SQL 不能超过 2000 字符。',
+            '数据库断言不允许 SQL 注释，请直接写单条 SELECT 语句。',
+            '数据库断言只允许单条 SELECT 语句，不能带分号或多语句。',
+            '数据库断言只允许只读 SELECT（或 WITH ... SELECT）查询。',
+            '数据库断言包含不允许的关键字，仅支持只读 SELECT 查询。',
+            '数据库断言需要配置连接名（如 demo，对应环境密钥 db.demo；只允许字母、数字、下划线或连字符，最多 60 字符）。',
             '请提供 changedFiles（变更文件列表），或同时提供 repoPath 与 baseRef 由服务端读取 git diff。',
             '套件至少需要选择一条用例或一个回归场景。',
             '请提供录制内容：text（JSON 文本）或 records（请求/响应数组）。',
+            '推送地址格式无效，必须是 http:// 或 https:// 开头的 URL。',
+            '推送地址必须是 http:// 或 https:// 开头的 URL，且不能内嵌账号密码。',
+            '推送地址不能带查询串或片段，请只填到接收推送的接口路径。',
+            '邮件地址格式无效，请填写收件人邮箱（如 qa@example.com）。',
+            '推送方式仅支持 webhook 或 email。',
         )}
         return JSONResponse(status_code=422, content={'detail': [
             {'loc': list(item['loc']), 'type': item['type'],
@@ -1008,7 +1021,7 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
         base_url = 'http://127.0.0.1:%d' % config.port
         async with request.app.state.mutation_lock:
             try:
-                return apply_demo_project(store, base_url)
+                return apply_demo_project(store, base_url, config.data_dir)
             except ValueError as error:
                 raise HTTPException(409, str(error))
 
@@ -1480,6 +1493,44 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
         return {'days': days, 'environmentId': environmentId, 'since': cutoff.isoformat(),
                 'runCount': len(window), 'capabilities': stats}
 
+    @application.get('/api/coverage/requirements')
+    async def coverage_requirements(request: Request, systemId: Optional[str] = None,
+                                    q: Optional[str] = None):
+        """需求 / 单据覆盖矩阵：按用例 requirementKey 汇总最近执行状态与覆盖缺口。"""
+        store = request.app.state.store
+        cases = store.list('cases')
+        if systemId:
+            cases = [case for case in cases if case.get('systemId') == systemId]
+        last = _case_last_status(store)
+        groups = {}
+        unassigned = 0
+        for case in cases:
+            key = (case.get('requirementKey') or '').strip()
+            if not key:
+                unassigned += 1
+                continue
+            if q and q.lower() not in key.lower():
+                continue
+            status = last.get(case['id'], {}).get('status')
+            group = groups.setdefault(key, {'requirementKey': key, 'caseCount': 0, 'passed': 0,
+                                            'failed': 0, 'blocked': 0, 'unexecuted': 0,
+                                            'coverageRate': 0, 'cases': []})
+            group['caseCount'] += 1
+            if status in ('passed', 'failed', 'error', 'blocked'):
+                group['failed' if status == 'error' else status] += 1
+            else:
+                group['unexecuted'] += 1
+            group['cases'].append({'caseId': case['id'], 'title': case.get('title', ''),
+                                   'priority': case.get('priority') or 'P1',
+                                   'status': status or 'unexecuted',
+                                   'lastRunAt': last.get(case['id'], {}).get('at')})
+        items = sorted(groups.values(), key=lambda group: (-group['failed'], -group['unexecuted'], group['requirementKey']))
+        for group in items:
+            group['coverageRate'] = round((group['caseCount'] - group['unexecuted']) / group['caseCount'], 4)
+            group['cases'].sort(key=lambda item: (item['status'] == 'passed', item['priority'], item['title']))
+        return {'total': len(items), 'unassignedCount': unassigned, 'items': items,
+                'systemId': systemId, 'q': q or ''}
+
     def _case_last_status(store):
         """每个用例最近一次已结束执行的状态与时间（含阻塞），供接口覆盖缺口判定。"""
         latest = {}
@@ -1646,7 +1697,8 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
 
     @application.get('/api/cases/attention')
     async def case_attention(request: Request, staleDays: int = Query(14, ge=1, le=365)):
-        """用例责任人视角的待办：过期待校准的骨架用例、校准进度与未指定责任人数。"""
+        """用例责任人视角的待办：过期待校准的骨架用例、断言过弱用例与校准进度。"""
+        from backend.assertion_strength import score_assertions
         store = request.app.state.store
         cases = store.list('cases')
         now = datetime.now(timezone.utc)
@@ -1670,11 +1722,25 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
                                 'systemId': case.get('systemId'), 'moduleId': case.get('moduleId'),
                                 'ageDays': age_days, 'createdAt': created})
         overdue.sort(key=lambda item: (-item['ageDays'], item['title']))
+        weak = []
+        for case in cases:
+            if is_skeleton(case):
+                continue
+            strength = score_assertions(case.get('assertions'))
+            if strength['weak']:
+                weak.append({'caseId': case['id'], 'title': case.get('title', ''),
+                             'owner': (case.get('owner') or '').strip(),
+                             'systemId': case.get('systemId'), 'moduleId': case.get('moduleId'),
+                             'priority': case.get('priority') or 'P1',
+                             'score': strength['score'], 'summary': strength['summary'],
+                             'reasons': strength['reasons']})
+        weak.sort(key=lambda item: (item['priority'] != 'P0', item['priority'], item['title']))
         total = len(cases)
         return {'staleDays': staleDays, 'total': total, 'skeletonTotal': skeleton_total,
                 'calibratedTotal': total - skeleton_total,
                 'calibrationProgress': round((total - skeleton_total) / total, 4) if total else None,
                 'overdueCount': len(overdue), 'overdue': overdue,
+                'weakCount': len(weak), 'weakAssertions': weak,
                 'ownerless': sum(1 for case in cases if not (case.get('owner') or '').strip()),
                 'maxOverdueDays': overdue[0]['ageDays'] if overdue else 0}
 
@@ -1741,6 +1807,17 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
                                 'progress': round(calibrated_total / len(cases), 4) if cases else None,
                                 'batches': len(batches), 'batchesInWindow': batches_in_window,
                                 'calibratedInWindow': running}}
+
+    @application.get('/api/cases/{identifier}/revisions')
+    async def case_revisions(identifier: str, request: Request, limit: int = Query(30, ge=1, le=100)):
+        """用例变更历史：字段级改动与断言放松标记，按时间倒序。"""
+        store = request.app.state.store
+        _required(store, 'cases', identifier, 404)
+        items = [item for item in store.list('caseRevisions') if item.get('caseId') == identifier]
+        items.sort(key=lambda item: str(item.get('createdAt') or ''), reverse=True)
+        relaxed = sum(1 for item in items if item.get('assertionRelaxed'))
+        return {'caseId': identifier, 'total': len(items), 'relaxedCount': relaxed,
+                'items': [_public(store, item) for item in items[:limit]]}
 
     @application.get('/api/cases/{identifier}/assertion-suggestions')
     async def case_assertion_suggestions(identifier: str, request: Request):
@@ -2000,6 +2077,112 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
         async with request.app.state.mutation_lock:
             saved = store.put('defects', defect)
         return _public(store, saved)
+
+    # 套件报告推送订阅：执行终态推送结论（失败摘要、复现命令、门禁链接）到 Webhook / 邮件。
+    @application.get('/api/report-subscriptions')
+    async def list_report_subscriptions(request: Request):
+        from backend.notifications import public_smtp, public_subscription
+        store = request.app.state.store
+        items = sorted(store.list('reportSubscriptions'), key=lambda item: str(item.get('createdAt') or ''), reverse=True)
+        suites = {item['id']: item.get('name') or '' for item in store.list('suites')}
+        for item in items:
+            item['suiteName'] = suites.get(item.get('suiteId') or '', '')
+        deliveries = sorted(store.list('notificationDeliveries'),
+                            key=lambda item: str(item.get('at') or ''), reverse=True)[:50]
+        return {'items': [public_subscription(item) for item in items],
+                'deliveries': [_public(store, item) for item in deliveries],
+                'smtp': public_smtp(store.get('smtpSettings', 'default')),
+                'onResultLabels': {'always': '每次执行', 'failed': '仅失败时', 'success': '仅通过时'}}
+
+    @application.put('/api/report-subscriptions/smtp')
+    async def update_smtp_settings(payload: SmtpSettingsInput, request: Request):
+        from backend.notifications import public_smtp, validate_target
+        store = request.app.state.store
+        existing = store.get('smtpSettings', 'default') or {}
+        if payload.enabled:
+            if not payload.host.strip():
+                raise HTTPException(400, '启用 SMTP 邮件推送前请填写 SMTP 服务器地址。')
+            if payload.fromAddr.strip():
+                validate_target('email', payload.fromAddr)
+            if payload.user.strip():
+                validate_target('email', payload.user)
+        smtp = {'id': 'default', 'host': payload.host, 'port': payload.port, 'user': payload.user,
+                'fromAddr': payload.fromAddr, 'useTls': payload.useTls, 'enabled': payload.enabled,
+                'password': existing.get('password', '') if payload.password is None else payload.password}
+        async with request.app.state.mutation_lock:
+            saved = store.put('smtpSettings', smtp)
+        return public_smtp(saved)
+
+    @application.post('/api/report-subscriptions')
+    async def create_report_subscription(payload: ReportSubscriptionInput, request: Request):
+        from backend.notifications import public_subscription, validate_target
+        store = request.app.state.store
+        target = validate_target(payload.kind, payload.target)
+        if not target:
+            raise HTTPException(400, '请填写推送地址（Webhook URL 或收件人邮箱）。')
+        if payload.suiteId and not store.get('suites', payload.suiteId):
+            raise HTTPException(404, '套件不存在：%s' % payload.suiteId)
+        record = {'name': payload.name or (payload.target[:60]), 'suiteId': payload.suiteId or '',
+                  'kind': payload.kind, 'target': target, 'token': payload.token or '',
+                  'onResult': payload.onResult, 'enabled': payload.enabled, 'lastReceipt': None}
+        async with request.app.state.mutation_lock:
+            saved = store.put('reportSubscriptions', record)
+        return public_subscription(saved)
+
+    @application.put('/api/report-subscriptions/{identifier}')
+    async def update_report_subscription(identifier: str, payload: ReportSubscriptionInput, request: Request):
+        from backend.notifications import public_subscription, validate_target
+        store = request.app.state.store
+        existing = store.get('reportSubscriptions', identifier)
+        if not existing:
+            raise HTTPException(404, '推送订阅不存在：%s' % identifier)
+        target = validate_target(payload.kind, payload.target)
+        if not target:
+            raise HTTPException(400, '请填写推送地址（Webhook URL 或收件人邮箱）。')
+        if payload.suiteId and not store.get('suites', payload.suiteId):
+            raise HTTPException(404, '套件不存在：%s' % payload.suiteId)
+        existing.update({'name': payload.name or target[:60], 'suiteId': payload.suiteId or '',
+                         'kind': payload.kind, 'target': target,
+                         'token': existing.get('token', '') if payload.token is None else payload.token,
+                         'onResult': payload.onResult, 'enabled': payload.enabled})
+        async with request.app.state.mutation_lock:
+            saved = store.put('reportSubscriptions', existing)
+        return public_subscription(saved)
+
+    @application.delete('/api/report-subscriptions/{identifier}')
+    async def delete_report_subscription(identifier: str, request: Request):
+        store = request.app.state.store
+        async with request.app.state.mutation_lock:
+            if not store.delete('reportSubscriptions', identifier):
+                raise HTTPException(404, '推送订阅不存在：%s' % identifier)
+        return {'ok': True}
+
+    @application.post('/api/report-subscriptions/{identifier}/test')
+    async def test_report_subscription(identifier: str, request: Request):
+        from backend.notifications import build_report, deliver, public_subscription, _scrub_report
+        store = request.app.state.store
+        sub = store.get('reportSubscriptions', identifier)
+        if not sub:
+            raise HTTPException(404, '推送订阅不存在：%s' % identifier)
+        runs = list(store.iter_runs(statuses=('passed', 'failed', 'error')))
+        if sub.get('suiteId'):
+            runs = [item for item in runs if item.get('suiteId') == sub['suiteId']]
+        if not runs:
+            raise HTTPException(400, '该订阅关联的套件尚无执行记录，请先执行一次再测试推送。')
+        run = max(runs, key=lambda item: str(item.get('finishedAt') or ''))
+        suite = store.get('suites', sub['suiteId']) if sub.get('suiteId') else None
+        report = _scrub_report(store, run, build_report(store, run, suite, str(request.base_url).rstrip('/')))
+        receipt = await deliver(sub, report, store.get('smtpSettings', 'default'))
+        delivery = {'subscriptionId': sub['id'], 'subscriptionName': sub.get('name') or '',
+                    'kind': sub.get('kind') or 'webhook', 'target': sub.get('target') or '',
+                    'suiteId': sub.get('suiteId') or '', 'runId': run.get('id'), 'status': run.get('status'),
+                    'subject': '[测试] ' + report['subject'], 'body': report['body'], 'receipt': receipt,
+                    'at': timestamp()}
+        async with request.app.state.mutation_lock:
+            store.put('notificationDeliveries', delivery)
+            sub['lastReceipt'] = receipt
+            saved = store.put('reportSubscriptions', sub)
+        return {'subscription': public_subscription(saved), 'delivery': _public(store, delivery)}
 
     # 批量校准记录：落库持久化撤销快照（刷新后仍可一键回滚）。保留最近 20 条，
     # 只允许撤销最近一次；更早记录仅供查看。撤销逐条做冲突检测，校准后被改过的用例跳过不覆盖。
@@ -2487,6 +2670,11 @@ def create_app(config: Optional[Config] = None, enterprise: Optional[EnterpriseA
                     # 连通性摘要只对该 baseUrl 有效：地址未变则保留，变了即失效丢弃。
                     if existing.get('probe') and data.get('baseUrl') == existing.get('baseUrl'):
                         data['probe'] = existing['probe']
+                if kind == 'cases':
+                    from backend.revisions import build_revision, save_revision
+                    revision = build_revision(existing, data, actor)
+                    if revision:
+                        save_revision(store, revision)
                 result = store.put(kind, data)
             return _public(store, result, kind)
 

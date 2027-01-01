@@ -98,3 +98,16 @@ curl http://127.0.0.1:8767/api/health
 - 前端：`types.ts` 断言/结果类型扩展；用例编辑器断言类型下拉新增「轮询断言」「契约断言」（轮询窗口数字输入、类型说明、`validateCase` 客户端校验同步）与「前置造数 / 后置清理」JSON 编辑折叠区（非法 JSON 行内告警、保存落库）；运行详情失败归因面板与事件级重跑（`web/src/Runs.tsx` `AttributionPanel`）、断言明细支持轮询尝试次数 / 子断言清单 / 契约违反点、断言结果头部轮询摘要。前端域测试 207 项通过。
 - 验收：`scripts/verify_iteration4_ui.py`（7 探针：轮询/契约断言结构化编辑与保存、前置后置编辑器与校验、失败归因面板业务/环境事件与特征、事件级重跑创建新任务、轮询结果摘要展示）。后端全量 pytest 686+ 通过；`tests/test_examples.py` 示例项目计数更新为 7 用例。
 - 回归期修复：`runner.py` 断言循环 `actual` 未初始化导致 schema 失败摘要抛 UnboundLocalError；`_http` 重构后保留变量守卫（`_scope`）提前到任何传输发生前（安全边界测试回归）；`app.py` `safe_hints` 白名单补轮询/前置后置/契约校验文案。
+
+## 2027-01-01 自动化测试能力迭代（第二梯队 T5–T9）
+
+按 `docs/backlog-testing-capabilities.md` 第二梯队全部落地，部署 8767（镜像重建，health ok，worker 启用）：
+
+- 报告推送订阅（T5）：`backend/notifications.py`，套件执行终态后由 `worker.execute_run` 触发 `dispatch_suite_notifications`，推送结论（通过/失败、失败归因事件数、失败摘要、复现命令、门禁与运行链接）。支持 Webhook（Bearer 令牌、复用缺陷单通道的超时与回执模式，`_scrub_report` 复用全局密钥脱敏）与邮件（配置 SMTP 则真实发信，未配置落 `notificationDeliveries` 本地记录，正文可在设置页查看）。订阅支持按套件绑定与触发条件（每次/仅失败/仅通过），提供 `GET/POST/PUT/DELETE /api/report-subscriptions`、`POST /api/report-subscriptions/{id}/test`、`PUT /api/report-subscriptions/smtp`。UI：设置页「报告推送订阅」面板、套件编辑弹窗订阅勾选绑定、套件列表显示绑定数量。测试 `tests/test_report_subscriptions.py`（2 项，含本地 HTTP 接收端验证 payload 与脱敏）。
+- 数据库断言（T6）：`backend/sql_assertion.py`，新断言类型 `sql`，连接存环境密钥 `db.<连接名>`（支持服务 data_dir 内只读 SQLite 与 PostgreSQL，公开视图不回传密钥）；只读白名单仅允许单条 SELECT / WITH，禁止分号、注释、写关键字与危险函数，行数/列数/单元格长度/执行时长受限；按列名或列序号取首行值，复用 JSON 比较算子与中文失败摘要。示例项目新增只读 SQLite 快照 `demo.sqlite3`、`db.demo` 连接与「查询订单 · 数据库落库断言」用例。测试 `tests/test_sql_assertion.py`（3 项）。
+- 用例变更历史（T7）：`backend/revisions.py`，在 `PUT /api/cases/{id}` 的 mutation_lock 内旁挂 `caseRevisions`，记录字段级 diff、操作人、时间与断言放松标记（删断言、schema 必填减少、json 操作符变弱、边界放宽、轮询窗口缩短等确定性规则）。`GET /api/cases/{id}/revisions` 按时间倒序，每用例保留最近 100 条。UI：用例详情「变更历史」面板，默认收起，断言放松高亮并列出原因。测试 `tests/test_case_revisions.py`（2 项）。
+- 断言强度评分（T8）：`backend/assertion_strength.py`，空断言/仅状态码/仅状态码加耗时标 weak，含 schema/sql/eventually 或 2 条以上有效 JSON 断言标 strong；`/api/cases/attention` 新增 `weakCount` 与 `weakAssertions`（排除骨架用例，按优先级排序），用例库顶部提示「断言过弱」并列出用例名。测试 `tests/test_assertion_strength.py`（2 项）。
+- 需求 / 单据关联与覆盖矩阵（T9）：`CaseInput.requirementKey`（≤200 字符），用例编辑器新增「需求 / 单据号」字段，详情与列表展示并可跳转覆盖看板；`GET /api/coverage/requirements` 按单据号汇总用例数、通过/失败/阻塞/未执行与已执行覆盖率，支持系统与单据号筛选；覆盖看板新增「需求 / 单据覆盖矩阵」面板（无能力时同样可见）。示例用例带 `REQ-DEMO-001` / `REQ-DEMO-002`。测试 `tests/test_requirement_coverage.py`（1 项）。
+- 前端：`types.ts` 扩展 sql 断言、变更历史、订阅与需求矩阵类型；`domain.ts` 客户端校验与 `assertionBrief` 同步 sql，修复结构化断言连续输入时的状态竞态（`rowsRef`）；`CaseEditor.tsx` 断言类型下拉新增「数据库断言」并修好连接名 `demo` / `db.demo` 两种写法；`Runs.tsx` 断言明细展示只读 SQL 与返回行列耗时；`Coverage.tsx` 需求矩阵；`Cases.tsx` 弱断言提示与变更历史；`ReportSubscriptions.tsx` 订阅管理；`Suites.tsx` 订阅绑定。前端域测试 210 项通过。
+- 验收：`scripts/verify_iteration5_ui.py`（6 探针：SQL 断言与需求号编辑保存、变更历史与断言放松、弱断言提示、需求覆盖矩阵、本地邮件订阅与投递正文、套件订阅绑定）。后端全量 pytest 703 passed；前端 210 passed、构建通过。
+- 回归期修复：`sql_assertion.connection_key` 对 `db.demo` 重复加前缀导致 422；`ReportSubscriptionPanel` 新建订阅弹窗状态误用编辑对象；`Coverage.tsx` 需求矩阵被「还没有能力」分支挡住；`Coverage.tsx` 卡片 `Panel` 为 section 元素。

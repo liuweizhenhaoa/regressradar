@@ -200,6 +200,13 @@ async def execute_run(store, run, executor=None, shutdown=None):
         run['finishedAt'] = timestamp()
         run['logs'].append('回归结束：' + run['status'])
         save()
+    if run.get('suiteId'):
+        try:
+            from backend.notifications import dispatch_suite_notifications
+            await dispatch_suite_notifications(store, run)
+        except Exception as exc:  # noqa: BLE001
+            run['logs'].append('报告推送失败：' + str(exc)[:200])
+            save()
     return run
 
 

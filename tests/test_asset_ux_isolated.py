@@ -179,6 +179,9 @@ class AssetUX(unittest.TestCase):
                 for env in self.data['environments']:
                     if env['id'] == env_id:
                         env['probe'] = {k: body[k] for k in ('ok', 'status', 'latencyMs', 'at')}
+        elif path == '/api/cases/c1/revisions' and request.method == 'GET':
+            # 用例详情并行拉取变更历史；夹具默认没有修订记录。
+            body = {'caseId': 'c1', 'total': 0, 'relaxedCount': 0, 'items': []}
         elif path == '/api/defects' and request.method == 'GET':
             # 运行详情会按 runId 拉取已建缺陷单；夹具默认没有缺陷单。
             body = {'limit': 20, 'total': 0, 'items': []}

@@ -174,6 +174,11 @@ export function assertionBrief(assertion: Assertion): string {
     return `轮询 ${poll.maxSeconds}s/${poll.intervalSeconds}s ${sub || '（未配置子断言）'}`;
   }
   if (assertion.type === 'schema') return '契约 schema 校验';
+  if (assertion.type === 'sql') {
+    const query = (assertion.sql || '').replace(/\s+/g, ' ').slice(0, 80);
+    const column = assertion.path ? ` 列 ${assertion.path}` : ' 首行首列';
+    return `数据库${column} ${query} ${op === 'ne' ? '≠' : '='} ${JSON.stringify(assertion.expected)}`;
+  }
   if (assertion.type === 'json') {
     if (op === 'exists') return `json${path} ${assertion.expected ? '存在' : '缺失'}`;
     if (op === 'type') return `json${path} 类型 ${String(assertion.expected)}`;
@@ -451,6 +456,8 @@ export function validateCase(value: unknown): string[] {
   const errors: string[] = [];
   if (typeof value.title !== 'string' || !value.title.trim()) errors.push('请输入用例标题。');
   if (typeof value.systemId !== 'string' || !value.systemId) errors.push('请选择所属系统。');
+  if (value.requirementKey !== undefined && String(value.requirementKey).length > 200)
+    errors.push('需求 / 单据号不能超过 200 字符。');
   if (!['http', 'postman', 'browser', 'manual'].includes(String(value.automation))) errors.push('执行方式无效。');
   if (['UNIT', 'MANUAL'].includes(String(value.type)) && value.automation !== 'manual')
     errors.push('UNIT / MANUAL 尚不支持自动执行，请选择手动验证。');
@@ -504,6 +511,15 @@ export function validateCase(value: unknown): string[] {
           if (!isRecord(a.schema)) errors.push('契约断言需要内嵌 schema（JSON Schema 对象）。');
           continue;
         }
+        if (a.type === 'sql') {
+          const sql = String(a.sql || '').trim();
+          if (!/^(SELECT|WITH)\b/i.test(sql) || /[;]|--|\/\*|\*\//.test(sql))
+            errors.push('数据库断言只允许单条只读 SELECT 语句（不带分号或注释）。');
+          if (!a.connection || !/^(db\.)?[A-Za-z0-9_-]{1,60}$/.test(String(a.connection)))
+            errors.push('数据库断言需要连接名（如 demo，对应环境密钥 db.demo）。');
+          if (!('expected' in a)) errors.push('数据库断言需要 expected 期望值。');
+          continue;
+        }
         if (!isRecord(a) || !['status', 'json', 'contains', 'duration'].includes(String(a.type)) || !('expected' in a))
           errors.push('每条断言需要 type（status/json/contains/duration）和 expected。');
         else if (a.type === 'json' && !a.path) errors.push('JSON 断言需要 path。');
@@ -518,17 +534,17 @@ export function validateCase(value: unknown): string[] {
           errors.push('耗时断言 expected 必须是 [最小毫秒, 最大毫秒] 且最小值不大于最大值。');
         else if (a.op !== undefined && !JSON_ASSERTION_OPS.includes(String(a.op)))
           errors.push('断言 op 仅支持 eq / ne / exists / type / in / gte / lte / matches。');
-        else if (a.op && a.op !== 'eq' && a.type !== 'json')
+        else if (a.op && a.op !== 'eq' && a.type !== 'json' && a.type !== 'sql')
           errors.push('只有 JSON 断言支持 ne（不等于）比较及 exists/type/in/gte/lte/matches 操作符。');
-        else if (a.type === 'json' && a.op === 'exists' && typeof a.expected !== 'boolean')
+        else if ((a.type === 'json' || a.type === 'sql') && a.op === 'exists' && typeof a.expected !== 'boolean')
           errors.push('exists 断言的 expected 必须是 true 或 false。');
-        else if (a.type === 'json' && a.op === 'type' && !JSON_ASSERTION_TYPES.includes(String(a.expected)))
+        else if ((a.type === 'json' || a.type === 'sql') && a.op === 'type' && !JSON_ASSERTION_TYPES.includes(String(a.expected)))
           errors.push('type 断言的 expected 必须是 string / integer / number / boolean / array / object / null 之一。');
-        else if (a.type === 'json' && a.op === 'in' && (!Array.isArray(a.expected) || a.expected.length === 0 || a.expected.length > 50))
+        else if ((a.type === 'json' || a.type === 'sql') && a.op === 'in' && (!Array.isArray(a.expected) || a.expected.length === 0 || a.expected.length > 50))
           errors.push('in 断言的 expected 必须是 1-50 个取值的数组（枚举集合）。');
-        else if (a.type === 'json' && (a.op === 'gte' || a.op === 'lte') && (typeof a.expected !== 'number' || !Number.isFinite(a.expected)))
+        else if ((a.type === 'json' || a.type === 'sql') && (a.op === 'gte' || a.op === 'lte') && (typeof a.expected !== 'number' || !Number.isFinite(a.expected)))
           errors.push(`${a.op} 断言的 expected 必须是数字（边界值）。`);
-        else if (a.type === 'json' && a.op === 'matches' &&
+        else if ((a.type === 'json' || a.type === 'sql') && a.op === 'matches' &&
           (typeof a.expected !== 'string' || !a.expected || a.expected.length > 500 || !validRegexPattern(a.expected)))
           errors.push('matches 断言的 expected 必须是有效的正则表达式字符串（1-500 字符）。');
       }

@@ -1627,3 +1627,26 @@ describe('dataset rows helpers', () => {
     assert.match(parseDatasetRows('a=1\na=1').error, /第 2 行与第 1 行取值完全相同/);
   });
 });
+
+describe('sql assertion and requirement key helpers', () => {
+  it('formats sql assertion brief', () => {
+    const brief = assertionBrief({ type: 'sql', connection: 'demo', sql: "SELECT status FROM demo_orders WHERE id = '1001'", path: 'status', expected: 'PAID' });
+    assert.match(brief, /数据库 列 status/);
+    assert.match(brief, /SELECT status FROM demo_orders/);
+    assert.match(brief, /"PAID"/);
+  });
+  it('validates sql assertions on the client', () => {
+    const base = { title: 't', systemId: 's', automation: 'http', request: { method: 'GET', url: '/x', timeout: 30 } };
+    const ok = validateCase({ ...base, assertions: [{ type: 'sql', connection: 'db.demo', sql: 'SELECT status FROM t', expected: 'PAID' }] });
+    assert.deepEqual(ok, []);
+    const bad = validateCase({ ...base, assertions: [{ type: 'sql', connection: 'bad name', sql: 'DELETE FROM t;', expected: 1 }] });
+    assert.ok(bad.some((e) => e.includes('只读 SELECT')));
+    assert.ok(bad.some((e) => e.includes('连接名')));
+  });
+  it('keeps requirementKey in case payload validation', () => {
+    const ok = validateCase({ title: 't', systemId: 's', requirementKey: 'REQ-100', automation: 'http', request: { method: 'GET', url: '/x', timeout: 30 } });
+    assert.deepEqual(ok, []);
+    const bad = validateCase({ title: 't', systemId: 's', requirementKey: 'R'.repeat(201), automation: 'http', request: { method: 'GET', url: '/x', timeout: 30 } });
+    assert.ok(bad.some((e) => e.includes('200')));
+  });
+});
